@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 269 |
+| Structured `// limit(...)` annotations | 270 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2162,8 +2162,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | I/O Registry restarts use the interval measured for Mach and socket jobs. |
 | `unmeasured` | [`emulator/launchdoverrides.go`](emulator/launchdoverrides.go) | Override paths on iOS follow macOS. Shared XPC bundle filtering follows plist jobs. Nested Disabled dictionaries follow the macOS launchd binary. |
 | `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | OtherJobEnabled for daemons and iOS follows the macOS launchd binary. |
-| `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | PathState and QueueDirectories ignore relative paths and tilde expansion outside user agents. |
+| `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | Path triggers ignore relative paths. Only user agents expand a leading tilde. |
 | `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | QueueDirectories on iOS follows native macOS agent measurements. Guest namespace changes are checked synchronously, without FSEvents delivery latency. |
+| `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | WatchPaths uses macOS agent behavior on iOS and for daemons. It delivers guest changes synchronously without replaying recent events at load or modeling FSEvents batching. |
 | `unmeasured` | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | Other crash signals follow the macOS launchd binary. Non-signal OS termination reasons are not modeled. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | LoginWindow follows launchd.plist(5) and TN2083 before login. |

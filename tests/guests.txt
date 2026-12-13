@@ -400,6 +400,8 @@ darwinrole	tests/kernel/system	macos
 eventport	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventport
 eventpublisher	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventpublisher --on-demand com.apple.uarp.endpoint.control --on-demand com.apple.uarphidd --on-demand com.apple.uarppersonalizationd --on-demand com.apple.remoted -- --guest-only
 notifystream	tests/kernel/system	macos,ios	--service com.example.ipswrun.notifystream
+watchpaths	tests/kernel/system	macos	--root --on-demand com.apple.symptomsd -- --guest-only
+watchpaths	tests/kernel/system	ios	--root --on-demand com.apple.bookdatastored -- --guest-only
 queuedirectory	tests/kernel/system	macos,ios	--on-demand com.apple.nsurlsessiond -- --guest-only
 startinterval	tests/kernel/system	macos,ios	--fast-clock --timeout 86460 --root --on-demand com.apple.corecaptured -- --guest-only
 runatload	tests/kernel/system	macos	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted --mount /private/var/db/com.apple.xpc.launchd=tests/kernel/system/overrides --on-demand com.apple.Kerberos.kdc -- --guest-only DumpPanic distnoted mediaremoted kdc

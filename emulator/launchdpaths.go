@@ -31,13 +31,14 @@ type PathJob struct {
 	Paths            map[string]bool
 	OtherJobEnabled  map[string]bool
 	QueueDirectories []string
+	WatchPaths       []string
 	afterDemand      bool // gates label conditions only
 	User             bool
 	Start            func() (*Guest, error)
 	loginWindow      bool // an agent, even though its services are in the system domain
 }
 
-// limit(unmeasured): PathState and QueueDirectories ignore relative paths and tilde expansion outside user agents.
+// limit(unmeasured): Path triggers ignore relative paths. Only user agents expand a leading tilde.
 func (j *PathJob) expandPaths(home string) {
 	expand := func(path string) string {
 		if pathpkg.IsAbs(path) {
@@ -55,13 +56,31 @@ func (j *PathJob) expandPaths(home string) {
 		}
 	}
 	j.Paths = paths
-	var queues []string
-	for _, name := range j.QueueDirectories {
-		if path := expand(name); path != "" {
-			queues = append(queues, path)
+	expandList := func(names []string) []string {
+		var list []string
+		for _, name := range names {
+			if path := expand(name); path != "" {
+				list = append(list, path)
+			}
+		}
+		return list
+	}
+	j.QueueDirectories = expandList(j.QueueDirectories)
+	j.WatchPaths = expandList(j.WatchPaths)
+	for i, path := range j.WatchPaths {
+		j.WatchPaths[i] = canonical(path)
+	}
+}
+
+func launchPaths(raw any) []string {
+	values, _ := raw.([]any)
+	var names []string
+	for _, v := range values {
+		if path, ok := v.(string); ok && path != "" {
+			names = append(names, path)
 		}
 	}
-	j.QueueDirectories = queues
+	return names
 }
 
 func (j PathJob) key() string { return jobKey(j.Label, j.User || j.loginWindow) }
@@ -115,9 +134,40 @@ func (m *Machine) loadPathJobs() {
 		stopf("looking for the build's jobs that paths keep alive: %v", err)
 	}
 	for _, job := range jobs {
-		m.pathJobs = append(m.pathJobs, &pathJob{PathJob: job})
+		m.addPathJob(&pathJob{PathJob: job})
 	}
 	m.checkKeepAlive(m.conditionsHold)
+}
+
+func (m *Machine) addPathJob(j *pathJob) {
+	m.pathJobs = append(m.pathJobs, j)
+	m.watchPaths = m.watchPaths || len(j.WatchPaths) != 0
+}
+
+// WatchPaths is an event, not a condition at load or exit. On macOS
+// 27.2.1, changing a file or a descendant (including chmod) woke an idle
+// agent. Reads, siblings and changes during a running job did not.
+// limit(unmeasured): WatchPaths uses macOS agent behavior on iOS and for daemons. It delivers guest changes synchronously without replaying recent events at load or modeling FSEvents batching.
+func (m *Machine) pathsChanged(parts []fsePart) {
+	m.checkKeepAlive(func(j *pathJob) bool {
+		for _, part := range parts {
+			if j.watches(part.path) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (j *pathJob) watches(path string) bool {
+	// FSEvents reports the physical data volume prefix on a Mac.
+	logical, physical := strings.CutPrefix(path, dataMount)
+	for _, watch := range j.WatchPaths {
+		if watch == "/" || under(path, watch) || physical && under(logical, watch) {
+			return true
+		}
+	}
+	return false
 }
 
 // OtherJobActive is obsolete. On macOS 27.2.1 it was ignored even

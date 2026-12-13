@@ -4547,7 +4547,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 			if at < 0 {
 				return nil, fmt.Errorf("the snapshot has launchd keeping %s alive by paths, and the run does not name it", saved.Label)
 			}
-			m.pathJobs = append(m.pathJobs, &pathJob{PathJob: jobs[at], due: dec.absTime(saved.DueNs), starting: saved.Starting})
+			m.addPathJob(&pathJob{PathJob: jobs[at], due: dec.absTime(saved.DueNs), starting: saved.Starting})
 		}
 	}
 

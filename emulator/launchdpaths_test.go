@@ -77,3 +77,53 @@ func TestQueueDirectoryRestart(t *testing.T) {
 		}
 	})
 }
+
+func TestWatchPathsEvents(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(home+"/watched", 0700); err != nil {
+		t.Fatal(err)
+	}
+	m, p := setupTestProcessBacked(t, BackendUnicorn, home, t.TempDir(), t.TempDir())
+	onMain(func() {
+		starts := 0
+		job := PathJob{
+			Label: "watch", User: true,
+			WatchPaths: launchPaths([]any{"~/watched/", "/etc/config"}),
+			Start: func() (*Guest, error) {
+				starts++
+				return &Guest{}, nil
+			},
+		}
+		job.expandPaths(GuestHome)
+		m.cfg.PathJobs = func() ([]PathJob, error) { return []PathJob{job}, nil }
+		m.loadPathJobs()
+		if !m.needsFileEvent(GuestHome+"/watched/sub") || m.needsFileEvent(GuestHome+"/watched.other") {
+			t.Error("launchd watch should cover just the selected subtree")
+		}
+		p.tell(fseCreateFile, fsePart{path: GuestHome + "/watched.other"})
+		if starts != 0 {
+			t.Errorf("existing directory or sibling started the job")
+		}
+		change := fsePart{path: dataMount + GuestHome + "/watched/sub/file"}
+		p.tell(fseChown, change)
+		p.tell(fseContentModified, change)
+		if starts != 1 {
+			t.Errorf("got %d launches for nested changes before startup, want 1", starts)
+		}
+		child := siblingProcess(t, p, m.user.uid)
+		child.plist = &Job{Label: job.Label, Agent: true}
+		child.began = m.clock.now()
+		m.pathJobStarted(job.key())
+		p.tell(fseDelete, change)
+		child.exited = true
+		m.pathJobEnded(child)
+		j := m.pathJobs[0]
+		if !j.due.IsZero() {
+			t.Errorf("change during a running job triggered restart at %v", j.due)
+		}
+		p.tell(fseRename, fsePart{path: "/private/etc/tmp"}, fsePart{path: "/private/etc/config"})
+		if !j.due.Equal(child.nextJobStart()) {
+			t.Errorf("rename into watched path due %v, want %v", j.due, child.nextJobStart())
+		}
+	})
+}

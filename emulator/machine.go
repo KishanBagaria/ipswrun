@@ -118,6 +118,7 @@ type Machine struct {
 	keepAlive            map[string]LoadedJob // selected KeepAlive jobs with exit triggers by domain and label
 	loadedStarted        bool                 // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process           // exited SubmitJob processes awaiting relaunch
+	watchPaths           bool                 // a selected launchd job needs filesystem events
 	pathJobs             []*pathJob           // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
 	pathsLoaded          bool
 	socketsLoaded        bool

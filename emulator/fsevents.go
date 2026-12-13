@@ -147,7 +147,13 @@ type fsEvents struct {
 	anyName bool
 }
 
-func (m *Machine) filesWatched() bool { return len(m.fse.watchers) != 0 }
+func (m *Machine) filesWatched() bool { return m.watchPaths || len(m.fse.watchers) != 0 }
+
+// A WatchPaths job needs events only in its own subtree. Avoid applying
+// the device's restrictions to unrelated files when no reader has it open.
+func (m *Machine) needsFileEvent(path string) bool {
+	return len(m.fse.watchers) != 0 || m.watchPaths && slices.ContainsFunc(m.pathJobs, func(j *pathJob) bool { return j.watches(path) })
+}
 
 // fseventsInfo describes the device: a device of characters, root's, for
 // anybody to read, of kind 14, as measured on macOS 27.2 (the kernel gives the kinds out as it
@@ -368,6 +374,9 @@ var alike = []int32{fseStatChanged, fseContentModified, 6, fseCreateDir, fseXatt
 // has three quarters of its queue unread loses all of it, by the source.
 func (p *Process) tell(kind int32, parts ...fsePart) {
 	m := p.m
+	if m.watchPaths {
+		m.pathsChanged(parts)
+	}
 	if !slices.ContainsFunc(m.fse.watchers, func(w *fseWatcher) bool { return int(kind) < len(w.want) && w.want[kind] == 1 }) {
 		return
 	}
@@ -436,7 +445,7 @@ func (p *Process) part(path string, follow bool) (fsePart, bool) {
 		}
 		path = p.absolute(path)
 		if !follow || info.mode&syscall.S_IFMT != syscall.S_IFLNK || links == 8 {
-			if p.m.filesWatched() && !spelled(t) {
+			if p.m.needsFileEvent(path) && !spelled(t) {
 				p.unimplemented("a change to a file named by way of a link or in other letters than its name has, while the files' changes are watched (/dev/fsevents): a Mac tells it by the file's own path: "+path, nil)
 			}
 			return p.partOf(path, info), true
@@ -487,7 +496,7 @@ func spelled(t target) bool {
 
 func (p *Process) partOf(path string, info fileInfo) fsePart {
 	several := info.links > 1 && info.mode&syscall.S_IFMT != syscall.S_IFDIR
-	if several && p.m.filesWatched() && !p.m.fse.anyName {
+	if several && p.m.needsFileEvent(path) && !p.m.fse.anyName {
 		p.unimplemented("a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: "+path, nil)
 	}
 	mode := uint32(info.mode)
@@ -691,7 +700,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 	}
 	if name == "mmap" && a[3]&1 != 0 { // shared: what is written through it is the file's, which is told when it is unmapped
 		if f, ok := p.fds[a[4]].(*hostFileFD); ok && f.status().flags&3 != 0 && !under(f.path, "/dev") {
-			if watched {
+			if p.m.needsFileEvent(f.path) {
 				return func(r int64) {
 					if r >= 0 {
 						p.unimplemented("a file open to be written to mapped shared while the files' changes are watched (/dev/fsevents)", a)
@@ -789,7 +798,7 @@ func (p *Process) opening(path string, flags uint64) func(int64) {
 		if !ok || under(f.path, "/dev") {
 			return
 		}
-		if there && flags&0x400 != 0 && flags&3 == 0 && watched {
+		if there && flags&0x400 != 0 && flags&3 == 0 && p.m.needsFileEvent(f.path) {
 			p.unimplemented("a file emptied by an open that is only to read, while the files' changes are watched (/dev/fsevents)", nil)
 		}
 		if there && flags&0x400 != 0 && flags&3 != 0 {
@@ -862,7 +871,7 @@ func (p *Process) removing(path string) func(int64) {
 		if last {
 			// The last name of a file that had several: only its path is told, as measured.
 			delete(p.m.fse.linked, key)
-			if len(open) > 0 && p.m.filesWatched() {
+			if len(open) > 0 && p.m.needsFileEvent(whole) {
 				p.unimplemented("the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): "+whole, nil)
 			}
 			part.info = nil
