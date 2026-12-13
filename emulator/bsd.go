@@ -3679,6 +3679,7 @@ var sysctlFormats = map[string]struct {
 	"kern.apfsprebootuuid":                      {0x81e00003, "A"},
 	"kern.boottime":                             {0x81e00005, "S,timeval"},
 	"machdep.remotetime.conversion_params":      {0x80e00005, "S,bt_params"},
+	"kern.monotonicclock":                       {0x81400002, "IU"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
@@ -4291,12 +4292,17 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		boot := p.m.clock.reportedBoot()
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
 	}
-	if name == "kern.monotonicclock_usecs" {
+	if name == "kern.monotonicclock_usecs" || name == "kern.monotonicclock" {
 		if p.cache != nil && p.cache.Platform.Embedded() {
 			return nil, false // not measured on iOS
 		}
-		// Two uint64s: microseconds since boot and mach_absolute_time ticks, as measured on macOS 27.2.1.
 		usecs := uint64(p.m.clock.now().Sub(p.m.clock.boot).Microseconds())
+		if name == "kern.monotonicclock" {
+			// The same clock in whole seconds, as a uint32: on macOS 27.2.1 it reads the first
+			// half of kern.monotonicclock_usecs divided by a million.
+			return le32(uint32(usecs / 1000000)), true
+		}
+		// Two uint64s: microseconds since boot and mach_absolute_time ticks, as measured on macOS 27.2.1.
 		return le64(usecs, p.m.clock.ticks()), true
 	}
 	if name == "vm.loadavg" {

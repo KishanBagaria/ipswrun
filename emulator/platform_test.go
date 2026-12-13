@@ -372,9 +372,16 @@ func TestMonotonicClockSysctl(t *testing.T) {
 	} else if b, isBytes := v.([]byte); !isBytes || len(b) != 16 {
 		t.Errorf("kern.monotonicclock_usecs = %T len=%d, want 16-byte slice", v, len(b))
 	}
+	if v, ok := p.sysctlValue("kern.monotonicclock"); !ok {
+		t.Errorf("kern.monotonicclock missing on macOS")
+	} else if b, isBytes := v.([]byte); !isBytes || len(b) != 4 {
+		t.Errorf("kern.monotonicclock = %T len=%d, want 4-byte slice", v, len(b))
+	}
 	p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
-	if _, ok := p.sysctlValue("kern.monotonicclock_usecs"); ok {
-		t.Errorf("kern.monotonicclock_usecs should be omitted on iOS")
+	for _, name := range []string{"kern.monotonicclock_usecs", "kern.monotonicclock"} {
+		if _, ok := p.sysctlValue(name); ok {
+			t.Errorf("%s should be omitted on iOS", name)
+		}
 	}
 	p.cache = nil
 	if _, ok := p.sysctlValue("vfs.generic.maxtypenum"); ok {
