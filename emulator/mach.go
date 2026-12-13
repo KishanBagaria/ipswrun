@@ -444,6 +444,9 @@ func (p *Process) doMsg(m message) int64 {
 		if failed := p.send(m); failed != 0 {
 			return failed
 		}
+		if p.current.sending != nil {
+			return 0 // resumeSends completes the send before starting any receive
+		}
 		p.usage.events.Sent++
 	}
 	if m.option&machRcvMsg != 0 {
@@ -525,31 +528,11 @@ func (p *Process) send(m message) int64 {
 				said = fmt.Sprintf(": %x", body[24:min(len(body), 24+64)])
 			}
 		}
-		sent, ok := p.outgoing(m, body)
-		if !ok {
-			return sendTooSmall // shorter than what it says it carries
+		aux := p.read(m.aux, m.auxSendSize)
+		if q.full(m.bits) {
+			return p.waitToSend(q, m, body, aux)
 		}
-		p.note("  mach_msg id %d to port %#x: %d bytes queued%s", m.id, m.remote, len(sent.data), said)
-		switch r := p.names[m.remote]; {
-		case m.bits&0x1F == makeSendOnce: // made for this message, and used up by it
-			q.onces++
-			sent.once = true
-		case m.bits&0x1F == moveSendOnce:
-			sent.once = true
-		case m.bits&0x1F == makeSend:
-			q.made++
-		case m.bits&0x1F == moveSend && r != nil && r.sends > 0:
-			// The right it was sent with is given up now. The port counts it until the message
-			// is received.
-			r.sends--
-			p.forget(m.remote)
-			sent.moved = true
-		}
-		if m.auxSendSize > 0 {
-			sent.aux = p.read(m.aux, m.auxSendSize)
-		}
-		post(q, sent)
-		return 0
+		return p.queueMessage(q, m, body, aux, nil, said)
 	}
 	if m.remote == bootstrapPort && p.m.launchd(p, m, body) {
 		return 0
@@ -565,6 +548,35 @@ func (p *Process) send(m message) int64 {
 	p.note("  mach_msg id %d to port %#x send %d rcv %d (unhandled)", m.id, m.remote, m.sendSize, m.rcvSize)
 	p.unknown[unknownMIG{m.id, m.remote, p.uc.reg(regLR)}]++ // symbolized only if the run fails
 	return sendInvalidDest
+}
+
+func (p *Process) queueMessage(q *port, m message, body, aux []byte, audit *[32]byte, said string) int64 {
+	sent, ok := p.outgoing(m, body)
+	if !ok {
+		return sendTooSmall // shorter than what it says it carries
+	}
+	p.note("  mach_msg id %d to port %#x: %d bytes queued%s", m.id, m.remote, len(sent.data), said)
+	switch r := p.names[m.remote]; {
+	case m.bits&0x1F == makeSendOnce: // made for this message, and used up by it
+		q.onces++
+		sent.once = true
+	case m.bits&0x1F == moveSendOnce:
+		sent.once = true
+	case m.bits&0x1F == makeSend:
+		q.made++
+	case m.bits&0x1F == moveSend && r != nil && r.sends > 0:
+		// The right it was sent with is given up now. The port counts it until the message
+		// is received.
+		r.sends--
+		p.forget(m.remote)
+		sent.moved = true
+	}
+	sent.aux = aux
+	if audit != nil {
+		sent.audit = *audit
+	}
+	post(q, sent)
+	return 0
 }
 
 // ---- MIG routines ----

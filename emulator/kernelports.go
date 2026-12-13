@@ -614,14 +614,14 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		// One that waits is said to wait, and of most calls to have its stack in the kernel put
 		// away, as measured of each of these: for a condition, a child (wait4), a time (sleep
 		// and usleep), a message, kevent, select and sigsuspend, with a time to give up at or
-		// none. Not so in a read from a pipe or a write to a full one, in poll and in sigwait.
+		// none. Not so in a send to a full port, pipe I/O, poll or sigwait.
 		// A wait of any other kind was not measured.
 		state = waitingState
 		switch {
 		case t.kind == waitCond, t.kind == waitChild, t.kind == waitSleep, t.kind == waitMachSleep, t.kind == waitSemaphore && t.sleeping, t.kind == waitPort, t.kind == waitKevent,
 			t.kind == waitSelect && t.selecting != nil && t.polling == nil, t.kind == waitSignal && t.suspended != nil && t.sigwait == 0:
 			flags = swapped
-		case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && isPipeOpID(t.pipeOp.f, t.key),
+		case t.kind == waitSend, t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && isPipeOpID(t.pipeOp.f, t.key),
 			t.kind == waitSelect && t.polling != nil && t.selecting == nil, t.kind == waitSignal && t.suspended == nil && t.sigwait != 0:
 		default:
 			return migReply{none: true}

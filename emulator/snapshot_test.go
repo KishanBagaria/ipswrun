@@ -212,7 +212,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			var expectedTag []byte
 			var ordinaryHost, privilegedHost uint32
 			var sharedAddr, fileAddr, taggedAddr, dirtyAddr, holeAddr uint64
-			var portName, linkA, linkB uint32
+			var portName, linkA, linkB, sendPort uint32
 			var kqID uint64
 			var shmFD uint64
 			var openReadFD uint64
@@ -396,6 +396,19 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				}
 				m.launchdCPU = 7 * time.Millisecond
 				m.semaphores["/test-sem"] = &namedSemaphore{name: "/test-sem", id: 1, value: 3, mode: 0o600, uid: 501, gid: 501}
+
+				// Suspend a send on a separate port with an explicit zero limit.
+				sendPort = p.newPort()
+				dst := &port{m: m, owner: p, name: sendPort, zeroLimit: true, sends: 1}
+				p.names[sendPort] = &right{port: dst, receive: true, sends: 1}
+				p.named[dst] = sendPort
+				call := message{msg: dataAddr + 512, sendSize: 28, bits: copySend, remote: sendPort, id: 19,
+					option: machSendMsg, inline: true, aux: dataAddr + 544, auxSendSize: 4}
+				p.write(call.msg, append(header(copySend, 28, 0, 19), "body"...))
+				p.write(call.aux, []byte("side"))
+				if r := p.doMsg(call); r != 0 || p.current.sending == nil || p.current.kind != waitSend {
+					setupErr = fmt.Errorf("expected a blocked Mach send, got %#x, state %v", r, p.current.state)
+				}
 			})
 			if setupErr != nil {
 				t.Fatal(setupErr)
@@ -523,6 +536,22 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s lost disabled cancellation request: %+v", name, p2.current.cancel)
 						return
 					}
+					pending := p2.current.sending
+					dst := p2.owned(sendPort)
+					if pending == nil || dst == nil || pending.port != dst || dst.queueLimit() != 0 ||
+						m2.sendWaiters != 1 || pending.call != p.current.sending.call || pending.audit != p.current.sending.audit ||
+						!bytes.Equal(pending.body, p.current.sending.body) || string(pending.aux) != "side" {
+						vErr = fmt.Errorf("%s lost pending Mach send: %+v", name, pending)
+						return
+					}
+					dst.zeroLimit, dst.limit = false, 1
+					m2.resumeSends(m2.clock.now())
+					if p2.current.state != runnable || p2.current.sending != nil || m2.sendWaiters != 0 ||
+						len(dst.queue) != 1 || string(dst.queue[0].data[24:]) != "body" || string(dst.queue[0].aux) != "side" {
+						vErr = fmt.Errorf("%s failed to resume blocked Mach send", name)
+						return
+					}
+					p2.current.answer = nil
 					if got := p2.eventlinkWait(linkA, 0, 0, 1, 1, false); got != 1 {
 						vErr = fmt.Errorf("%s restored eventlink count = %d, want 1", name, got)
 						return

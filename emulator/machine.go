@@ -210,6 +210,7 @@ type Machine struct {
 	imageDirCounts      map[string]int           // entry counts from the immutable system volume
 	systemWritten       int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
 	groupSeq            uint64                   // order in which processes enter process groups
+	sendWaiters         int                      // recomputed when checking blocked Mach sends
 	waitSeq             uint64                   // wait order across processes sharing a queue
 	lockSeq             uint64                   // the last place given in a line of those that wait for such a lock
 	uniques             uint64                   // how many processes were given a number of their own, after launchd's
@@ -1033,6 +1034,9 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	}
 	if len(m.tcpProbes) != 0 {
 		until = earlier(until, m.tcpProbeTimers(now))
+	}
+	if m.sendWaiters != 0 {
+		m.resumeSends(now)
 	}
 	until = earlier(until, m.startActivationJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back

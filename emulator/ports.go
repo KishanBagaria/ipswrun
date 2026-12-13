@@ -40,13 +40,14 @@ type port struct {
 	destroyed bool   // someone asked to be told of its destruction, which nothing here tells
 
 	// What its owner can ask of it besides (mach_port_get_attributes).
-	onces    int    // rights to send to it once: held, in a message, or kept by the kernel for a notification
-	seqno    uint32 // messages received from it
-	enqueued uint64 // monotonic count of messages queued onto this port (for user kqueue EV_CLEAR)
-	limit    uint32 // how many may wait in its queue, where it was told; nothing here holds a sender to it
-	guarded  bool   // only the holder of its context may give it up, or
-	strict   bool   // change it at all
-	flags    uint32 // what it was made as, as its status has it
+	onces     int    // rights to send to it once: held, in a message, or kept by the kernel for a notification
+	seqno     uint32 // messages received from it
+	enqueued  uint64 // monotonic count of messages queued onto this port (for user kqueue EV_CLEAR)
+	limit     uint32 // how many messages may wait in the queue
+	zeroLimit bool   // explicitly set to zero
+	guarded   bool   // only the holder of its context may give it up, or
+	strict    bool   // change it at all
+	flags     uint32 // what it was made as, as its status has it
 }
 
 // What a port's status says of how it was made.
@@ -62,7 +63,7 @@ const (
 
 // queueLimit is how many messages may wait in its queue.
 func (q *port) queueLimit() uint32 {
-	if q.limit != 0 {
+	if q.limit != 0 || q.zeroLimit {
 		return q.limit
 	}
 	return queueLimit
@@ -520,7 +521,7 @@ func machPortConstruct(p *Process, a []uint64) int64 {
 	q.guarded = options&contextAsGuard != 0
 	q.strict = q.guarded && options&strict != 0
 	if options&withLimit != 0 {
-		q.limit = limit
+		q.limit, q.zeroLimit = limit, limit == 0
 	}
 	if options&importance != 0 {
 		q.flags |= statusImportance
@@ -614,8 +615,8 @@ func machPortGetAttributes(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// migPortSetAttributes is mach_port_set_attributes: the limit of a queue is kept, to be read
-// back. What else can be set of a port (its importance, its owner) changes nothing here.
+// migPortSetAttributes is mach_port_set_attributes: set the queue limit, including zero.
+// What else can be set of a port (its importance, its owner) changes nothing here.
 func migPortSetAttributes(p *Process, body []byte) migReply {
 	r := ioReader{data: body, at: 32}
 	name, flavor, count := r.u32(), r.u32(), r.u32()
@@ -632,7 +633,7 @@ func migPortSetAttributes(p *Process, body []byte) migReply {
 	case limit > queueLimitMax:
 		return migCode(kernInvalidValue)
 	}
-	q.limit = limit
+	q.limit, q.zeroLimit = limit, limit == 0
 	return migCode(0)
 }
 
@@ -1215,6 +1216,10 @@ func (p *Process) hand(q *port, m message) int64 {
 
 // receive takes the next message of a port or set, waiting for one if the caller will.
 func (p *Process) receive(m message) int64 {
+	return p.receiveOn(p.current, m)
+}
+
+func (p *Process) receiveOn(t *thread, m message) int64 {
 	q := p.owned(m.rcvName)
 	if q == nil {
 		return rcvInvalidName
@@ -1230,8 +1235,8 @@ func (p *Process) receive(m message) int64 {
 		deadline = p.m.clock.now().Add(time.Duration(m.timeout) * time.Millisecond)
 	}
 	p.note("  mach_msg waits for a message on %#x", m.rcvName)
-	p.current.receiving = &m
-	p.wait(waitPort, uint64(m.rcvName), deadline, result{x0: rcvTimedOut})
+	t.receiving = &m
+	p.waitOn(t, waitPort, uint64(m.rcvName), deadline, result{x0: rcvTimedOut})
 	return 0
 }
 

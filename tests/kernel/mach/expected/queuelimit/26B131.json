@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "full initial 0 immediate 0x10000004 timed 0x10000004 count 1\nsend once 0 count 2\nids 1 4 still full 0x10000004 after drain 0 id 6\nzero limit 0 send 0x10000004 count 0\nthread info 0 state 3 flags 0\ndrain blocked 1 send 0 ids 11 12 remaining 0\nthread info 0 state 3 flags 0\ngrow blocked 1 send 0 ids 11 12 remaining 0\nthread info 0 state 3 flags 0\ndestroy send 0\n",
+  "version": "27.2.1"
+}

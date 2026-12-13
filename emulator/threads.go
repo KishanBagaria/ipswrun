@@ -49,9 +49,10 @@ const (
 	waitFsevents  // in read, for a change to a file (see fsevents.go)
 	waitException // suspended waiting for a Mach exception handler reply (see signals.go)
 	waitEventlink
+	waitSend
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler", "a Mach eventlink"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler", "a Mach eventlink", "space in a Mach port queue"}
 
 // excAction is one Mach exception port handler registered on a thread.
 type excAction struct {
@@ -118,7 +119,8 @@ type thread struct {
 	// relaunched says the registers in ctx are a new start, not where the thread left off.
 	relaunched bool
 
-	reply     uint32      // the port it waits on for the answer to a synchronous message, once it asked for one
+	reply     uint32 // the port it waits on for the answer to a synchronous message, once it asked for one
+	sending   *pendingSend
 	receiving *message    // of a thread waiting for a Mach message: where it wants it
 	waited    *longWait   // what it waits for and since when, where long waits are told of (see waits.go)
 	pipeOp    *pipeOp     // of a thread waiting on a pipe: what it is in the middle of
@@ -215,9 +217,12 @@ func (p *Process) launch(t *thread, pc, sp uint64, args ...uint64) {
 
 // wait takes the calling thread off the engine until wake, or until the deadline if there is one.
 func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late result) {
+	p.waitOn(p.current, kind, key, deadline, late)
+}
+
+func (p *Process) waitOn(t *thread, kind waitKind, key uint64, deadline time.Time, late result) {
 	p.waits++ // per-process getrusage accounting
 	p.m.waitSeq++
-	t := p.current
 	t.timerDelay = 0
 	if !deadline.IsZero() {
 		t.timerDelay = deadline.Sub(p.m.clock.now())
@@ -305,6 +310,7 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 }
 
 func (t *thread) wake() {
+	t.sending = nil
 	t.link = nil
 	t.cancel.AtPoint = false
 	if t.state != runnable {

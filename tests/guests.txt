@@ -287,6 +287,7 @@ ptyopen	tests/kernel/tty	macos,ios
 reclaimring	tests/kernel/memory	macos,ios
 registered	tests/kernel/mach	macos,ios
 queuedtoken	tests/kernel/mach	macos,ios
+queuelimit	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
 matchinitial	tests/kernel/mach	macos,ios
 matchnotify	tests/kernel/mach	macos,ios	--root -- --isolated-guest

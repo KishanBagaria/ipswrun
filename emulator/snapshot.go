@@ -323,6 +323,7 @@ type snapPort struct {
 	Enqueued   uint64
 	LineIDs    []uint32 // of a set: its members in the order it gives their messages
 	Limit      uint32
+	ZeroLimit  bool
 	Guarded    bool
 	Strict     bool
 	Flags      uint32
@@ -748,6 +749,13 @@ type snapPolling struct {
 	KQIDs            []uint32
 }
 
+type snapPendingSend struct {
+	PortID    uint32
+	Call      snapMessage
+	Body, Aux []byte
+	Audit     [32]byte
+}
+
 type snapThread struct {
 	ID           uint32
 	ThreadNum    int
@@ -790,6 +798,7 @@ type snapThread struct {
 	Relaunched   bool
 	Reply        uint32
 	Receiving    *snapMessage
+	Sending      *snapPendingSend
 	PipeOp       *snapPipeOp
 	Leaving      *int
 	RangeWait    *snapRangeWait
@@ -2541,6 +2550,7 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 		Seqno:      q.seqno,
 		Enqueued:   q.enqueued,
 		Limit:      q.limit,
+		ZeroLimit:  q.zeroLimit,
 		Guarded:    q.guarded,
 		Strict:     q.strict,
 		Flags:      q.flags,
@@ -3490,6 +3500,12 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			sth.Suspended = &s
 		}
 		sth.Receiving = toSnapMessage(th.receiving)
+		if s := th.sending; s != nil {
+			sth.Sending = &snapPendingSend{
+				PortID: e.portID(s.port), Call: *toSnapMessage(&s.call),
+				Body: slices.Clone(s.body), Aux: slices.Clone(s.aux), Audit: s.audit,
+			}
+		}
 		sth.Waiting4 = toSnapWaiting4(th.waiting4)
 		if th.selecting != nil {
 			sel := &snapSelecting{Sets: th.selecting.sets, StdinFD: th.selecting.stdinFD}
@@ -5300,6 +5316,7 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 	q.seqno = pt.Seqno
 	q.enqueued = pt.Enqueued
 	q.limit = pt.Limit
+	q.zeroLimit = pt.ZeroLimit
 	q.guarded = pt.Guarded
 	q.strict = pt.Strict
 	q.flags = pt.Flags
@@ -6330,6 +6347,17 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.relaunched = ts.Relaunched
 		th.reply = ts.Reply
 		th.receiving = fromSnapMessage(ts.Receiving)
+		if s := ts.Sending; s != nil {
+			q := d.port(s.PortID)
+			if q == nil {
+				return fmt.Errorf("missing destination port %d for pending Mach send", s.PortID)
+			}
+			th.sending = &pendingSend{
+				port: q, call: *fromSnapMessage(&s.Call),
+				body: slices.Clone(s.Body), aux: slices.Clone(s.Aux), audit: s.Audit,
+			}
+			d.m.sendWaiters++
+		}
 		if ts.Leaving != nil {
 			lv := *ts.Leaving
 			th.leaving = &lv
