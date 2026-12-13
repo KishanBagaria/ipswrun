@@ -266,7 +266,8 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_kmem_alloc", "_kmem_alloc_kobject", "_kmem_alloc_pageable", "_kmem_alloc_external"}, kpiKmemAlloc)
 	k.patchAny([]string{"_kmem_free", "_kmem_free_external"}, kpiKmemFreeGuard)
 
-	k.patchAny([]string{"_zone_require", "_zone_require_ro"}, kpiLockNoop)
+	k.patchSymbol("_zone_require", kpiZoneRequire)
+	k.patchSymbol("_zone_require_ro", kpiLockNoop)
 	k.patchAny([]string{"_IOMalloc", "_IOMalloc_external", "_IOMallocData", "_IOMallocData_external", "_kern_os_malloc"}, kpiMalloc)
 	k.patchAny([]string{"_IOMallocZero", "_IOMallocZero_external", "_IOMallocZeroData", "_IOMallocZeroData_external"}, kpiMallocZero)
 	k.patchAny([]string{"_IOMallocAligned", "_IOMallocContiguous"}, kpiMallocAligned)
@@ -1812,9 +1813,24 @@ func kpiKfreeTypeImpl(k *kextHost) {
 	k.setX(0, 0)
 }
 
+func (k *kextHost) zoneAlloc(zone uint64, caller string) uint64 {
+	addr := k.mallocZero(k.kallocTypeSize(zone, caller))
+	if k.zoneOwners == nil {
+		k.zoneOwners = make(map[uint64]uint64)
+	}
+	k.zoneOwners[addr] = zone
+	return addr
+}
+
+func kpiZoneRequire(k *kextHost) {
+	zone, addr := k.x(0), k.x(1)
+	if owner := k.zoneOwners[addr]; owner == 0 || owner != zone {
+		stopf("kext zone_require: address %#x belongs to zone %#x, expected %#x\n%s", addr, owner, zone, k.backtrace())
+	}
+}
+
 func kpiZallocFlags(k *kextHost) {
-	size := k.kallocTypeSize(k.x(0), "zalloc_flags")
-	k.setX(0, k.mallocZero(size))
+	k.setX(0, k.zoneAlloc(k.x(0), "zalloc_flags"))
 }
 
 // kpiZallocPermanent is _zalloc_permanent(zone, size, mask): memory, zeroed, aligned to mask+1,
@@ -1828,8 +1844,7 @@ func kpiZallocPermanent(k *kextHost) {
 
 func kpiZallocExt(k *kextHost) {
 	// zalloc_ext(zone_t z, zone_stats_t stats, zalloc_flags_t flags)
-	size := k.kallocTypeSize(k.x(0), "zalloc_ext")
-	k.setX(0, k.mallocZero(size))
+	k.setX(0, k.zoneAlloc(k.x(0), "zalloc_ext"))
 }
 
 // firstBL scans up to maxInsns starting at fn for the first BL instruction and returns its target.

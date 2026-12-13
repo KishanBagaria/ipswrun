@@ -143,6 +143,7 @@ type kextHost struct {
 	ioStartIOKitAddr  uint64                   // EL0 address of IOStartIOKit (stripped iOS)
 
 	// Dynamically discovered allocator/SMR metadata (zero hardcoded struct offsets).
+	zoneOwners map[uint64]uint64 // live element address to zone
 	zoneSizes  map[uint64]uint64 // synthetic zone_t* -> element size
 	ktSizeOff  uint64            // offset of kt_size inside struct kalloc_type_view
 	ktStride   uint64            // size of struct kalloc_type_view, as __kalloc_type lays them out
@@ -1830,6 +1831,7 @@ func (k *kextHost) free(addr uint64) {
 		return
 	}
 	delete(k.allocs, addr)
+	delete(k.zoneOwners, addr)
 	k.freeLists[size] = append(k.freeLists[size], addr)
 }
 

@@ -1902,3 +1902,62 @@ func TestKextCurrentProc(t *testing.T) {
 		}
 	})
 }
+
+func TestKextZoneRequire(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		zone, other := k.mallocZero(64), k.mallocZero(64)
+		k.zoneSizes[zone], k.zoneSizes[other] = 32, 32
+		k.setX(0, zone)
+		kpiZallocFlags(k)
+		addr := k.x(0)
+		check := func(expected uint64, wantStop bool) {
+			t.Helper()
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				k.setX(0, expected)
+				k.setX(1, addr)
+				kpiZoneRequire(k)
+			}()
+			if wantStop {
+				if st, ok := caught.(stop); !ok || !strings.Contains(st.message, "zone_require") {
+					t.Errorf("want zone_require stop for zone %#x, got %v", expected, caught)
+				}
+			} else if caught != nil {
+				t.Errorf("live zone element rejected: %v", caught)
+			}
+		}
+		check(zone, false)
+		check(other, true)
+		k.free(addr)
+		check(zone, true)
+		k.setX(0, other)
+		kpiZallocExt(k)
+		addr = k.x(0)
+		check(other, false)
+		check(zone, true)
+	})
+}
+
+func TestStrippedFramedZoneCheck(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		s := &strippedIdx{k: k}
+		const fn = kextImageBase + 0x10000
+		k.mapZero(fn, pageSize, protAll)
+		// A representative load from the zone, page index of the element,
+		// comparison against the zone and conditional panic past the return.
+		k.write(fn, le32(0x79400408, 0xd34eb429, 0xeb00011f, 0x54000041, 0xd65f03c0, 0x94000001))
+		if !s.framedZoneCheck(fn, fn+20) {
+			t.Error("framed zone check not recognized")
+		}
+		if s.framedZoneCheck(fn+4, fn+20) {
+			t.Error("accepted function without element size")
+		}
+		k.write(fn+12, le32(0x54000061))
+		if s.framedZoneCheck(fn, fn+20) {
+			t.Error("accepted branch past the panic call")
+		}
+	})
+}

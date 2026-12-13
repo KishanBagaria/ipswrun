@@ -170,6 +170,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiBufattrSetCpOff":                  kpiBufattrSetCpOff,
 	"kpiBufattrCpx":                       kpiBufattrCpx,
 	"kpiBufattrCpOff":                     kpiBufattrCpOff,
+	"kpiZoneRequire":                      kpiZoneRequire,
 	"kpiVfsContextCurrent":                kpiVfsContextCurrent,
 	"kpiVfsContextCreate":                 kpiVfsContextCreate,
 	"kpiVfsContextRele":                   kpiVfsContextRele,
@@ -556,6 +557,7 @@ type kextHostSnap struct {
 	GRegistryRoot    uint64
 	IOStartIOKitAddr uint64
 
+	ZoneOwners map[uint64]uint64
 	ZoneSizes  map[uint64]uint64
 	KtSizeOff  uint64
 	KtStride   uint64
@@ -676,6 +678,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		GRegistryRoot:      k.gRegistryRootAddr,
 		IOStartIOKitAddr:   k.ioStartIOKitAddr,
 		ZoneSizes:          maps.Clone(k.zoneSizes),
+		ZoneOwners:         maps.Clone(k.zoneOwners),
 		KtSizeOff:          k.ktSizeOff,
 		KtStride:           k.ktStride,
 		SmrPCPUOff:         k.smrPCPUOff,
@@ -1054,6 +1057,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		gRegistryRootAddr:  ks.GRegistryRoot,
 		ioStartIOKitAddr:   ks.IOStartIOKitAddr,
 		zoneSizes:          maps.Clone(ks.ZoneSizes),
+		zoneOwners:         maps.Clone(ks.ZoneOwners),
 		ktSizeOff:          ks.KtSizeOff,
 		ktStride:           ks.KtStride,
 		smrPCPUOff:         ks.SmrPCPUOff,

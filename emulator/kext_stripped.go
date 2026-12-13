@@ -1795,6 +1795,30 @@ func (s *strippedIdx) passesArg2Immediate(fn uint64, maxInsns int) bool {
 
 // ---- Stage 3: Allocators, Zones, kmem_*, Locks, CopyIO ----
 
+// The check loads the element size from the zone (x0), indexes metadata
+// by the page of the address (x1), then compares the owning zone to x0.
+// Only the failure branch reaches the call after the return.
+func (s *strippedIdx) framedZoneCheck(fn, call uint64) bool {
+	if call <= fn+8 || call-fn > 0x200 || !isReturnInsn(s.u32(call-4)) {
+		return false
+	}
+	var size, page, compare bool
+	for pc := fn; pc < call-4; pc += 4 {
+		w := s.u32(pc)
+		switch {
+		case w&0xffc003e0 == 0x79400000: // ldrh wN, [x0, #imm]
+			size = true
+		case w&0xffff03e0 == 0xd34e0020: // ubfx xN, x1, #PAGE_SHIFT, #width
+			page = true
+		case w&0xfffffc1f == 0xeb00001f: // cmp xN, x0
+			compare = true
+		case w&0xff00001f == 0x54000001 && pc+uint64(w>>5&0x7ffff)*4 == call:
+			return size && page && compare
+		}
+	}
+	return false
+}
+
 func (s *strippedIdx) resolveAllocatorsAndLocks() {
 	k := s.k
 	kb := s.kernB
@@ -1840,6 +1864,14 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				var leaves []uint64
 				for _, callerPC := range kb.callers[coldFn] {
 					after := s.funcEntryOf(callerPC)
+					// A framed zone_require can call zone_require_panic
+					// directly after its successful return. Distinguish
+					// zone_id_require_panic, which computes a zone from
+					// its ID and unconditionally forwards to the panic.
+					if needle.sym == "_zone_require" && after != 0 && s.framedZoneCheck(after, callerPC) {
+						leaves = append(leaves, after)
+						continue
+					}
 					if after == 0 || callerPC-after > 16 {
 						// When LC_FUNCTION_STARTS does not split the trailing pacibsp cold stub into
 						// its own entry, locate the pacibsp immediately after ret.
