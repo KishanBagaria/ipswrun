@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -88,8 +89,33 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		if !host || (id == 231 || id == 232) && !privileged {
 			return migCode(kernInvalidHost), true
 		}
-		// Even a redacted reply contains live zone names, element sizes,
-		// and counts. No guest kernel allocator maintains these tables.
+		if id == 220 || id == 227 {
+			if p.m == nil {
+				return migReply{}, false
+			}
+			line, ok := p.m.kernelVersion()
+			major, _, _ := strings.Cut(strings.TrimPrefix(line, versionStart), ".")
+			darwin, err := strconv.Atoi(major)
+			if !ok || err != nil {
+				return migReply{}, false
+			}
+			// limit(unmeasured): Before Darwin 23 mach_host.defs takes host_priv_t for both calls, without the redacted host_t fallback.
+			if darwin < 23 {
+				if !privileged {
+					return migCode(kernInvalidHost), true
+				}
+				return migReply{}, false
+			}
+			// limit(ios-unmeasured): The memoryinfo entitlement check on release iOS follows XNU's mach_memory_info_security_check.
+			if p.cache != nil && p.cache.Platform.Embedded() && !p.hasEntitlementAny("com.apple.private.memoryinfo") {
+				return migCode(kernDenied), true
+			}
+			if !privileged {
+				return p.hostMemoryInfo(id == 227)
+			}
+		}
+		// Privileged queries need actual allocator high-water marks,
+		// lifetime statistics and collectable page counts.
 		return migReply{}, false
 	}
 	kind := routineKind(id)

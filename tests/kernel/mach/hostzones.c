@@ -2,6 +2,7 @@
 // Release kernels disable zone logging even before checking the host.
 #include <mach/mach.h>
 #include <stdio.h>
+#include <string.h>
 
 extern kern_return_t mach_zone_info_for_largest_zone(host_priv_t, mach_zone_name_t *, mach_zone_info_t *);
 extern kern_return_t mach_zone_get_zlog_zones(host_priv_t, mach_zone_name_array_t *, mach_msg_type_number_t *);
@@ -28,5 +29,28 @@ int main(void) {
 	printf("logged on host %d\n", mach_zone_get_zlog_zones(host, &names, &n));
 	printf("records on task %d\n", mach_zone_get_btlog_records(task, missing, &records, &m));
 	printf("records on host %d\n", mach_zone_get_btlog_records(host, missing, &records, &m));
+	// Redacted results have a count and element size, but no allocation
+	// history. Neither zone count nor instantaneous usage is constant.
+	kern_return_t kr = mach_memory_info(host, &names, &n, &zones, &z, &info, &m);
+	printf("memory on host %d\n", kr);
+	if (kr == KERN_SUCCESS) {
+		int ports = 0, redacted = 1, managed = 0, wired = 0, pte = 0;
+		for (unsigned i = 0; i < n && i < z; i++) {
+			if (!strcmp(names[i].mzn_name, "ipc ports"))
+				ports = zones[i].mzi_count && zones[i].mzi_elem_size;
+			if (zones[i].mzi_cur_size || zones[i].mzi_max_size || zones[i].mzi_alloc_size ||
+			    zones[i].mzi_sum_size || zones[i].mzi_collectable) redacted = 0;
+		}
+		for (unsigned i = 0; i < m; i++) {
+			if ((info[i].flags & 0xff) == 3 && info[i].site == 0) managed = info[i].size != 0;
+			if ((info[i].flags & 0xff) == 3 && info[i].site == 2) wired = info[i].size != 0;
+			if ((info[i].flags & 0xff) == 0 && info[i].site == 11 && info[i].tag == 11) pte = info[i].size != 0;
+		}
+		printf("paired %d ports %d redacted %d managed %d wired %d pte %d\n",
+		    n == z && n != 0, ports, redacted, managed, wired, pte);
+	}
+	kr = mach_zone_info(host, &names, &n, &zones, &z);
+	printf("zones on host %d\n", kr);
+	if (kr == KERN_SUCCESS) printf("paired %d\n", n == z && n != 0);
 	return 0;
 }

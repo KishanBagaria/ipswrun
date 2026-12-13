@@ -9,3 +9,7 @@ logged on task 5
 logged on host 5
 records on task 5
 records on host 5
+memory on host 0
+paired 1 ports 1 redacted 1 managed 1 wired 1 pte 1
+zones on host 0
+paired 1

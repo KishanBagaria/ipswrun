@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "memory on task 22\nzones on task 22\nnamed on task 22\nnamed on host 22\nempty on host 22\nlargest on task 22\nlargest on host 22\nlogged on task 5\nlogged on host 5\nrecords on task 5\nrecords on host 5\n",
+  "output": "memory on task 22\nzones on task 22\nnamed on task 22\nnamed on host 22\nempty on host 22\nlargest on task 22\nlargest on host 22\nlogged on task 5\nlogged on host 5\nrecords on task 5\nrecords on host 5\nmemory on host 53\nzones on host 53\n",
   "version": "27.2.1"
 }
