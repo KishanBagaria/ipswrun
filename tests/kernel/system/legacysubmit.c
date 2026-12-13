@@ -1,4 +1,4 @@
-// Guest only. A successful SubmitJob starts a process in the caller's domain.
+// Guest only. SubmitJob registers a job in the caller's domain.
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <servers/bootstrap.h>
@@ -136,6 +136,44 @@ static void remove_running(xpc_object_t name) {
 		xpc_release(response);
 	}
 	exit(16);
+}
+
+static void check_on_demand(xpc_object_t name, xpc_object_t args) {
+	xpc_object_t job = xpc_dictionary_create_empty();
+	xpc_dictionary_set_value(job, "Label", name);
+	xpc_dictionary_set_value(job, "ProgramArguments", args);
+	status("submit idle", "SubmitJob", job, 0);
+	xpc_object_t info = ask("GetJob", name, XPC_TYPE_DICTIONARY);
+	xpc_object_t last = xpc_dictionary_get_value(info, "LastExitStatus");
+	if (!xpc_dictionary_get_bool(info, "OnDemand") || xpc_dictionary_get_value(info, "PID") ||
+	    !last || xpc_get_type(last) != XPC_TYPE_INT64 || xpc_int64_get_value(last)) exit(38);
+	xpc_release(info);
+	status("stop idle", "StopJob", name, 37);
+	status("start idle", "StartJob", name, 0);
+	int64_t pid = lookup(name);
+	status("repeat start", "StartJob", name, 0);
+	if (lookup(name) != pid) exit(39);
+	status("stop running", "StopJob", name, 0);
+	for (int i = 0; ; i++) {
+		if (i == 12 || usleep(250000)) exit(40);
+		info = ask("GetJob", name, XPC_TYPE_DICTIONARY);
+		int running = xpc_dictionary_get_value(info, "PID") != NULL;
+		if (!running && xpc_dictionary_get_int64(info, "LastExitStatus") != 15) exit(41);
+		xpc_release(info);
+		if (!running) break;
+	}
+	status("remove stopped", "RemoveJob", name, 0);
+
+	xpc_dictionary_set_bool(job, "OnDemand", true);
+	xpc_dictionary_set_bool(job, "RunAtLoad", true);
+	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	status("submit run at load", "SubmitJob", job, 0);
+	wait_for_gap(name, lookup(name), start);
+	do {
+		if (poll_job(name)) exit(42);
+	} while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 12 * second);
+	status("remove after one run", "RemoveJob", name, 0);
+	xpc_release(job);
 }
 
 // Run this executable as the job. Distinct exit codes let the parent
@@ -281,6 +319,7 @@ int main(int argc, char **argv) {
 	}
 	status("after restart deadline", "GetJob", name, 3);
 	check_child(name, job);
+	check_on_demand(name, args);
 	xpc_release(name);
 	xpc_release(args);
 	xpc_release(job);

@@ -939,7 +939,8 @@ type snapProcess struct {
 	Detached    bool
 	Demanded    bool
 	SocksTaken  map[string]bool
-	KillDelay   time.Duration // relative to BeganNs, zero before RemoveJob
+	KillDelay   time.Duration // relative to BeganNs, zero before StopJob or RemoveJob
+	LegacyStop  bool
 	Plist       *snapJob
 	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
 	BootNames   map[string]bool
@@ -1483,6 +1484,7 @@ type snapshotMachine struct {
 	CalendarJobs   map[string]int64 // relative throttle delay or noSnapTime for a wall-clock schedule
 	LoadedStarted  bool
 	PathsLoaded    bool
+	LegacyIdle     map[string]*snapJob
 	LegacyRestarts []uint32
 	PathJobs       []snapPathJob
 	JobSockets     []snapJobSocketMap
@@ -2305,6 +2307,19 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		}
 		sm.JobSockets = append(sm.JobSockets, item)
 	}
+	// A submitted job that has never run has no process to carry its plist.
+	if len(m.legacyIdle) != 0 {
+		sm.LegacyIdle = make(map[string]*snapJob, len(m.legacyIdle))
+		for key, job := range m.legacyIdle {
+			saved, err := toSnapJob(job)
+			if err != nil {
+				return snapshotMachine{}, fmt.Errorf("encode idle legacy job %q: %w", key, err)
+			}
+			if saved != nil {
+				sm.LegacyIdle[key] = saved
+			}
+		}
+	}
 	for _, p := range m.legacyRestarts {
 		sm.LegacyRestarts = append(sm.LegacyRestarts, e.procID(p))
 	}
@@ -3125,6 +3140,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	sp := snapProcess{
 		KillDelay:       killDelay,
+		LegacyStop:      p.legacyStopping,
 		ID:              e.procID(p),
 		Replaced:        replaced,
 		PID:             p.pid,
@@ -4896,6 +4912,18 @@ func (d *snapDecoder) decode() error {
 			d.threads[ts.ID] = th
 		}
 	}
+	if len(sm.LegacyIdle) != 0 {
+		m.legacyIdle = make(map[string]*Job, len(sm.LegacyIdle))
+		for key, saved := range sm.LegacyIdle {
+			job, err := fromSnapJob(saved)
+			if err != nil {
+				return fmt.Errorf("decode idle legacy job %q: %w", key, err)
+			}
+			if job != nil {
+				m.legacyIdle[key] = job
+			}
+		}
+	}
 	for _, id := range sm.LegacyRestarts {
 		m.legacyRestarts = append(m.legacyRestarts, d.proc(id))
 	}
@@ -6285,6 +6313,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.began = d.absTime(ps.BeganNs)
 	if ps.KillDelay != 0 {
 		p.legacyKillAt = p.began.Add(ps.KillDelay)
+		p.legacyStopping = ps.LegacyStop
 	}
 	p.taskRead = d.port(ps.TaskReadID)
 	p.policy = taskPolicy{suppression: ps.Policy.Suppression, role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}

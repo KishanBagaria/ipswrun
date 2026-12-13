@@ -419,26 +419,20 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("exc-port", xpcPort{xpcSend, p.sendRight(m.exceptions)})
 		}
 	case routine == routineOldCheckIn:
-		asked, _ := request.values["request"].(*xpcDictionary)
-		if asked != nil && len(asked.keys) == 1 && asked.values["SubmitJob"] != nil {
-			g, known := m.legacySubmit(p, request, asked.values["SubmitJob"], reply)
-			if !known {
-				p.note("  to launchd, routine %d: %v", routine, request)
-				return false
-			}
-			if g != nil {
-				// GetJob may follow immediately. Reply only once the PID exists.
-				m.demandThen(p, g.Job.Label, g, g.Job.Agent, func(_ *Process) {
-					m.checkKeepAlive(m.otherJobsHold)
-					if !p.exited {
-						p.answerLaunchd(msg, routine, request, reply, false)
-					}
-				})
-				return true
-			}
-		} else if !m.launchdCheckIn(p, request, reply) {
+		g, known := m.legacyRequest(p, request, reply)
+		if !known {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
+		}
+		if g != nil {
+			// GetJob may follow immediately. Reply only once the PID exists.
+			m.demandThen(p, g.Job.Label, g, g.Job.Agent, func(_ *Process) {
+				m.checkKeepAlive(m.otherJobsHold)
+				if !p.exited {
+					p.answerLaunchd(msg, routine, request, reply, false)
+				}
+			})
+			return true
 		}
 	case routine == routineSocketCheckIn && request.uint("type") == 6 && request.uint("handle") == 0:
 		// launch_socket_service_check_in (routine 101, msg id 1073741925): a process launchd
@@ -1707,7 +1701,12 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 		return false
 	}
 	if kind == 7 && request.uint("handle") == 0 {
-		if proc := m.legacyProcess(label, m.userDomain(p, request)); proc != nil {
+		user := m.userDomain(p, request)
+		if job := m.legacyIdle[jobKey(label, user)]; job != nil {
+			reply.set("response", job.legacyInfo(0))
+			return true
+		}
+		if proc := m.legacyProcess(label, user); proc != nil {
 			return legacyGetJob(proc, reply)
 		}
 	}
@@ -2127,7 +2126,11 @@ func (m *Machine) jobEnded(p *Process) {
 			}
 		}
 	}
-	if main := m.Main(); p.plist != nil && p.plist.legacy && p.legacyKillAt.IsZero() && (m.warming || main != nil && !main.exited) {
+	if p.legacyStopping {
+		p.legacyStopping = false
+		p.legacyKillAt = time.Time{}
+	}
+	if main := m.Main(); p.plist != nil && p.plist.legacy && p.plist.KeepAlive && p.legacyKillAt.IsZero() && (m.warming || main != nil && !main.exited) {
 		m.legacyRestarts = append(m.legacyRestarts, p)
 	}
 	monitors := m.jobMonitors[p]

@@ -356,3 +356,75 @@ func TestLaunchdLegacyProgram(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyIdleAndStoppingSnapshot(t *testing.T) {
+	m, parent := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	onMain(func() {
+		m.user.uid, parent.uid, parent.initialDomain = 501, 501, bootstrapUser
+		m.cfg.JobByLabel = func(string) (*Job, bool, error) { return nil, false, nil }
+		const idle, stopping = "idle", "stopping"
+		ask := func(p *Process, action string, value any, want uint64) *Guest {
+			req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0)).
+				set("request", (&xpcDictionary{}).set(action, value))
+			reply := &xpcDictionary{}
+			g, ok := p.m.legacyRequest(p, req, reply)
+			if !ok || reply.values["response"] != want {
+				t.Errorf("%s %v: %v, want %d", action, value, reply, want)
+			}
+			return g
+		}
+		job := (&xpcDictionary{}).set("Label", idle).set("Program", "/bin/test")
+		if ask(parent, "SubmitJob", job, 0) != nil || ask(parent, "SubmitJob", job, 0) != nil {
+			t.Error("idle job started at submission")
+		}
+		q := siblingProcess(t, parent, 501)
+		q.plist = &Job{Label: stopping, Agent: true, legacy: true, plist: &launchdJob{Label: stopping}}
+		q.current.sigmask |= 1 << (sigTERM - 1)
+		ask(parent, "StopJob", stopping, 0)
+		ask(parent, "StopJob", stopping, eALREADY)
+		snap, err := m.Snapshot()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer snap.Close()
+		r, err := snap.Instantiate(SnapshotRunConfig{Config: Config{
+			Backend: BackendUnicorn, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, JobByLabel: m.cfg.JobByLabel,
+			Program: func(path string) ([]byte, bool, error) { return parent.exe, false, nil },
+		}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.Close()
+		if !r.jobLoadedIn(8, idle) || r.jobLoadedIn(1, idle) || r.legacyProcess(idle, true) != nil {
+			t.Error("idle job needs an Aqua registration without a PID")
+		}
+		p := r.Main()
+		live := r.legacyProcess(stopping, true)
+		if live == nil || !live.legacyStopping || live.legacyKillAt.IsZero() {
+			t.Error("lost stopping state")
+			return
+		}
+		r.sweep(live.legacyKillAt)
+		r.runDeferred()
+		if live.endSignal != sigKill || r.legacyProcess(stopping, true) != live || len(r.legacyRestarts) != 0 {
+			t.Error("stop must preserve the registration without restarting")
+		}
+		ask(p, "StartJob", stopping, 0)
+		ask(p, "StartJob", stopping, 0)
+		if len(r.legacyRestarts) != 1 {
+			t.Error("expected one throttled start")
+		}
+		ask(p, "StopJob", stopping, 89)
+		if len(r.legacyRestarts) != 0 {
+			t.Error("stop left a pending start")
+		}
+		if g := ask(p, "StartJob", idle, 0); g == nil || g.Executable != "/bin/test" || g.Job.KeepAlive || len(r.legacyIdle) != 0 {
+			t.Error("could not start restored registration")
+		}
+		ask(parent, "RemoveJob", idle, 0)
+		ask(parent, "StartJob", idle, eSRCH)
+		ask(parent, "StopJob", idle, eSRCH)
+	})
+}

@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+// Requests that start a process defer the reply until it has a PID.
+func (m *Machine) legacyRequest(p *Process, request, reply *xpcDictionary) (*Guest, bool) {
+	if asked, ok := request.values["request"].(*xpcDictionary); ok && len(asked.keys) == 1 {
+		switch action := asked.keys[0]; action {
+		case "SubmitJob":
+			return m.legacySubmit(p, request, asked.values[action], reply)
+		case "StartJob", "StopJob":
+			return m.legacyControl(p, request, action, asked.string(action), reply)
+		}
+	}
+	return nil, m.launchdCheckIn(p, request, reply)
+}
+
 // The latest process represents the job even between runs. An exec
 // replaces its entry in place. A restart appends a new process.
 func (m *Machine) legacyProcess(label string, user bool) *Process {
@@ -89,12 +102,18 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		return nil, status(111)
 	}
 	last, hasLast := dict.values["HopefullyExitsLast"]
-	if hasLast && last != true || dict.values["OnDemand"] != false {
+	demand, hasDemand := dict.values["OnDemand"].(bool)
+	run, hasRun := dict.values["RunAtLoad"].(bool)
+	if hasLast && last != true || !hasDemand && dict.values["OnDemand"] != nil || !hasRun && dict.values["RunAtLoad"] != nil {
+		return nil, false
+	}
+	keep := hasDemand && !demand
+	if !user && (!keep || hasRun) {
 		return nil, false
 	}
 	for _, key := range dict.keys {
 		switch key {
-		case "Label", "OnDemand", "HopefullyExitsLast", "Program", "ProgramArguments", "EnvironmentVariables":
+		case "Label", "OnDemand", "RunAtLoad", "HopefullyExitsLast", "Program", "ProgramArguments", "EnvironmentVariables":
 		default:
 			return nil, false
 		}
@@ -146,9 +165,14 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !strings.HasPrefix(path, "/") || strings.IndexByte(path, 0) >= 0 || canonical(path) != path {
 		return nil, false
 	}
+	key := jobKey(label, user)
+	existing := m.legacyIdle[key]
 	if proc := m.legacyProcess(label, user); proc != nil {
-		j := proc.plist
-		if path != j.Program || !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
+		existing = proc.plist
+	}
+	if j := existing; j != nil {
+		if path != j.Program || !slices.Equal(args, j.Arguments) || j.KeepAlive != keep ||
+			(j.plist.raw["RunAtLoad"] == true) != run || j.plist.raw["HopefullyExitsLast"] != last {
 			return nil, false
 		}
 		// Resubmitting with new variables did not change the next run.
@@ -157,7 +181,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !m.legacyLabelFree(label, user) {
 		return nil, false
 	}
-	raw := map[string]any{"Label": label, "OnDemand": false}
+	raw := map[string]any{"Label": label, "OnDemand": !keep, "RunAtLoad": run}
 	if explicit {
 		raw["Program"] = path
 	}
@@ -173,9 +197,18 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	}
 	plist := &launchdJob{
 		Label: label, LimitLoadToSessionType: session, Program: dict.string("Program"), ProgramArguments: args,
-		EnvironmentVariables: vars, KeepAlive: true, agent: user, raw: raw,
+		EnvironmentVariables: vars, KeepAlive: keep, RunAtLoad: run, agent: user, raw: raw,
 	}
-	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: true, Agent: user, legacy: true, plist: plist}
+	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: keep, Agent: user, legacy: true, plist: plist}
+	// A default submission registers the job without creating a process.
+	// RunAtLoad requests one start, independent of subsequent restarts.
+	if !keep && !run {
+		if m.legacyIdle == nil {
+			m.legacyIdle = make(map[string]*Job)
+		}
+		m.legacyIdle[key] = j
+		return nil, status(0)
+	}
 	g := m.legacyGuest(p, j)
 	if g == nil {
 		return nil, false
@@ -241,11 +274,15 @@ func (j *Job) legacyEnvironment(exec bool) []string {
 	return entries
 }
 
-func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
-	j := proc.plist
-	response := (&xpcDictionary{}).set("LimitLoadToSessionType", j.Session).set("Label", j.Label).set("OnDemand", false).
-		set("LastExitStatus", proc.legacyStatus())
+func (j *Job) legacyInfo(last int64) *xpcDictionary {
+	response := (&xpcDictionary{}).set("LimitLoadToSessionType", j.Session).set("Label", j.Label).set("OnDemand", !j.KeepAlive).
+		set("LastExitStatus", last)
 	j.describeProgram(response)
+	return response
+}
+
+func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
+	response := proc.plist.legacyInfo(proc.legacyStatus())
 	if !proc.exited {
 		response.set("PID", int64(proc.pid))
 	}
@@ -295,6 +332,75 @@ func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
 	return until
 }
 
+// On macOS 27.2.1 a StartJob during the throttle interval queued one
+// launch, even when repeated. StopJob cancelled that request (89),
+// but a job with OnDemand=false still restarted on its own.
+func (m *Machine) legacyControl(p *Process, request *xpcDictionary, action, label string, reply *xpcDictionary) (*Guest, bool) {
+	user, known := m.legacyDomain(p, request)
+	if !known || !user || label == "" || strings.IndexByte(label, 0) >= 0 {
+		return nil, false
+	}
+	status := func(code uint64) (*Guest, bool) {
+		reply.set("response", code)
+		return nil, true
+	}
+	key := jobKey(label, user)
+	job := m.legacyIdle[key]
+	q := m.legacyProcess(label, user)
+	if q == nil && job == nil {
+		if !m.legacyLabelFree(label, user) {
+			return nil, false
+		}
+		return status(eSRCH)
+	}
+	if q != nil && (len(m.jobMonitors[q]) != 0 || !q.legacyKillAt.IsZero() && !q.legacyStopping) {
+		return nil, false
+	}
+	if action == "StopJob" {
+		switch {
+		case q == nil || q.legacyStopping:
+			return status(eALREADY)
+		case q.exited:
+			if !slices.Contains(m.legacyRestarts, q) {
+				return status(eALREADY)
+			}
+			if !q.plist.KeepAlive {
+				m.legacyRestarts = slices.DeleteFunc(m.legacyRestarts, func(r *Process) bool { return r == q })
+			}
+			return status(89) // ECANCELED
+		}
+		q.legacyStopping = true
+		q.signalLegacyStop()
+		return status(0)
+	}
+	if q != nil {
+		if q.legacyStopping {
+			return nil, false
+		}
+		if !q.exited || slices.Contains(m.legacyRestarts, q) {
+			return status(0)
+		}
+		if m.clock.now().Before(q.began.Add(pathJobThrottle)) {
+			m.legacyRestarts = append(m.legacyRestarts, q)
+			return status(0)
+		}
+		job, p = q.plist, q
+	}
+	g := m.legacyGuest(p, job)
+	if g == nil {
+		return nil, false
+	}
+	delete(m.legacyIdle, key)
+	reply.set("response", uint64(0))
+	return g, true
+}
+
+func (q *Process) signalLegacyStop() {
+	q.legacyKillAt = q.m.clock.now().Add(legacyExitTimeout)
+	sig := q.terminate()
+	q.sendSignal(pendingSignal{sig: uint64(sig), status: int32(sig), pid: launchdPID})
+}
+
 // RemoveJob, measured with temporary user jobs on macOS 27.2.1.
 // A job between runs disappears immediately. A running one stays
 // visible until it exits, even after another removal request. A job
@@ -304,6 +410,12 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 	user, known := m.legacyDomain(p, request)
 	if !known || label == "" || strings.IndexByte(label, 0) >= 0 {
 		return false
+	}
+	key := jobKey(label, user)
+	if m.legacyIdle[key] != nil {
+		delete(m.legacyIdle, key)
+		reply.set("response", uint64(0))
+		return true
 	}
 	q := m.legacyProcess(label, user)
 	if q == nil {
@@ -316,15 +428,15 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 	if len(m.jobMonitors[q]) != 0 {
 		return false
 	}
+	q.legacyStopping = false
 	if q.legacyKillAt.IsZero() {
-		q.legacyKillAt = m.clock.now().Add(legacyExitTimeout)
 		if q.exited {
+			q.legacyKillAt = m.clock.now().Add(legacyExitTimeout)
 			m.legacyRestarts = slices.DeleteFunc(m.legacyRestarts, func(r *Process) bool { return r == q })
 			reply.set("response", uint64(0))
 			return true
 		}
-		sig := q.terminate()
-		q.sendSignal(pendingSignal{sig: uint64(sig), status: int32(sig), pid: launchdPID})
+		q.signalLegacyStop()
 	}
 	reply.set("response", uint64(eINPROGRESS))
 	return true
@@ -339,7 +451,7 @@ const legacyExitTimeout = 5 * time.Second
 // path, and the service type differs from a plist-backed user agent.
 func (p *Process) legacyAttrs() *xpcDictionary {
 	return (&xpcDictionary{}).set("label", p.plist.Label).set("program", p.plist.Program).
-		set("run-at-load", false).set("keep-alive", p.plist.KeepAlive).set("enable-transactions", false).
+		set("run-at-load", p.plist.plist.raw["RunAtLoad"] == true).set("keep-alive", p.plist.KeepAlive).set("enable-transactions", false).
 		set("process-type", uint64(768)).set("service-type", uint64(4)).set("jp-priority", int64(40)).
 		set("extension", false).set("XPCExtensionXPCBundle", false).set("XPCExtensionPID", int64(p.pid))
 }

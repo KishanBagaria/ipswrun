@@ -510,7 +510,8 @@ type Process struct {
 	detached                     bool                                 // it had launchd move it to the background's session (see routineSession)
 	demanded                     bool                                 // launchd started this job from its plist
 	socketsTaken                 map[string]bool                      // the sockets of its plist it has asked launchd for, by name
-	legacyKillAt                 time.Time                            // RemoveJob deadline, retained after exit to end the registration
+	legacyStopping               bool                                 // StopJob keeps the registration after exit
+	legacyKillAt                 time.Time                            // retained after exit for RemoveJob only
 	plist                        *Job                                 // what its launchd plist says of it, of a job started from one
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)

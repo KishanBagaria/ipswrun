@@ -145,6 +145,9 @@ func (m *Machine) jobLoadedIn(domain uint64, label string) bool {
 			return true
 		}
 	}
+	if job := m.legacyIdle[jobKey(label, domain != 1)]; job != nil && job.inLaunchDomain(domain) {
+		return true
+	}
 	if proc := m.legacyProcess(label, domain != 1); proc != nil && proc.plist.inLaunchDomain(domain) {
 		return true
 	}
