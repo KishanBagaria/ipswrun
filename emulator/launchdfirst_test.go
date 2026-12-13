@@ -126,3 +126,56 @@ func TestLaunchdMachAndRegistryMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRunAtLoadByLabel(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const label = "test.start"
+		loads := map[string]int{}
+		makeJob := func(agent bool, services ...string) LoadedJob {
+			return LoadedJob{Label: label, Agent: agent, Services: services, Start: func() (*Guest, error) {
+				loads[jobKey(label, agent)]++
+				return &Guest{Job: &Job{Label: label, Agent: agent}, Services: services, Executable: "/test"}, nil
+			}}
+		}
+		daemon, agent := makeJob(false), makeJob(true, "test.one", "test.two")
+		m.cfg.AtLoad = func() ([]LoadedJob, error) {
+			return selectedAtLoad([]LoadedJob{daemon, agent, {Label: "unrelated"}}, []string{"test.st*", "test.one", "test.two"}), nil
+		}
+		m.startLoaded()
+		m.startLoaded()
+		// Registry and path triggers can fire before a job with no Mach
+		// services runs. They must see its pending start.
+		m.matchJobs = []MatchJob{{Label: label, Start: daemon.Start, Matching: []map[string]any{{}}}}
+		m.startMatching(p, func(map[string]any) bool { return true })
+		if !m.pathJobRuns(&pathJob{PathJob: PathJob{Label: label}}, nil) || loads[label] != 1 || loads[jobKey(label, true)] != 1 || len(m.deferred) != 2 {
+			t.Errorf("loads %v, deferred %d, reservations %v", loads, len(m.deferred), m.activationDue)
+		}
+		if m.userServices["test.one"] == nil || m.userServices["test.two"] == nil || m.services["test.one"] != nil {
+			t.Error("RunAtLoad did not reserve both services in the user domain")
+		}
+	})
+}
+
+func TestRunAtLoadAlreadyStarting(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const label = "test.match"
+		loads := 0
+		start := func() (*Guest, error) {
+			loads++
+			return &Guest{Executable: "/test", Job: &Job{Label: label}}, nil
+		}
+		m.matchJobs = []MatchJob{{Label: label, Start: start, Matching: []map[string]any{{}}}}
+		m.startMatching(p, func(map[string]any) bool { return true })
+		m.cfg.AtLoad = func() ([]LoadedJob, error) {
+			return []LoadedJob{{Label: label, Start: start}, {Label: "missing", Start: func() (*Guest, error) { return nil, nil }}}, nil
+		}
+		m.startLoaded()
+		if loads != 1 || len(m.deferred) != 1 || len(m.activationDue) != 1 {
+			t.Errorf("loads %d, deferred %d, reservations %v", loads, len(m.deferred), m.activationDue)
+		}
+	})
+}

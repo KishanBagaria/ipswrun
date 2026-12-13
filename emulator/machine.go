@@ -335,6 +335,7 @@ type LoadedJob struct {
 	Label    string
 	Services []string
 	Agent    bool
+	Start    func() (*Guest, error) // resolve the selected plist, including jobs without services
 }
 
 // startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
@@ -349,7 +350,31 @@ func (m *Machine) startLoaded() {
 		stopf("looking for the build's jobs that start as they are loaded: %v", err)
 	}
 	for _, job := range jobs {
-		m.onDemand(job.Services[0], job.Agent, true)
+		key := jobKey(job.Label, job.Agent)
+		if due, reserved := m.activationDue[key]; reserved && due.IsZero() {
+			continue
+		}
+		if prev := m.lastJob(key, nil); prev != nil && !prev.exited {
+			continue
+		}
+		if job.Start == nil {
+			if len(job.Services) == 0 || m.cfg.Launch == nil {
+				stopf("RunAtLoad job %q requires Start or a service and Config.Launch", job.Label)
+			}
+			m.onDemand(job.Services[0], job.Agent, true)
+			continue
+		}
+		g, err := away(m.clock, job.Start)
+		if err != nil {
+			stopf("loading RunAtLoad job %s: %v", job.Label, err)
+		}
+		if g == nil {
+			continue
+		}
+		// A service-less job can also match a path or registry condition
+		// before the deferred launch has created its process.
+		m.scheduleActivation(key, time.Time{})
+		m.demand(nil, job.Label, g, job.Agent)
 	}
 }
 
@@ -556,6 +581,11 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if mainSlot && m.cfg.Terminal != nil {
 		m.attachHostTTY(p, m.cfg.Terminal)
 	}
+	// The first guest can itself be a job selected by a launch trigger.
+	regularJob := g.Job != nil && !g.Job.legacy && g.instance == "" && g.client == nil
+	if regularJob {
+		m.scheduleActivation(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
+	}
 	m.loadJobSockets(p)
 	m.loadMatchJobs()
 	m.startLoaded()
@@ -613,7 +643,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
 	p.coalitions = m.newCoalitions()
-	if g.Job != nil && !g.Job.legacy && g.instance == "" && g.client == nil {
+	if regularJob {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}
@@ -756,7 +786,10 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 	} else {
 		m.running = m.procs[0]
 	}
-	if !m.running.canContinue() && !m.schedule() {
+	// As in mcMaintenanceLocked, create jobs queued at load before the
+	// foreground guest can query the process list or message a service.
+	// limit(unmeasured): Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured.
+	if (len(m.deferred) != 0 || !m.running.canContinue()) && !m.schedule() {
 		return nil
 	}
 	for {

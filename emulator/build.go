@@ -523,9 +523,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
 	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded())
-	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
-	// service of theirs, started as the first program starts: only the build's daemons and
-	// agents a run asks for are its.
+	// RunAtLoad can select a job by label even when it has no Mach service.
 	atLoad := func() ([]LoadedJob, error) {
 		if len(run.OnDemand) == 0 {
 			return nil, nil
@@ -1679,18 +1677,20 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 	return out
 }
 
-// startLoaded resolves each job by its first service, so that name must
-// itself pass the on-demand filter. The loader reserves all siblings.
+// A service or the label selects the whole job once. Keep the matching
+// service first for callers that supply only a Mach service loader.
 func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
+	matches := func(name string) bool {
+		return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+	}
 	var named []LoadedJob
 	for _, job := range all {
-		for _, name := range job.Services {
-			if slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok }) {
-				job.Services = []string{name}
-				named = append(named, job)
-				break
-			}
+		if i := slices.IndexFunc(job.Services, matches); i >= 0 {
+			job.Services = []string{job.Services[i]}
+		} else if !matches(job.Label) {
+			continue
 		}
+		named = append(named, job)
 	}
 	return named
 }
@@ -2127,21 +2127,18 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		if err := ensureLoaded(); err != nil {
 			return nil, err
 		}
-		// Each job by the services it is the one launchd has for, in its domain.
-		services := map[*launchdJob][]string{}
-		for _, jobs := range []map[string]*launchdJob{daemons, agents} {
-			for service, job := range jobs {
+		var list []LoadedJob
+		for _, domain := range labelled {
+			for _, job := range domain {
 				if job.RunAtLoad {
-					services[job] = append(services[job], service)
+					list = append(list, LoadedJob{
+						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
+						Start: func() (*Guest, error) { return guestOf(job) },
+					})
 				}
 			}
 		}
-		var list []LoadedJob
-		for job, names := range services {
-			slices.Sort(names)
-			list = append(list, LoadedJob{Label: job.Label, Services: names, Agent: job.agent})
-		}
-		slices.SortFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
+		slices.SortStableFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
 		return list, nil
 	}
 	// The jobs launchd keeps alive by what paths are there: those whose KeepAlive says nothing
