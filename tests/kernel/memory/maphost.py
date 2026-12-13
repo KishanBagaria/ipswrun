@@ -1,6 +1,8 @@
 """Compare a native mapping with a guest mapping across a host write.
 
-From the repo root, run python3 tests/kernel/memory/maphost.py ./ipswrun 27.2.1
+From the repo root:
+    python3 tests/kernel/memory/maphost.py ./ipswrun 27.2.1
+    python3 tests/kernel/memory/maphost.py ./ipswrun --device iPhone15,2 27.2.1
 """
 from pathlib import Path
 import subprocess
@@ -16,8 +18,8 @@ def probe(binary, runner):
         data.write_bytes(b"ab")
         command = [binary, home]
         if runner:
-            exe, version = runner
-            command = [exe, "--home", home, version, binary, "/Users/emu"]
+            exe, *args = runner
+            command = [exe, "--mount", f"/probe={home}", *args, binary, "/probe"]
         with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
             try:
                 deadline = time.monotonic() + 60
@@ -38,15 +40,15 @@ def probe(binary, runner):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: maphost.py IPSWRUN VERSION")
+    if len(sys.argv) < 3:
+        sys.exit("usage: maphost.py IPSWRUN [FLAGS] VERSION")
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "maphost"
         subprocess.run(["clang", "-arch", "arm64", "-o", binary,
                         Path(__file__).with_suffix(".c")], check=True)
         native = probe(binary, [])
         print("native", native, flush=True)
-        guest = probe(binary, sys.argv[1:])
+        guest = probe(Path(__file__).with_suffix(".c"), sys.argv[1:])
         print("guest", guest)
         if guest != native:
             sys.exit(1)
