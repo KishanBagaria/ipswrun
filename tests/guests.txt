@@ -386,6 +386,7 @@ openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos
 machoptions	tests/kernel/system	macos,ios	--on-demand 'com.apple.deviceconfigurationd.*'
 fseventsactivation	tests/kernel/system	macos,ios	-- --guest-only
+machqueue	tests/kernel/system	macos,ios	--root --fast-clock --timeout 30 --on-demand com.apple.ReportMemoryException -- --guest-only
 machrestart	tests/kernel/system	macos	-- --guest-only
 machrestart	tests/kernel/system	ios	--root -- --guest-only
 jobattrs	tests/kernel/system	macos

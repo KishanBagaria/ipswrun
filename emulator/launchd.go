@@ -129,8 +129,8 @@ func (m *Machine) newServicePort() *port {
 	return &port{m: m, limit: 6, sends: 1}
 }
 
-// Service options are per name. Keep unknown options out of the
-// restart path: some, such as DrainMessagesOnCrash, affect the queue.
+// Service options are per name. Only restart services whose queue
+// behavior is known for every option in the dictionary.
 type machServiceOptions struct {
 	hidden, reset, quiet, restart bool
 }
@@ -139,6 +139,12 @@ func serviceOptions(value any) machServiceOptions {
 	options, dictionary := value.(map[string]any)
 	o := machServiceOptions{restart: value == true || dictionary}
 	for key, v := range options {
+		// On macOS 27.2.1 a second queued message survived SIGKILL
+		// with DrainMessagesOnCrash=All. ResetAtClose still invalidated
+		// the send right. This is separate from DrainMessagesOnFailedInit.
+		if key == "DrainMessagesOnCrash" && v == "All" {
+			continue
+		}
 		on, ok := v.(bool)
 		if !ok {
 			o.restart = false
@@ -147,8 +153,8 @@ func serviceOptions(value any) machServiceOptions {
 		switch {
 		case strings.EqualFold(key, "HideUntilCheckIn"):
 			o.hidden = o.hidden || on
-		case key == "ResetAtClose":
-			o.reset = on
+		case strings.EqualFold(key, "ResetAtClose"):
+			o.reset = o.reset || on
 		case key == "_ExperimentalNonLaunching":
 			o.quiet = on
 			o.restart = false

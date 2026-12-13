@@ -30,6 +30,9 @@ func TestLaunchdServiceOptions(t *testing.T) {
 		{"empty", map[string]any{}, false, false},
 		{"disabled flags", map[string]any{"HideUntilCheckIn": false, "ResetAtClose": false}, false, false},
 		{"hidden", map[string]any{"HideUntilCheckIn": true}, true, false},
+		{"lowercase reset", map[string]any{"resetatclose": true}, false, true},
+		{"drain all", map[string]any{"DrainMessagesOnCrash": "All"}, false, false},
+		{"drain and reset", map[string]any{"DrainMessagesOnCrash": "All", "ResetAtClose": true}, false, true},
 		{"hidden and reset", map[string]any{"HideUntilCheckin": true, "ResetAtClose": true}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,6 +93,17 @@ func TestLaunchdServiceOptions(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestUnmeasuredServiceRestarts(t *testing.T) {
+	for _, options := range []map[string]any{
+		{"DrainMessagesOnCrash": "unknown"},
+		{"DrainMessagesOnCrash": "All", "ExceptionServer": map[string]any{}},
+	} {
+		if serviceOptions(options).restart {
+			t.Errorf("unexpected restart for %v", options)
+		}
 	}
 }
 
