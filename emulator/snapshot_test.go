@@ -371,6 +371,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					data:   []byte("mach-hello"),
 					memory: []outOfLine{{at: 20, data: []byte("ool-payload")}},
 					sender: 501,
+					audit:  [32]byte{0: 7, 20: 245, 21: 1, 31: 11},
 				})
 				portName = p.newPort()
 				p.names[portName] = &right{port: q, receive: true, sends: 1}
@@ -615,6 +616,9 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					}
 					if r := p2.names[portName]; r == nil || !r.receive || len(r.port.queue) != 1 || string(r.port.queue[0].data) != "mach-hello" {
 						vErr = fmt.Errorf("%s Mach port queue not restored cleanly: %+v", name, r)
+						return
+					} else if r.port.queue[0].audit != [32]byte{0: 7, 20: 245, 21: 1, 31: 11} {
+						vErr = fmt.Errorf("%s queued audit token changed", name)
 						return
 					} else if len(r.port.queue[0].memory) != 1 || string(r.port.queue[0].memory[0].data) != "ool-payload" {
 						vErr = fmt.Errorf("%s OOL memory not restored: %+v", name, r.port.queue[0].memory)

@@ -105,7 +105,8 @@ type machMessage struct {
 	memory  []outOfLine
 	aux     []byte // what was sent beside it, if anything
 	sender  uint32
-	version uint32 // of the sender's pid, as it was when the message was sent
+	version uint32   // of the sender's pid, as it was when the message was sent
+	audit   [32]byte // guest's task token at send time (ipc_kmsg_init_trailer_and_sign)
 	from    *Process
 	moved   bool // the send right it was sent with was given up for it, and ends when it is received
 	once    bool // it was sent with a right to send once, which ends when it is received
@@ -1013,6 +1014,7 @@ func (p *Process) outgoing(m message, out []byte) (machMessage, bool) {
 	}
 	copy(out, header(bits, uint32(len(out)), 0, m.id))
 	sent := machMessage{data: out, sender: p.pid, version: p.version, from: p}
+	copy(sent.audit[:], p.auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
 	if m.bits&bitsComplex != 0 {
 		if _, ok := descriptors(out, func(int, byte) {}); !ok {
 			return sent, false // before anything is taken from the sender
@@ -1179,13 +1181,26 @@ func (p *Process) hand(q *port, m message) int64 {
 		addr, _ := p.alloc(uint64(len(memory.data)), allocation{kind: fileRegion, data: memory.data, name: "out-of-line"})
 		le.PutUint64(data[memory.at:], addr)
 	}
-	var uid, gid uint32 // the kernel and launchd are root
-	if next.from != nil {
-		uid, gid = next.from.uid, next.from.gid
+	// The effective IDs in the audit token are also the security token.
+	// Kernel notifications use XNU's KERNEL_SECURITY_TOKEN_VALUE (0, 1)
+	// and KERNEL_AUDIT_TOKEN_VALUE (all zeroes).
+	uid, gid := uint32(0), uint32(1)
+	token := next.audit[:]
+	if next.sender != 0 {
+		if next.audit == [32]byte{} {
+			// launchd replies and guest messages from older snapshots
+			// carry only the sender and its PID version.
+			uid, gid = 0, 0
+			if next.from != nil {
+				uid, gid = next.from.uid, next.from.gid
+			}
+			token = p.auditToken(uid, gid, next.sender, next.version, p.m.auditSessionOf(next.sender))
+		}
+		uid, gid = le.Uint32(token[4:]), le.Uint32(token[8:])
 	}
 	// The format (0) and size; a sequence number; the sender's user and group; its audit token;
 	// the port's context; and nothing of the access checks the last words are for.
-	tail := append(append(le32(0, uint32(trailer), seqno, uid, gid), p.auditToken(uid, gid, next.sender, next.version, p.m.auditSessionOf(next.sender))...), le64(q.context, 0)...)
+	tail := append(append(le32(0, uint32(trailer), seqno, uid, gid), token...), le64(q.context, 0)...)
 	p.write(m.rcvMsg, append(data, tail[:trailer]...))
 	switch {
 	case uint64(len(next.aux)) <= m.auxRcvSize && len(next.aux) > 0:

@@ -212,6 +212,7 @@ type snapMachMessage struct {
 	Memory  []snapOutOfLine
 	Aux     []byte
 	Sender  uint32
+	Audit   [32]byte
 	Version uint32
 	FromID  uint32
 	Moved   bool
@@ -2560,6 +2561,7 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 			Memory:  make([]snapOutOfLine, len(msg.memory)),
 			Aux:     slices.Clone(msg.aux),
 			Sender:  msg.sender,
+			Audit:   msg.audit,
 			Version: msg.version,
 			FromID:  e.procID(msg.from),
 			Moved:   msg.moved,
@@ -5318,6 +5320,7 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 		mm := machMessage{
 			data: slices.Clone(msg.Data), reply: d.decodeCarried(msg.Reply),
 			memory: mem, aux: slices.Clone(msg.Aux),
+			audit:  msg.Audit,
 			sender: msg.Sender, version: msg.Version, from: d.proc(msg.FromID), moved: msg.Moved, once: msg.Once,
 		}
 		for _, c := range msg.Rights {

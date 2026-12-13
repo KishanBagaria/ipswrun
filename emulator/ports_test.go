@@ -627,3 +627,28 @@ func TestBootstrapInheritance(t *testing.T) {
 		check(child, true)
 	})
 }
+
+func TestMachTrailerPreservesSenderAtSend(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.cache.Platform = dyldcache.MacOS
+		p.uid, p.gid = 501, 20
+		p.auditAsid = p.m.newAuditSession(auditInfo{auid: 502, kind: 4})
+		want := le32(501, 20, 502, 501, 20, 501, 20, p.pid, p.auditAsid, p.version)
+		sent, ok := p.outgoing(message{bits: copySend}, make([]byte, 24))
+		if !ok {
+			t.Fatal("could not queue message")
+		}
+		// Change both the session record and the task before receiving.
+		p.m.auditInfoOf(p.auditAsid).auid = 503
+		p.uid, p.gid, p.auditAsid = 0, 0, auditSession
+		p.version++
+		q := &port{queue: []machMessage{sent}}
+		if r := p.hand(q, message{option: 3 << 24, rcvMsg: dataAddr, rcvSize: 256}); r != 0 {
+			t.Fatalf("receive: %#x", r)
+		}
+		if got := p.read(dataAddr+24+12, 40); !bytes.Equal(got, want) {
+			t.Errorf("security and audit tokens %x, want %x", got, want)
+		}
+	})
+}
