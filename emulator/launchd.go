@@ -610,8 +610,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// system_profiler SPFirewallDataType): verified in /sbin/launchd and measured natively on
 		// macOS 27.2.1. Missing/non-string "name" -> EINVAL (22); unknown domain type -> 125;
 		// non-root querying user domain handle 0 -> EPERM (1); otherwise returns {loaded, enabled}
-		// where enabled honors the optional bool "default-enabled" (defaulting to true, as no
-		// disabled-override database is loaded here).
+		// where a persistent override takes precedence over "default-enabled".
 		domType, handle := request.uint("type"), request.uint("handle")
 		if domType == 0 || domType > 8 {
 			reply.set("error", int64(125))
@@ -632,7 +631,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		loaded := m.jobLoaded(p, domType, name)
 		enabled := true
-		if def, ok := request.values["default-enabled"].(bool); ok {
+		user := domType == 8 || m.userDomain(p, request)
+		if disabled, set := m.overrides.domain(user)[name]; set {
+			enabled = !disabled
+		} else if def, ok := request.values["default-enabled"].(bool); ok {
 			enabled = def
 		}
 		reply.set("loaded", loaded).set("enabled", enabled)

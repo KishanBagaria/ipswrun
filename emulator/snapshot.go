@@ -1476,6 +1476,7 @@ type snapshotMachine struct {
 	MatchLabels    []string
 	EventJobs      map[string]snapEventJob
 	PendingMatches []string // throttled launch events, with deadlines in SocketDue
+	Overrides      launchOverrides
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2059,6 +2060,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		SocketsLoaded:     m.socketsLoaded,
 		MatchLoaded:       m.matchLoaded,
 		PendingMatches:    slices.Sorted(maps.Keys(m.pendingMatches)),
+		Overrides:         m.overrides.clone(),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
 		TCPTried6:         m.tcpTried6,
@@ -4331,6 +4333,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		classNumbers:         maps.Clone(s.state.ClassNums),
 		socketsLoaded:        s.state.SocketsLoaded,
 		matchLoaded:          s.state.MatchLoaded,
+		overrides:            s.state.Overrides.clone(),
 		loadedStarted:        s.state.LoadedStarted,
 		pathsLoaded:          s.state.PathsLoaded,
 		jobSockets:           map[string]map[string][]*socketFD{},

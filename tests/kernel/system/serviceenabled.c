@@ -1,4 +1,6 @@
 // Routine 811 queries a job label, independently of whether it has started.
+// The overrides directory reproduces four entries from disabled.plist
+// and disabled.501.plist on the Mac where the replies were measured.
 // Measured on macOS 27.2.1 with uarphidd and uarppersonalizationd idle.
 #include <mach/mach.h>
 #include <stdio.h>
@@ -13,10 +15,11 @@ int _xpc_pipe_interface_routine(xpc_pipe_t, uint64_t, xpc_object_t, xpc_object_t
 int main(void) {
 	xpc_pipe_t pipe = xpc_pipe_create_from_port(bootstrap_port, 0);
 	const char *names[] = {"com.apple.uarphidd", "com.apple.uarpd", "com.apple.uarp.endpoint.control",
-	                       "com.example.ipswrun.unknown",
+	                       "com.example.ipswrun.unknown", "com.apple.ftp-proxy", "com.apple.ftpd",
 #if TARGET_OS_OSX
 	                       "com.apple.uarppersonalizationd", "com.apple.contactsd", "com.apple.secinitd",
 	                       "com.apple.authd", "com.apple.geod", "com.openssh.sshd",
+	                       "com.apple.FolderActionsDispatcher", "com.apple.Siri.agent",
 #endif
 	                       NULL};
 	const int types[] = {1,

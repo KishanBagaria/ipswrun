@@ -221,6 +221,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			onMain(func() {
 				p.current.cancel = cancellation{Pending: true, Disabled: true}
 				p.current.deaf = true
+				m.overrides = launchOverrides{System: map[string]bool{"job": true}, User: map[string]bool{"job": false}}
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
 				m.queuedSleepUUID = "queued"
@@ -543,7 +544,12 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s lost power settings", name)
 						return
 					}
+					if !reflect.DeepEqual(m2.overrides, m.overrides) {
+						vErr = fmt.Errorf("%s lost launchd overrides", name)
+						return
+					}
 					// Each instantiation must have its own settings.
+					delete(m2.overrides.User, "job")
 					alarm[0] = 0
 					m2.powerFlags["SleepDisabled"] = false
 					if !p2.sfiManaged || m2.sfi != m.sfi {

@@ -188,6 +188,7 @@ func visibleEntries(image *rangefs.Image, vol, dir string, visible func(string) 
 // returned cache's Platform. The machine is returned even when the run fails, for its
 // diagnostics; the caller closes it.
 type preparedBuild struct {
+	overrides    *launchOverrides
 	cache        *dyldcache.Cache
 	guestDir     string
 	dyld         []byte
@@ -522,7 +523,12 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobsByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded())
+	// Restore launchd's boot state before rebuilding any of its indexes.
+	overrides := &launchOverrides{}
+	if snap != nil {
+		*overrides = snap.state.Overrides
+	}
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobsByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded(), overrides)
 	// RunAtLoad can select a job by label even when it has no Mach service.
 	atLoad := func() ([]LoadedJob, error) {
 		if len(run.OnDemand) == 0 {
@@ -657,6 +663,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return data, err == nil, err
 	}
 	return &preparedBuild{
+		overrides:    overrides,
 		cache:        cache,
 		guestDir:     guestDir,
 		dyld:         dyld,
@@ -873,6 +880,7 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 	if ownedOverlayDir != "" {
 		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
+	*pb.overrides = m.overrides
 	m.restoreRoot = root
 	return m, nil
 }
@@ -1158,9 +1166,10 @@ func isSession(v any, name string) bool {
 // #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error
 // rather than guessing.
 type plistEnv struct {
-	flag    func(string) (bool, error)
-	variant func(string) (bool, error)
-	angels  bool // a Mac's: the jobs of /System/Library/LaunchAngels are the user's (see parseLaunchdBundle)
+	overrides *launchOverrides
+	flag      func(string) (bool, error)
+	variant   func(string) (bool, error)
+	angels    bool // a Mac's: the jobs of /System/Library/LaunchAngels are the user's (see parseLaunchdBundle)
 }
 
 // customerVariant answers launchd's #IfVariant for customer restore images.
@@ -1273,11 +1282,15 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	if !ok {
 		return nil, nil
 	}
-	if disabled, _ := m["Disabled"].(bool); disabled {
+	label, _ := m["Label"].(string)
+	disabled, set := env.overrides.domain(agent)[label]
+	if !set {
+		disabled, _ = m["Disabled"].(bool)
+	}
+	if disabled {
 		return nil, nil
 	}
-	job := &launchdJob{agent: agent}
-	job.Label, _ = m["Label"].(string)
+	job := &launchdJob{agent: agent, Label: label}
 	job.Program, _ = m["Program"].(string)
 	if args, ok := m["ProgramArguments"].([]any); ok {
 		for _, a := range args {
@@ -1754,14 +1767,14 @@ func (g *Guest) prepareProgram(open programOpener, lazy bool) (bool, error) {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, openProgram programOpener, env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), jobLookup, func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
+func launcher(image *rangefs.Image, openProgram programOpener, env []string, embedded bool, overrides *launchOverrides) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), jobLookup, func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
-	penv := plistEnv{flag: featureFlags(image), variant: customerVariant, angels: !embedded}
+	penv := plistEnv{overrides: overrides, flag: featureFlags(image), variant: customerVariant, angels: !embedded}
 	// The priority launchd gives a job is the one the build's jetsam properties have for its
 	// label, in whichever of their parts, or 40: as held against launchd's own account of 433
 	// jobs of a Mac (macOS 27.2.1). A build has one such file on a Mac and one for each device
@@ -1930,7 +1943,11 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 			serviceBundles(tree, d, a, apps)
 		}
 		for _, jobs := range []map[string]*launchdJob{d, a} {
-			for _, job := range jobs {
+			for name, job := range jobs {
+				if job.xpcService && overrides.domain(job.agent)[job.Label] {
+					delete(jobs, name)
+					continue
+				}
 				job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 			}
 		}

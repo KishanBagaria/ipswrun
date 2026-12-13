@@ -113,6 +113,7 @@ type Machine struct {
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	activationDue        map[string]time.Time   // socket, registry and Mach launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
+	overrides            launchOverrides        // launchd settings at boot
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
 	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
@@ -513,6 +514,14 @@ func NewMachine(cfg Config) (*Machine, error) {
 		}
 		m.claim(mt)
 		m.boot(mt)
+	}
+	m.overrides.System, err = m.readLaunchOverrides("disabled.plist")
+	if err == nil {
+		m.overrides.User, err = m.readLaunchOverrides(fmt.Sprintf("disabled.%d.plist", m.user.uid))
+	}
+	if err != nil {
+		m.Close()
+		return nil, err
 	}
 	return m, nil
 }

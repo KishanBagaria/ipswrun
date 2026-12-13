@@ -389,7 +389,7 @@ fseventsactivation	tests/kernel/system	macos,ios	-- --guest-only
 machrestart	tests/kernel/system	macos	-- --guest-only
 machrestart	tests/kernel/system	ios	--root -- --guest-only
 jobattrs	tests/kernel/system	macos
-serviceenabled	tests/kernel/system	macos,ios
+serviceenabled	tests/kernel/system	macos,ios	--mount /private/var/db/com.apple.xpc.launchd=tests/kernel/system/overrides
 jobvalues	tests/kernel/system	macos,ios
 userbootstrap	tests/kernel/system	macos
 statusports	tests/kernel/system	macos,ios
