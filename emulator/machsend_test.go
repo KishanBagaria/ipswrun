@@ -82,3 +82,42 @@ func TestMachSendTimeoutPseudoCopyout(t *testing.T) {
 		}
 	})
 }
+
+func TestMachSendNotificationDuringKevent(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, events := p.newReceive(), p.newReceive()
+		kq := &userKqueue{eventSize: keventSize64}
+		for i, dst := range []*port{q, events} {
+			if rc := p.changeNote(kq, kevent{ident: uint64(dst.name), filter: filterMachport, flags: evAdd,
+				fflags: machRcvMsg, ext: [4]uint64{dataAddr + uint64(i)*128, 128}}); rc != 0 {
+				t.Fatalf("watch %d: %d", i, rc)
+			}
+		}
+		q.noSenders, q.sends, events.onces = events, 1, 1
+		p.current.kevent = &keventWait{q: kq, events: dataAddr + 256, room: 1}
+		p.wait(waitKevent, 0, time.Time{}, result{})
+		post(q, machMessage{data: header(0, 24, 0, 123), moved: true})
+		if p.current.state != runnable || p.u32(dataAddr+20) != 123 || len(events.queue) != 1 {
+			t.Fatal("nested notification consumed a second event from a single-event wait")
+		}
+	})
+}
+
+func TestAbandonBlockedMachSend(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, reply := p.newReceive(), p.newReceive()
+		q.zeroLimit = true
+		call := message{msg: dataAddr, sendSize: 24, inline: true, bits: copySend | makeSendOnce<<8,
+			remote: p.sendRight(q), local: reply.name, option: machSendMsg}
+		p.write(call.msg, header(call.bits, 24, 0, 1))
+		if code := p.doMsg(call); code != 0 || p.current.sending == nil || q.sends != 2 || reply.onces != 1 {
+			t.Fatalf("blocked send did not retain both rights: %#x", code)
+		}
+		p.current.abandonSend()
+		if q.sends != 1 || len(reply.queue) != 1 || le.Uint32(reply.queue[0].data[20:]) != notifySendOnce {
+			t.Fatal("abandoned send did not release destination and reply rights")
+		}
+	})
+}

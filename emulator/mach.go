@@ -536,16 +536,7 @@ func (p *Process) send(m message) int64 {
 				said = fmt.Sprintf(": %x", body[24:min(len(body), 24+64)])
 			}
 		}
-		aux := p.read(m.aux, m.auxSendSize)
-		if q.full(m.bits) {
-			if m.option&machSendNotify != 0 && arriving(m.bits&0x1f) != moveSendOnce {
-				if r := p.names[m.remote]; r != nil && r.sendPossible != 0 {
-					r.armSend()
-				}
-			}
-			return p.waitToSend(q, m, body, aux)
-		}
-		return p.queueMessage(q, m, body, aux, nil, said)
+		return p.queueMessage(q, m, body, p.read(m.aux, m.auxSendSize), said)
 	}
 	if m.remote == bootstrapPort && p.m.launchd(p, m, body) {
 		return 0
@@ -563,31 +554,45 @@ func (p *Process) send(m message) int64 {
 	return sendInvalidDest
 }
 
-func (p *Process) queueMessage(q *port, m message, body, aux []byte, audit *[32]byte, said string) int64 {
+func (p *Process) queueMessage(q *port, m message, body, aux []byte, said string) int64 {
+	voucher := le.Uint32(body[16:])
 	sent, ok := p.outgoing(m, body)
 	if !ok {
 		return sendTooSmall // shorter than what it says it carries
 	}
-	p.note("  mach_msg id %d to port %#x: %d bytes queued%s", m.id, m.remote, len(sent.data), said)
-	switch r := p.names[m.remote]; {
-	case m.bits&0x1F == makeSendOnce: // made for this message, and used up by it
+	sent.aux = aux
+	full := q.full(m.bits)
+	r := p.names[m.remote]
+	if full && m.option&machSendNotify != 0 && arriving(m.bits&31) != moveSendOnce && r != nil && r.sendPossible != 0 {
+		r.armSend()
+	}
+	// The destination right travels with the message, including while
+	// the sender waits. Only MOVE_SEND_ONCE was taken by destination.
+	switch m.bits & 31 {
+	case makeSendOnce:
 		q.onces++
 		sent.once = true
-	case m.bits&0x1F == moveSendOnce:
+	case moveSendOnce:
 		sent.once = true
-	case m.bits&0x1F == makeSend:
-		q.made++
-	case m.bits&0x1F == moveSend && r != nil && r.sends > 0:
-		// The right it was sent with is given up now. The port counts it until the message
-		// is received.
-		r.sends--
-		p.forget(m.remote)
+	case copySend, makeSend:
+		if m.bits&31 == makeSend {
+			q.made++
+		}
+		q.sends++
 		sent.moved = true
+	case moveSend:
+		if r != nil && r.sends > 0 {
+			r.sends--
+			p.forget(m.remote)
+			sent.moved = true
+		}
 	}
-	sent.aux = aux
-	if audit != nil {
-		sent.audit = *audit
+	if full {
+		// Preserve the original voucher name only for pseudo-copyout.
+		le.PutUint32(sent.data[16:], voucher)
+		return p.waitToSend(&pendingSend{port: q, call: m, sent: sent})
 	}
+	p.note("  mach_msg id %d to port %#x: %d bytes queued%s", m.id, m.remote, len(sent.data), said)
 	post(q, sent)
 	return 0
 }

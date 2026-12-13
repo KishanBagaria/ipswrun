@@ -111,7 +111,7 @@ type machMessage struct {
 	version uint32   // of the sender's pid, as it was when the message was sent
 	audit   [32]byte // guest's task token at send time (ipc_kmsg_init_trailer_and_sign)
 	from    *Process
-	moved   bool // the send right it was sent with was given up for it, and ends when it is received
+	moved   bool // holds a destination send right until received or discarded
 	once    bool // it was sent with a right to send once, which ends when it is received
 }
 
@@ -380,6 +380,16 @@ func (p *Process) releaseSend(name uint32) {
 	}
 }
 
+func (q *port) discardMessage(m machMessage) {
+	if m.once {
+		q.onces--
+	}
+	if m.moved {
+		release(q)
+	}
+	discard(m)
+}
+
 // discard ends the rights a message carries that nobody will receive.
 func discard(m machMessage) {
 	for _, c := range append([]carried{m.reply}, m.rights...) {
@@ -444,7 +454,7 @@ func destroy(q *port) {
 		}
 	}
 	for _, m := range queue {
-		discard(m)
+		q.discardMessage(m)
 	}
 }
 
@@ -469,6 +479,7 @@ func (p *Process) portGone(q *port) {
 // send to lose those senders.
 func (p *Process) reap() {
 	for _, t := range p.threads {
+		t.abandonSend()
 		t.exc, t.excFallback = nil, nil
 		t.releaseExcPorts()
 	}
@@ -1059,7 +1070,15 @@ func (p *Process) outgoing(m message, out []byte) (machMessage, bool) {
 				}
 			}
 			le.PutUint64(out[at:], 0)
+			// XNU deflates port arrays as virtual copies and sets
+			// deallocate for virtual copies of either kind.
+			if kind == 2 {
+				out[at+9] = 1
+			}
 			out[at+8] = 0
+			if out[at+9] == 1 {
+				out[at+8] = 1
+			}
 		}
 		if kind != 1 {
 			out[at+10] = byte(arriving(uint32(out[at+10])))
@@ -1071,7 +1090,7 @@ func (p *Process) outgoing(m message, out []byte) (machMessage, bool) {
 // post queues a message on a port, and hands it to a thread that is waiting for one there.
 func post(q *port, m machMessage) {
 	if q.dead {
-		discard(m)
+		q.discardMessage(m)
 		return
 	}
 	q.queue = append(q.queue, m)
@@ -1147,6 +1166,9 @@ func (p *Process) hand(q *port, m message) int64 {
 		if m.option&machRcvLarge == 0 {
 			q.queue = q.queue[1:] // lost, as the kernel loses it
 			q.taken(next)
+			if next.moved {
+				release(q)
+			}
 			discard(next)
 			return rcvTooLarge
 		}
@@ -1180,17 +1202,7 @@ func (p *Process) hand(q *port, m message) int64 {
 	if next.from != nil || next.reply.port != nil {
 		le.PutUint32(data[8:], p.giveOut(next.reply, next.from))
 	}
-	for _, c := range next.rights {
-		if c.in < 0 {
-			le.PutUint32(data[c.at:], p.giveOut(c, next.from))
-		} else {
-			le.PutUint32(next.memory[c.in].data[c.at:], p.giveOut(c, next.from))
-		}
-	}
-	for _, memory := range next.memory {
-		addr, _ := p.alloc(uint64(len(memory.data)), allocation{kind: fileRegion, data: memory.data, name: "out-of-line"})
-		le.PutUint64(data[memory.at:], addr)
-	}
+	p.copyoutBody(next, data)
 	// The effective IDs in the audit token are also the security token.
 	// Kernel notifications use XNU's KERNEL_SECURITY_TOKEN_VALUE (0, 1)
 	// and KERNEL_AUDIT_TOKEN_VALUE (all zeroes).
@@ -1331,5 +1343,21 @@ func (p *Process) watched(q *kqueue) {
 			w.flags |= evDisable
 			q.ports[key] = w
 		}
+	}
+}
+
+// copyoutBody installs the rights and mappings for either a receive or
+// a failed send returned to its sender.
+func (p *Process) copyoutBody(next machMessage, data []byte) {
+	for _, c := range next.rights {
+		if c.in < 0 {
+			le.PutUint32(data[c.at:], p.giveOut(c, next.from))
+		} else {
+			le.PutUint32(next.memory[c.in].data[c.at:], p.giveOut(c, next.from))
+		}
+	}
+	for _, memory := range next.memory {
+		addr, _ := p.alloc(uint64(len(memory.data)), allocation{kind: fileRegion, data: memory.data, name: "out-of-line"})
+		le.PutUint64(data[memory.at:], addr)
 	}
 }

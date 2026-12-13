@@ -407,13 +407,20 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					setupErr = fmt.Errorf("send-possible registration: %#x", kr)
 					return
 				}
-				call := message{msg: dataAddr + 512, sendSize: 28, bits: copySend, remote: sendPort, id: 19,
-					option: machSendMsg, inline: true, aux: dataAddr + 544, auxSendSize: 4}
-				p.write(call.msg, append(header(copySend, 28, 0, 19), "body"...))
+				call := message{msg: dataAddr + 512, sendSize: 60, bits: bitsComplex | copySend, remote: sendPort, id: 19,
+					option: machSendMsg, inline: true, aux: dataAddr + 608, auxSendSize: 4}
+				const payload = dataAddr + 1024
+				body := append(header(call.bits, 60, 0, 19), le32(2)...)
+				body = append(body, portDescriptor(portName, copySend)...)
+				body = append(body, memoryDescriptor(4)...)
+				le.PutUint64(body[40:], payload)
+				p.write(call.msg, append(body, "body"...))
+				p.write(payload, []byte("held"))
 				p.write(call.aux, []byte("side"))
 				if r := p.doMsg(call); r != 0 || p.current.sending == nil || p.current.kind != waitSend {
 					setupErr = fmt.Errorf("expected a blocked Mach send, got %#x, state %v", r, p.current.state)
 				}
+				p.write(payload, []byte("late"))
 			})
 			if setupErr != nil {
 				t.Fatal(setupErr)
@@ -544,15 +551,17 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					pending := p2.current.sending
 					dst := p2.owned(sendPort)
 					if pending == nil || dst == nil || pending.port != dst || dst.queueLimit() != 0 ||
-						m2.sendWaiters != 1 || pending.call != p.current.sending.call || pending.audit != p.current.sending.audit ||
-						!bytes.Equal(pending.body, p.current.sending.body) || string(pending.aux) != "side" {
+						m2.sendWaiters != 1 || pending.call != p.current.sending.call || pending.sent.audit != p.current.sending.sent.audit ||
+						pending.sent.from != p2 || !bytes.Equal(pending.sent.data, p.current.sending.sent.data) || string(pending.sent.aux) != "side" ||
+						len(pending.sent.rights) != 1 || pending.sent.rights[0].port != p2.owned(portName) ||
+						len(pending.sent.memory) != 1 || string(pending.sent.memory[0].data) != "held" {
 						vErr = fmt.Errorf("%s lost pending Mach send: %+v", name, pending)
 						return
 					}
 					dst.zeroLimit, dst.limit = false, 1
 					m2.resumeSends(m2.clock.now())
 					if p2.current.state != runnable || p2.current.sending != nil || m2.sendWaiters != 0 ||
-						len(dst.queue) != 1 || string(dst.queue[0].data[24:]) != "body" || string(dst.queue[0].aux) != "side" {
+						len(dst.queue) != 1 || string(dst.queue[0].data[56:]) != "body" || string(dst.queue[0].aux) != "side" {
 						vErr = fmt.Errorf("%s failed to resume blocked Mach send", name)
 						return
 					}
@@ -560,6 +569,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if events == nil || len(events.queue) != 0 || p2.hand(dst, message{rcvMsg: dataAddr + 640, rcvSize: 128, auxRcv: dataAddr + 800, auxRcvSize: 4}) != 0 ||
 						len(events.queue) != 1 || le.Uint32(events.queue[0].data[20:]) != notifySendPossible || le.Uint32(events.queue[0].data[32:]) != sendPort {
 						vErr = fmt.Errorf("%s lost send-possible notification", name)
+						return
+					}
+					if p2.u32(dataAddr+640+28) != portName || string(p2.read(p2.u64(dataAddr+640+40), 4)) != "held" {
+						vErr = fmt.Errorf("%s pending send lost its port or out-of-line data on delivery", name)
 						return
 					}
 					p2.current.answer = nil
@@ -1304,6 +1317,15 @@ func TestSnapshotRejectsUntypedUlock(t *testing.T) {
 	snap.state.Procs = []snapProcess{{PID: 42, Threads: []snapThread{{UlockAddr: 0x4000}}}}
 	if _, err := snap.Instantiate(SnapshotRunConfig{}); err == nil || !strings.Contains(err.Error(), "missing ulock operation at 0x4000") {
 		t.Fatalf("legacy ulock waiter: %v", err)
+	}
+}
+
+func TestSnapshotRejectsLegacyPendingSend(t *testing.T) {
+	var snap Snapshot
+	snap.state.Magic = snapshotMagic
+	snap.state.Procs = []snapProcess{{PID: 42, Threads: []snapThread{{Sending: &snapPendingSend{PortID: 1}}}}}
+	if _, err := snap.Instantiate(SnapshotRunConfig{}); err == nil || !strings.Contains(err.Error(), "pending Mach send predates message copy-in") {
+		t.Fatalf("legacy pending send: %v", err)
 	}
 }
 

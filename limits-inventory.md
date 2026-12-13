@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 748 sites across 124 files |
-| Structured `// limit(...)` annotations | 255 |
+| Structured `// limit(...)` annotations | 254 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1991,8 +1991,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Local sockets use XNU's default SB_MAX (8 MiB), measured on macOS. A smaller mbuf pool can reduce this cap, unmeasured on iOS. |
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Until the queued writes are expanded into mbufs, EVFILT_WRITE uses only the byte limit. SO_SNDLOWAT expands them before checking space. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
-| `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | A blocked Mach send transfers rights and reads out-of-line memory when space becomes available, so concurrent changes to those names or buffers can affect delivery. |
-| `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout pseudo-copyout leaves body descriptors, vouchers and auxiliary data unchanged. |
+| `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout leaves vouchers and auxiliary data unchanged. |
 | `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |

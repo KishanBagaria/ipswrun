@@ -607,6 +607,7 @@ func (t *thread) releaseExcPorts() {
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	t.abandonSend()
 	if t.of != nil {
 		t.of.quiet = false
 	}

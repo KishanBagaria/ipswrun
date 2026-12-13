@@ -838,6 +838,9 @@ func (p *Process) serveKevents() (next time.Time) {
 		if t.state != waiting || t.kind != waitKevent || w == nil {
 			continue
 		}
+		// Receiving a Mach message can post a notification watched by
+		// this same wait. Don't give the nested poll its event slots.
+		t.kevent = nil
 		if events := p.pollNotes(w.q, int(w.room)); len(events) > 0 {
 			for _, event := range events {
 				if event.filter == filterTimer {
@@ -846,11 +849,11 @@ func (p *Process) serveKevents() (next time.Time) {
 				}
 			}
 			p.writeUserKevents(w.events, events, w.q.eventSize)
-			t.kevent = nil
 			t.answer = &result{x0: uint64(len(events))}
 			t.wake()
 			continue
 		}
+		t.kevent = w
 		_, due := p.userKqueueReadyCount(w.q, now)
 		next = earlier(next, due)
 	}

@@ -288,7 +288,9 @@ reclaimring	tests/kernel/memory	macos,ios
 registered	tests/kernel/mach	macos,ios
 queuedtoken	tests/kernel/mach	macos,ios
 queuelimit	tests/kernel/mach	macos,ios
+queuerights	tests/kernel/mach	macos,ios
 sendpossible	tests/kernel/mach	macos,ios
+sendreturn	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
 matchinitial	tests/kernel/mach	macos,ios
 matchnotify	tests/kernel/mach	macos,ios	--root -- --isolated-guest

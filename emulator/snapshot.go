@@ -751,10 +751,9 @@ type snapPolling struct {
 }
 
 type snapPendingSend struct {
-	PortID    uint32
-	Call      snapMessage
-	Body, Aux []byte
-	Audit     [32]byte
+	PortID uint32
+	Call   snapMessage
+	Sent   *snapMachMessage
 }
 
 type snapThread struct {
@@ -2529,6 +2528,28 @@ func (e *snapEncoder) encodeCarried(c carried) snapCarried {
 	}
 }
 
+func (e *snapEncoder) encodeMachMessage(msg machMessage) snapMachMessage {
+	sm := snapMachMessage{
+		Data:    slices.Clone(msg.data),
+		Reply:   e.encodeCarried(msg.reply),
+		Memory:  make([]snapOutOfLine, len(msg.memory)),
+		Aux:     slices.Clone(msg.aux),
+		Sender:  msg.sender,
+		Audit:   msg.audit,
+		Version: msg.version,
+		FromID:  e.procID(msg.from),
+		Moved:   msg.moved,
+		Once:    msg.once,
+	}
+	for _, c := range msg.rights {
+		sm.Rights = append(sm.Rights, e.encodeCarried(c))
+	}
+	for i, o := range msg.memory {
+		sm.Memory[i] = toSnapOutOfLine(o)
+	}
+	return sm
+}
+
 func (e *snapEncoder) encodeIOWatch(w *ioWatch) snapIOWatch {
 	return snapIOWatch{Target: w.target, Notifier: w.notifier, Self: e.portID(w.self), To: e.portID(w.to), Kind: w.kind, Match: slices.Clone(w.match), Reference: w.reference, Armed: w.armed}
 }
@@ -2566,25 +2587,7 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 		sp.LineIDs = append(sp.LineIDs, e.portID(member))
 	}
 	for _, msg := range q.queue {
-		sm := snapMachMessage{
-			Data:    slices.Clone(msg.data),
-			Reply:   e.encodeCarried(msg.reply),
-			Memory:  make([]snapOutOfLine, len(msg.memory)),
-			Aux:     slices.Clone(msg.aux),
-			Sender:  msg.sender,
-			Audit:   msg.audit,
-			Version: msg.version,
-			FromID:  e.procID(msg.from),
-			Moved:   msg.moved,
-			Once:    msg.once,
-		}
-		for _, c := range msg.rights {
-			sm.Rights = append(sm.Rights, e.encodeCarried(c))
-		}
-		for i, o := range msg.memory {
-			sm.Memory[i] = toSnapOutOfLine(o)
-		}
-		sp.Queue = append(sp.Queue, sm)
+		sp.Queue = append(sp.Queue, e.encodeMachMessage(msg))
 	}
 	if q.object != nil {
 		sp.HasObject = true
@@ -3503,10 +3506,8 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		}
 		sth.Receiving = toSnapMessage(th.receiving)
 		if s := th.sending; s != nil {
-			sth.Sending = &snapPendingSend{
-				PortID: e.portID(s.port), Call: *toSnapMessage(&s.call),
-				Body: slices.Clone(s.body), Aux: slices.Clone(s.aux), Audit: s.audit,
-			}
+			sent := e.encodeMachMessage(s.sent)
+			sth.Sending = &snapPendingSend{PortID: e.portID(s.port), Call: *toSnapMessage(&s.call), Sent: &sent}
 		}
 		sth.Waiting4 = toSnapWaiting4(th.waiting4)
 		if th.selecting != nil {
@@ -4141,12 +4142,16 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	if cfg.Cache != nil && s.state.CacheUUID != ([16]byte{}) && cfg.Cache.UUID != s.state.CacheUUID {
 		return nil, fmt.Errorf("snapshot cache UUID %x does not match open cache %x", s.state.CacheUUID, cfg.Cache.UUID)
 	}
-	// Snapshots predating typed ulock queues cannot identify which wake
-	// operation or owner can release the waiter. Reject before allocating.
+	// Reject legacy waiters before allocating. Untyped ulocks lack the
+	// wake operation and owner. Old blocked sends lack the rights and
+	// out-of-line data that should already have been taken from the task.
 	for i := range s.state.Procs {
 		ps := &s.state.Procs[i]
 		for j := range ps.Threads {
 			t := &ps.Threads[j]
+			if t.Sending != nil && t.Sending.Sent == nil {
+				return nil, fmt.Errorf("snapshot process %d thread %d: pending Mach send predates message copy-in", ps.PID, t.ThreadNum)
+			}
 			if t.UlockAddr != 0 && t.UlockOp == 0 {
 				return nil, fmt.Errorf("snapshot process %d thread %d: missing ulock operation at %#x", ps.PID, t.ThreadNum, t.UlockAddr)
 			}
@@ -5287,6 +5292,23 @@ func (d *snapDecoder) decodeCarried(c snapCarried) carried {
 	return carried{port: d.port(c.PortID), disposition: c.Disposition, at: c.At, in: c.In, name: c.Name}
 }
 
+func (d *snapDecoder) decodeMachMessage(msg snapMachMessage) machMessage {
+	mem := make([]outOfLine, len(msg.Memory))
+	for i, o := range msg.Memory {
+		mem[i] = fromSnapOutOfLine(o)
+	}
+	mm := machMessage{
+		data: slices.Clone(msg.Data), reply: d.decodeCarried(msg.Reply),
+		memory: mem, aux: slices.Clone(msg.Aux),
+		audit:  msg.Audit,
+		sender: msg.Sender, version: msg.Version, from: d.proc(msg.FromID), moved: msg.Moved, once: msg.Once,
+	}
+	for _, c := range msg.Rights {
+		mm.rights = append(mm.rights, d.decodeCarried(c))
+	}
+	return mm
+}
+
 func (d *snapDecoder) decodeIOWatch(w snapIOWatch) error {
 	self, to := d.port(w.Self), d.port(w.To)
 	if self == nil || to == nil || self.dead {
@@ -5332,20 +5354,7 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 		q.line = append(q.line, d.port(id))
 	}
 	for _, msg := range pt.Queue {
-		mem := make([]outOfLine, len(msg.Memory))
-		for i, o := range msg.Memory {
-			mem[i] = fromSnapOutOfLine(o)
-		}
-		mm := machMessage{
-			data: slices.Clone(msg.Data), reply: d.decodeCarried(msg.Reply),
-			memory: mem, aux: slices.Clone(msg.Aux),
-			audit:  msg.Audit,
-			sender: msg.Sender, version: msg.Version, from: d.proc(msg.FromID), moved: msg.Moved, once: msg.Once,
-		}
-		for _, c := range msg.Rights {
-			mm.rights = append(mm.rights, d.decodeCarried(c))
-		}
-		q.queue = append(q.queue, mm)
+		q.queue = append(q.queue, d.decodeMachMessage(msg))
 	}
 	if pt.HasObject {
 		obj, err := d.decodePortObject(pt.Object)
@@ -6357,10 +6366,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			if q == nil {
 				return fmt.Errorf("missing destination port %d for pending Mach send", s.PortID)
 			}
-			th.sending = &pendingSend{
-				port: q, call: *fromSnapMessage(&s.Call),
-				body: slices.Clone(s.Body), aux: slices.Clone(s.Aux), audit: s.Audit,
-			}
+			th.sending = &pendingSend{port: q, call: *fromSnapMessage(&s.Call), sent: d.decodeMachMessage(*s.Sent)}
 			d.m.sendWaiters++
 		}
 		if ts.Leaving != nil {
