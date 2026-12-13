@@ -1,0 +1,6 @@
+IOServicePublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0
+IOServiceFirstPublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0
+IOServiceMatched 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0
+IOServiceFirstMatch 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0
+IOServiceTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0
+IOServiceWillTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0

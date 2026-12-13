@@ -152,26 +152,8 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 			return migCode(ioReturnNotFound), true
 		}
 		return found[0].found(p), true
-	case 2884: // io_service_add_notification_bin
-		// To be told when a service of a description arrives, is matched to its driver, or
-		// goes. The answer is an iterator of those already there, and the port given is sent
-		// a message for each one after: none, as the drivers of a machine are all it will have.
-		at, ok := descriptors(body, func(int, byte) {})
-		r := ioReader{data: body, at: at + 8}
-		kind := r.name()
-		matching := r.bytes(int(r.u32()))
-		if !ok || r.failed {
-			return migCode(migBadArguments), true
-		}
-		var found []ioFound
-		switch kind {
-		case "IOServicePublish", "IOServiceFirstPublish", "IOServiceMatched", "IOServiceFirstMatch":
-			found = p.m.matching(p, matching)
-		case "IOServiceTerminate", "IOServiceWillTerminate":
-		default:
-			return migReply{}, false
-		}
-		return p.migObject(newIOIterator(p.m, found)), true
+	case 2884: // io_service_add_notification_bin_64
+		return p.addMatchingNotification(body)
 	}
 	return p.registryRequest(id, body)
 }
@@ -363,6 +345,7 @@ type ioFound interface {
 
 // ioIterator is the result of a search: the services found, handed out one at a time.
 type ioIterator struct {
+	watch    *ioWatch
 	m        *Machine
 	services []ioFound
 	next     int
@@ -402,6 +385,11 @@ func newIOIterator(m *Machine, services []ioFound) *ioIterator {
 }
 
 func (o *ioIterator) released() {
+	if o.watch != nil {
+		o.m.ioWatches = slices.DeleteFunc(o.m.ioWatches, func(it *ioIterator) bool { return it == o })
+		release(o.watch.to)
+		o.watch = nil
+	}
 	for _, s := range o.services {
 		adjustIterRef(o.m, s, -1)
 	}
@@ -411,6 +399,8 @@ func (o *ioIterator) released() {
 // ioSuperclasses is the OSMetaClass inheritance of the kernel IOKit classes modeled here
 // (measured via IOObjectCopySuperclassForClass on macOS 27.2.1).
 var ioSuperclasses = map[string]string{
+	"IOServiceUserNotification":      "IOUserNotification",
+	"IOUserNotification":             "IOUserIterator",
 	"IOPlatformExpertDevice":         "IOService",
 	"IOPMrootDomain":                 "IOService",
 	"IOSurfaceRoot":                  "IOService",
@@ -438,6 +428,13 @@ func ioIteratorMeta(p *Process, id uint32, body []byte) (migReply, bool) {
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2830: // io_object_get_retain_count
 		return migData(le32(2)), true
+	case 2889: // io_registry_entry_get_property_bin_buf checks IORegistryEntry
+		_, _ = r.name(), r.name()
+		_, _, _ = r.u32(), r.u64(), r.u64()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnBadArgument), true
 	case 2813, 2814, 2826, 2829, 2843, 2854: // plane-taking IORegistryEntry routines: iterator is not an IORegistryEntry
 		_ = r.name()
 		if r.failed {
@@ -481,6 +478,9 @@ func ioConnectionMeta(p *Process, id uint32, body []byte) (migReply, bool) {
 }
 
 func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool) {
+	if o.watch != nil {
+		return o.notificationRequest(p, id, body)
+	}
 	switch id {
 	case 2802: // io_iterator_next: nothing, once they have all been given
 		if o.next >= len(o.services) {

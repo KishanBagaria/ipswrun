@@ -224,6 +224,7 @@ type Machine struct {
 	utilStore           *utilStore               // the device's own storage, once opened (see avp.go)
 	ioLastID            uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
 	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
+	ioWatches           []*ioIterator            // IOServiceUserNotification registrations
 	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
 	ioPowerConns        int                      // open connections attached to IOPMrootDomain
 	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services, by class

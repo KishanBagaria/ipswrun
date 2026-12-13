@@ -280,6 +280,14 @@ type snapIOCursor struct {
 	CurrentID uint32
 }
 
+type snapIOWatch struct {
+	Self, To  uint32
+	Kind      string
+	Match     []byte
+	Reference [ioAsyncReferenceMax * 8]byte
+	Armed     bool
+}
+
 type snapIOFound struct {
 	Kind    string // "entry", "power", "resources", "kext", "driver"
 	EntryID uint32
@@ -1385,6 +1393,7 @@ type snapshotMachine struct {
 	IODriverIter      []int
 	IODriverConn      []int
 	IOMainID          uint32
+	IOWatches         []snapIOWatch
 	IOPowerPortID     uint32
 	IOPowerRootPortID uint32
 	IOResPortID       uint32
@@ -2449,6 +2458,10 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.Kext = ks
 	}
 
+	for _, it := range m.ioWatches {
+		sm.IOWatches = append(sm.IOWatches, e.encodeIOWatch(it.watch))
+	}
+
 	// Drain graph queues (ports, fds, sockets may reference each other transitively) until fixed point.
 	portPos, fdPos, sockPos := 0, 0, 0
 	for portPos < len(e.portQueue) || fdPos < len(e.fdQueue) || sockPos < len(e.sockQueue) {
@@ -2500,6 +2513,10 @@ func (e *snapEncoder) encodeCarried(c carried) snapCarried {
 		In:          c.in,
 		Name:        c.name,
 	}
+}
+
+func (e *snapEncoder) encodeIOWatch(w *ioWatch) snapIOWatch {
+	return snapIOWatch{Self: e.portID(w.self), To: e.portID(w.to), Kind: w.kind, Match: slices.Clone(w.match), Reference: w.reference, Armed: w.armed}
 }
 
 func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
@@ -4896,6 +4913,13 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 	}
+	// Reconnect in subscription order. Both ports already include the
+	// rights held by the watch and any ping in flight.
+	for _, w := range sm.IOWatches {
+		if err := d.decodeIOWatch(w); err != nil {
+			return err
+		}
+	}
 	// Sockets.
 	for _, sk := range sm.Sockets {
 		d.decodeSocket(&sk)
@@ -5238,6 +5262,20 @@ func (m *Machine) resetBeyond(socks []*socket) {
 
 func (d *snapDecoder) decodeCarried(c snapCarried) carried {
 	return carried{port: d.port(c.PortID), disposition: c.Disposition, at: c.At, in: c.In, name: c.Name}
+}
+
+func (d *snapDecoder) decodeIOWatch(w snapIOWatch) error {
+	self, to := d.port(w.Self), d.port(w.To)
+	if self == nil || to == nil || self.dead {
+		return fmt.Errorf("invalid IOKit notification ports %d, %d", w.Self, w.To)
+	}
+	it, ok := self.object.(*ioIterator)
+	if !ok || it.watch != nil {
+		return fmt.Errorf("invalid IOKit notification iterator %d", w.Self)
+	}
+	it.watch = &ioWatch{self: self, to: to, kind: w.Kind, match: slices.Clone(w.Match), reference: w.Reference, armed: w.Armed}
+	d.m.ioWatches = append(d.m.ioWatches, it)
+	return nil
 }
 
 func (d *snapDecoder) decodePort(pt *snapPort) error {
@@ -6616,6 +6654,14 @@ func (m *Machine) setKextServicePorts() error {
 			}
 			q.object = ni
 		}
+		if it, ok := q.object.(*ioIterator); ok {
+			for i, item := range it.services {
+				if s, ok := item.(kextService); ok {
+					s.k = m.kext
+					it.services[i] = s
+				}
+			}
+		}
 		if it, ok := q.object.(*kextRegistryIterator); ok {
 			it.k = m.kext
 		}
@@ -6643,6 +6689,9 @@ func (m *Machine) portsForKextFixup() []*port {
 			seen[q] = true
 			out = append(out, q)
 		}
+	}
+	for _, it := range m.ioWatches {
+		add(it.watch.self)
 	}
 	for _, p := range m.procs {
 		for _, r := range p.names {

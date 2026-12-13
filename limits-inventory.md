@@ -1573,12 +1573,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.bundleInfo` | `stopKind` | kext host: the kernelcache's information of its bundles is not read: %v |
-| `Machine.publishResource` | `stopKind` | kext host: starting %s of %s: %v |
-| `Machine.publishResource` | `stopKind` | the driver %s of %s is to start on IOResources, which this kernel's image does not name |
-| `Machine.publishResource` | `stopKind` | the driver %s of %s waits for the resource %s beside %s: whether a %s has it is not known |
 | `Machine.startDriverOf` | `stopKind` | kext host: starting %s of %s: %v |
 | `Machine.startDriverOf` | `stopKind` | the driver %s of %s is to start on IOResources, which this kernel's image does not name |
 | `Machine.startDriverOf` | `stopKind` | the driver %s of %s waits for the resource %s: whether a %s has it is not known |
+| `Machine.startResourceMatches` | `stopKind` | kext host: starting %s of %s: %v |
+| `Machine.startResourceMatches` | `stopKind` | the driver %s of %s is to start on IOResources, which this kernel's image does not name |
+| `Machine.startResourceMatches` | `stopKind` | the driver %s of %s waits for the resource %s beside %s: whether a %s has it is not known |
 | `kextHost.makePMRootDomain` | `stopKind` | kext host: IOPMrootDomain::construct made no root power domain |
 | `kextHost.makePMRootDomain` | `stopKind` | kext host: a kext asks for the root power domain, and IOPMrootDomain::construct or IOService::getServiceRoot is not among the kernel's functions |
 | `kextHost.makePMRootDomain` | `stopKind` | kext host: the root power domain would not attach to the platform expert's device |

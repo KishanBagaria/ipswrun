@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "publication 1 callbacks 1 matches 1 wrong 0\npublication 2 callbacks 2 matches 2 wrong 0\n",
+  "version": "27.2.1"
+}

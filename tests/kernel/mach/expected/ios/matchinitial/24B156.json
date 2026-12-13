@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "IOServicePublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceFirstPublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceMatched 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceFirstMatch 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0\nIOServiceWillTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0\n",
+  "version": "27.2.1"
+}

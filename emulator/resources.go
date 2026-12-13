@@ -112,8 +112,16 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 		m.resources = map[string]any{}
 	}
 	m.resources[key] = value
+	// IOResources was already registered at boot. A new property
+	// publishes it again, without repeating either first event.
+	m.notifyResources("IOServicePublish")
 	// limit(source-only): XNU publishResource registers the existing service again. Late publication after the first match was not measured natively.
 	m.resourcesRegistered(p)
+	m.startResourceMatches(p, key, value)
+	m.notifyResources("IOServiceMatched")
+}
+
+func (m *Machine) startResourceMatches(p *Process, key string, value any) {
 	k := m.ensureKext(p)
 	if k == nil {
 		return
