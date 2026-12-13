@@ -387,11 +387,17 @@ func newIOIterator(m *Machine, services []ioFound) *ioIterator {
 func (o *ioIterator) released() {
 	if o.watch != nil {
 		o.m.ioWatches = slices.DeleteFunc(o.m.ioWatches, func(it *ioIterator) bool { return it == o })
+		if o.watch.notifier != 0 && !o.m.closing {
+			o.m.kext.removeMatch(o.watch)
+		}
 		release(o.watch.to)
 		o.watch = nil
 	}
 	for _, s := range o.services {
 		adjustIterRef(o.m, s, -1)
+		if item, ok := s.(kextService); ok {
+			item.released()
+		}
 	}
 	o.services = nil
 }

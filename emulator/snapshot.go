@@ -245,6 +245,7 @@ type snapPortObject struct {
 	KextObjRefs     int
 	KextSvcCls      string
 	KextSvcObj      uint64
+	KextSvcHeld     bool
 	IOIterNext      int
 	IOIterItems     []snapIOFound
 	IOSvcIndex      int
@@ -281,14 +282,16 @@ type snapIOCursor struct {
 }
 
 type snapIOWatch struct {
-	Self, To  uint32
-	Kind      string
-	Match     []byte
-	Reference [ioAsyncReferenceMax * 8]byte
-	Armed     bool
+	Target, Notifier uint64
+	Self, To         uint32
+	Kind             string
+	Match            []byte
+	Reference        [ioAsyncReferenceMax * 8]byte
+	Armed            bool
 }
 
 type snapIOFound struct {
+	Held    bool
 	Kind    string // "entry", "power", "resources", "kext", "driver"
 	EntryID uint32
 	Class   string
@@ -2516,7 +2519,7 @@ func (e *snapEncoder) encodeCarried(c carried) snapCarried {
 }
 
 func (e *snapEncoder) encodeIOWatch(w *ioWatch) snapIOWatch {
-	return snapIOWatch{Self: e.portID(w.self), To: e.portID(w.to), Kind: w.kind, Match: slices.Clone(w.match), Reference: w.reference, Armed: w.armed}
+	return snapIOWatch{Target: w.target, Notifier: w.notifier, Self: e.portID(w.self), To: e.portID(w.to), Kind: w.kind, Match: slices.Clone(w.match), Reference: w.reference, Armed: w.armed}
 }
 
 func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
@@ -2626,7 +2629,7 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 	case *kextInterest:
 		return snapPortObject{Kind: "kextInterest", KextIntNotifier: v.notifier}, nil
 	case kextService:
-		return snapPortObject{Kind: "kextService", KextSvcCls: v.class, KextSvcObj: v.obj}, nil
+		return snapPortObject{Kind: "kextService", KextSvcCls: v.class, KextSvcObj: v.obj, KextSvcHeld: v.held}, nil
 	case ioService:
 		return snapPortObject{Kind: "ioService", IOSvcIndex: v.index}, nil
 	case *ioIterator:
@@ -2642,7 +2645,7 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 			case ioResources:
 				items[i] = snapIOFound{Kind: "resources"}
 			case kextService:
-				items[i] = snapIOFound{Kind: "kext", Class: f.class, ObjPtr: f.obj}
+				items[i] = snapIOFound{Kind: "kext", Class: f.class, ObjPtr: f.obj, Held: f.held}
 			case ioService:
 				items[i] = snapIOFound{Kind: "driver", Index: f.index}
 			default:
@@ -5273,7 +5276,7 @@ func (d *snapDecoder) decodeIOWatch(w snapIOWatch) error {
 	if !ok || it.watch != nil {
 		return fmt.Errorf("invalid IOKit notification iterator %d", w.Self)
 	}
-	it.watch = &ioWatch{self: self, to: to, kind: w.Kind, match: slices.Clone(w.Match), reference: w.Reference, armed: w.Armed}
+	it.watch = &ioWatch{target: w.Target, notifier: w.Notifier, self: self, to: to, kind: w.Kind, match: slices.Clone(w.Match), reference: w.Reference, armed: w.Armed}
 	d.m.ioWatches = append(d.m.ioWatches, it)
 	return nil
 }
@@ -5378,7 +5381,7 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		// found once it is (setKextServicePorts).
 		return kextInterestRef(o.KextIntNotifier), nil
 	case "kextService":
-		return kextService{class: o.KextSvcCls, obj: o.KextSvcObj}, nil
+		return kextService{class: o.KextSvcCls, obj: o.KextSvcObj, held: o.KextSvcHeld}, nil
 	case "ioService":
 		var drv Driver
 		if o.IOSvcIndex >= 0 && o.IOSvcIndex < len(d.m.cfg.Drivers) {
@@ -5398,7 +5401,7 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 			case "resources":
 				svcs = append(svcs, ioResources{})
 			case "kext":
-				svcs = append(svcs, kextService{class: item.Class, obj: item.ObjPtr})
+				svcs = append(svcs, kextService{class: item.Class, obj: item.ObjPtr, held: item.Held})
 			case "driver":
 				var drv Driver
 				if item.Index >= 0 && item.Index < len(d.m.cfg.Drivers) {

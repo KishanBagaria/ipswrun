@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 744 sites across 123 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 748 sites across 124 files |
 | Structured `// limit(...)` annotations | 254 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -111,6 +111,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 35 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
+| [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
@@ -857,6 +858,18 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kpiMDWithPhysicalAddress` | `stopKind` | kext IOMemoryDescriptor::withPhysicalAddress(%#x, %#x): no device or memory there |
+
+</details>
+
+<details>
+<summary><code>emulator/kext_notify.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.installMatch` | `stopKind` | kext host: cannot create matching notification for %v |
+| `kextHost.installMatch` | `stopKind` | kext host: matching notification refused for %v |
+| `kextHost.installMatch` | `stopKind` | kext host: no OSSymbol constructor for matching notification |
+| `kextHost.removeMatch` | `stopKind` | kext host: matching notifier remove unavailable |
 
 </details>
 

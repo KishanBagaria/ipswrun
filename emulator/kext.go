@@ -196,9 +196,10 @@ type kextHost struct {
 	procCred          map[*Process]uint64          // each process's own credential (p_ucred), holding one reference
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
-	interestHandler   uint64                       // the handler they are registered with
-	amfiAsked         bool                         // AMFI was loaded and started for the kernel's own asking (see amfiFor)
-	credLabelAt       uint64                       // where in a credential its label is, as AMFI reads it
+	matchHandler      uint64
+	interestHandler   uint64 // the handler they are registered with
+	amfiAsked         bool   // AMFI was loaded and started for the kernel's own asking (see amfiFor)
+	credLabelAt       uint64 // where in a credential its label is, as AMFI reads it
 	credLabelRead     bool
 	eventSources      []uint64 // the sources added to a work loop that it has to run
 	workToDo          bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
@@ -673,6 +674,9 @@ func (m *Machine) ensureKext(p *Process) *kextHost {
 		stopf("kext host: %v", err)
 	}
 	m.kext = k
+	for _, o := range m.ioWatches {
+		k.installMatch(o)
+	}
 	if p != nil {
 		p.note("  kext host initialized (%s, %d symbols, %d KPI hooks)", k.modeName(), len(k.symByName), len(k.traps))
 	}

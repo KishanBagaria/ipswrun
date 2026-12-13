@@ -262,6 +262,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiSemaphoreWaitInternal":               kpiSemaphoreWaitInternal,
 	"kpiPRNGGenerate":                        kpiPRNGGenerate,
 	// kext_interest.go
+	"kpiMatchHandler":                      kpiMatchHandler,
 	"kpiInterestHandler":                   kpiInterestHandler,
 	"kpiRegisterSleepWakeInterest":         kpiRegisterSleepWakeInterest,
 	"kpiRegisterPrioritySleepWakeInterest": kpiRegisterPrioritySleepWakeInterest,
@@ -594,6 +595,7 @@ type kextHostSnap struct {
 	Interests         []snapKextInterest
 	CredLabelAt       uint64
 	CredLabelRead     bool
+	MatchHandler      uint64
 	InterestHandler   uint64
 	AddDriversFn      uint64
 	PlatformIC        uint64
@@ -697,6 +699,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		RootNub:            k.rootNub,
 		CredLabelAt:        k.credLabelAt,
 		CredLabelRead:      k.credLabelRead,
+		MatchHandler:       k.matchHandler,
 		InterestHandler:    k.interestHandler,
 		AddDriversFn:       k.addDriversFn,
 		PlatformIC:         k.platformIC,
@@ -1081,6 +1084,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		interests:          map[uint64]*kextInterest{},
 		credLabelAt:        ks.CredLabelAt,
 		credLabelRead:      ks.CredLabelRead,
+		matchHandler:       ks.MatchHandler,
 		interestHandler:    ks.InterestHandler,
 		addDriversFn:       ks.AddDriversFn,
 		platformIC:         ks.PlatformIC,

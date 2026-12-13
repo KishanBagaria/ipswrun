@@ -5,11 +5,12 @@ import "slices"
 // IOServiceUserNotification (XNU IOUserClient.cpp) keeps a stack of
 // pending matches. Only a next call that finds the stack empty arms it.
 type ioWatch struct {
-	self, to  *port
-	kind      string
-	match     []byte
-	reference [ioAsyncReferenceMax * 8]byte
-	armed     bool
+	target, notifier uint64 // kernel callback target and IONotifier
+	self, to         *port
+	kind             string
+	match            []byte
+	reference        [ioAsyncReferenceMax * 8]byte
+	armed            bool
 }
 
 const ioMaxOutstanding = 1024 // IOServiceUserNotification::kMaxOutstanding
@@ -30,7 +31,8 @@ func (p *Process) addMatchingNotification(body []byte) (migReply, bool) {
 	if r.failed {
 		return migCode(migBadArguments), true
 	}
-	if _, valid := ioDictionary(match); !valid {
+	d, valid := ioDictionary(match)
+	if !valid {
 		return migCode(ioReturnBadArgument), true
 	}
 	wake := p.names[le.Uint32(body[28:])]
@@ -41,6 +43,14 @@ func (p *Process) addMatchingNotification(body []byte) (migReply, bool) {
 	switch kind {
 	case "IOServicePublish", "IOServiceFirstPublish", "IOServiceMatched", "IOServiceFirstMatch":
 		found = p.m.matching(p, match)
+		if p.m.kext.matchingInstaller(d) != 0 {
+			// XNU selects existing services by a different state bit for
+			// each kind and delivers them during addMatchingNotification.
+			found = slices.DeleteFunc(found, func(f ioFound) bool {
+				_, isKext := f.(kextService)
+				return isKext
+			})
+		}
 	case "IOServiceTerminate", "IOServiceWillTerminate":
 	default:
 		return migReply{}, false
@@ -52,6 +62,9 @@ func (p *Process) addMatchingNotification(body []byte) (migReply, bool) {
 	w.to.made++
 	o.watch = w
 	p.m.ioWatches = append(p.m.ioWatches, o)
+	if k := p.m.kext; k != nil {
+		k.installMatch(o)
+	}
 	return migPort(p.sendRight(w.self)), true
 }
 

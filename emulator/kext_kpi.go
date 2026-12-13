@@ -4501,12 +4501,17 @@ func kpiPanic(k *kextHost) {
 // ---- kextDriver / kextUserClient adapters for emulator/iokit.go ----
 
 type kextService struct {
+	held  bool // notification retain transferred to the service port
 	k     *kextHost
 	class string
 	obj   uint64
 }
 
-func (s kextService) released() {}
+func (s kextService) released() {
+	if s.held && !s.k.m.closing {
+		s.k.releaseOSObject(s.obj)
+	}
+}
 
 // found hands over a right to the service's port: one port for each service, the first of a
 // class kept by the class's name and each other of that class by its object too (a container's
@@ -4517,6 +4522,13 @@ func (s kextService) found(p *Process) migReply {
 	for _, key := range []string{s.class, own} {
 		if q := s.k.servicePorts[key]; q != nil && !q.dead {
 			if held, isService := q.object.(kextService); isService && held.obj == s.obj {
+				if s.held {
+					if held.held {
+						s.released()
+					} else {
+						q.object = s
+					}
+				}
 				return migPort(p.sendRight(q))
 			}
 		}
