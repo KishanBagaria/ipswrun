@@ -143,8 +143,10 @@ daemons|binaries)
 			log="$results/logs/${idx}_${name}.log"
 			# A program like yes writes without end: cap the log and record how the run ended.
 			(set +e
-				"$executable" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null 2>&1 | head -c 2000000 > "$log"
-				echo "survey-exit: ${PIPESTATUS[0]}" >> "$log") &
+				"$executable" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null 2>&1 | perl tests/survey/cap.pl > "$log"
+				status=("${PIPESTATUS[@]}")
+				[ "${status[1]}" -eq 0 ] || exit 1
+				printf '\nsurvey-exit: %s\n' "${status[0]}" >> "$log") &
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"

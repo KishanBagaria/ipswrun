@@ -36,7 +36,7 @@ def ending(text):
         if re.search(r'kext |panic|unmapped|a trap at', l):
             return 'trap', l, missing
     # Guest output need not end in a newline, so the status can follow it on the same line.
-    m = re.search(r'survey-exit: (\d+)$', text, re.M)
+    m = re.search(r'survey-exit: (\d+)\n?\Z', text)
     return (f'exit {m.group(1)}' if m else 'unknown'), last, missing
 
 
