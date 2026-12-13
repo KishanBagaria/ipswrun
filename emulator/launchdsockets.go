@@ -1,7 +1,9 @@
 package emulator
 
 import (
+	"crypto/rand"
 	"maps"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +36,7 @@ import (
 type jobSocket struct {
 	service    string
 	path       string
+	secureKey  string
 	mode       uint32
 	six        bool
 	wildcard   bool
@@ -63,6 +66,8 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		s := jobSocket{mode: 0o666}
 		for key, value := range keys {
 			switch text, _ := value.(string); {
+			case key == "SecureSocketWithKey" && text != "" && !strings.ContainsAny(text, "=\x00"):
+				s.secureKey = text
 			case key == "SockPathName" && text != "":
 				s.path = text
 			case key == "SockFamily" && text == "Unix", key == "SockType" && text == "stream":
@@ -84,7 +89,7 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 				return nil, false
 			}
 		}
-		if s.path == "" {
+		if (s.path == "") == (s.secureKey == "") {
 			return nil, false
 		}
 		list = append(list, s)
@@ -179,7 +184,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 		job := &jobs[i]
 		key := jobKey(job.Label, job.Agent)
 		for _, name := range slices.Sorted(maps.Keys(job.Sockets)) {
-			files := m.makeJobSocketGroup(p, job.Label, job.Agent, job.Sockets[name])
+			files := m.makeJobSocketGroup(p, job.Label, job.Agent, name, job.Sockets[name])
 			if files == nil {
 				continue
 			}
@@ -351,7 +356,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 		if _, made := m.jobSockets[key][name]; made {
 			continue
 		}
-		files := m.makeJobSocketGroup(p, p.plist.Label, p.plist.Agent, p.plist.plist.Sockets[name])
+		files := m.makeJobSocketGroup(p, p.plist.Label, p.plist.Agent, name, p.plist.plist.Sockets[name])
 		if files != nil {
 			m.jobSockets[key][name] = files
 		}
@@ -379,7 +384,7 @@ func (m *Machine) launchPort(service string, datagram bool) (uint16, bool) {
 	return port, ok
 }
 
-func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, declared any) []*socketFD {
+func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, name string, declared any) []*socketFD {
 	list, ok := jobSocketsOf(declared)
 	if !ok {
 		return nil
@@ -401,7 +406,23 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, decla
 			p.dropFD(prev)
 		}
 	}()
+	var secure map[string]string
 	for _, entry := range list {
+		if key := entry.secureKey; key != "" {
+			if !agent || secure[key] != "" || m.socketEnv[key] != "" {
+				return nil
+			}
+			path, undo := p.secureSocketPath(name)
+			if undo == nil {
+				return nil
+			}
+			cleanup = append(cleanup, undo)
+			entry.path = path
+			if secure == nil {
+				secure = make(map[string]string)
+			}
+			secure[key] = path
+		}
 		f, unlink := m.makeJobSocket(p, entry, label, agent)
 		if f == nil {
 			return nil
@@ -411,8 +432,72 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, decla
 		}
 		files = append(files, f)
 	}
+	if len(secure) > 0 {
+		if m.socketEnv == nil {
+			m.socketEnv = make(map[string]string)
+		}
+		maps.Copy(m.socketEnv, secure)
+	}
 	complete = true
 	return files
+}
+
+// A macOS 27.2.1 Aqua agent had a separate private directory per
+// SecureSocketWithKey, with the group name as the socket basename.
+// launchd uses mkdtemp below /var/run. Create it inside the guest mount.
+func (p *Process) secureSocketPath(name string) (string, func()) {
+	const prefix = "/var/run/com.apple.launchd."
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") || len(prefix)+10+1+len(name) > localAddress-3 {
+		return "", nil
+	}
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	var suffix [10]byte
+	for i := range suffix {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		if err != nil {
+			stopf("launchd socket directory: %v", err)
+		}
+		suffix[i] = letters[n.Int64()]
+	}
+	dir := prefix + string(suffix[:])
+	t, ok := p.writableTarget(dir)
+	if !ok || t.ensureParentUpper(p) != nil {
+		return "", nil
+	}
+	if _, err := t.lstat(); err == nil || t.root.Mkdir(t.rel, 0700) != nil {
+		return "", nil
+	}
+	undo := func() {
+		forget := p.forgetting(t)
+		if err := t.root.Remove(t.rel); err != nil {
+			stopf("removing incomplete launchd directory %s: %v", dir, err)
+		}
+		forget()
+	}
+	var st syscall.Stat_t
+	if err := t.statRaw(false, &st); err != nil {
+		undo()
+		return "", nil
+	}
+	p.created(t)
+	p.m.own(hostFileOf(&st), Owner{p.m.user.uid, 0})
+	p.m.recordOwner(t, hostFileOf(&st))
+	return dir + "/" + name, undo
+}
+
+// Generated paths are inherited by the user domain before the agent
+// starts. An explicit job environment entry wins, as measured in Aqua.
+func (p *Process) socketEnvironment(env []string) []string {
+	if !p.inUserDomain() || len(p.m.socketEnv) == 0 {
+		return env
+	}
+	out := slices.Clip(env)
+	for _, key := range slices.Sorted(maps.Keys(p.m.socketEnv)) {
+		if !slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") }) {
+			out = append(out, key+"="+p.m.socketEnv[key])
+		}
+	}
+	return out
 }
 
 // Closing a Unix socket leaves its path behind. Return a way to undo

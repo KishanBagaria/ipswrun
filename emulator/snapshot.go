@@ -1468,6 +1468,7 @@ type snapshotMachine struct {
 	SandboxUsers *snapSandboxUserTable
 
 	FIFOs          []snapHostFileKV[bool]
+	SocketEnv      map[string]string
 	SocketJobs     []snapSocketJobItem
 	SocketDue      map[string]int64
 	SocketsLoaded  bool
@@ -2060,6 +2061,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		ClassMapErr:       errText(m.classMapErr),
 		ClassMapRead:      m.classMapRead,
 		ClassNums:         maps.Clone(m.classNumbers),
+		SocketEnv:         maps.Clone(m.socketEnv),
 		SocketsLoaded:     m.socketsLoaded,
 		MatchLoaded:       m.matchLoaded,
 		PendingMatches:    slices.Sorted(maps.Keys(m.pendingMatches)),
@@ -4353,6 +4355,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		classMapErr:          errFromText(s.state.ClassMapErr),
 		classMapRead:         s.state.ClassMapRead,
 		classNumbers:         maps.Clone(s.state.ClassNums),
+		socketEnv:            maps.Clone(s.state.SocketEnv),
 		socketsLoaded:        s.state.SocketsLoaded,
 		matchLoaded:          s.state.MatchLoaded,
 		overrides:            s.state.Overrides.clone(),
@@ -4518,7 +4521,8 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 			}
 		}
 		m.claim(mt)
-		m.boot(mt)
+		// Resume the same boot. Running m.boot here would hide saved
+		// /var/run sockets and /tmp files behind fresh whiteouts.
 	}
 
 	dec := &snapDecoder{

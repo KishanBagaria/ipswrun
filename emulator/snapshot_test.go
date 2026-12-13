@@ -117,14 +117,14 @@ func testUnicornForBackend(t *testing.T, backend Backend) string {
 
 // setupTestProcessBacked creates a Machine with one test Process at m.procs[0] using clean code
 // & data regions on the given Backend, plus writable Home and Data mounts.
-func setupTestProcessBacked(t *testing.T, backend Backend, homeDir, dataDir, dataBaseDir string) (*Machine, *Process) {
+func setupTestProcessBacked(t *testing.T, backend Backend, homeDir, dataDir, dataBaseDir string, extra ...Mount) (*Machine, *Process) {
 	t.Helper()
 	unicorn := testUnicornForBackend(t, backend)
 	var m *Machine
 	var p *Process
 	var err error
 	onMain(func() {
-		mounts := []Mount{{Guest: "/var/mobile/test", Host: dataDir, Base: dataBaseDir, Data: true}}
+		mounts := append([]Mount{{Guest: "/var/mobile/test", Host: dataDir, Base: dataBaseDir, Data: true}}, extra...)
 		m, err = NewMachine(Config{
 			Backend: backend,
 			Unicorn: unicorn,

@@ -61,14 +61,14 @@ func TestLaunchdWildcardRollback(t *testing.T) {
 	onMain(func() {
 		m := p.m
 		six := map[string]any{"SockServiceName": "8222", "SockType": "dgram", "SockFamily": "IPv6"}
-		first := m.makeJobSocketGroup(p, "one", false, six)
+		first := m.makeJobSocketGroup(p, "one", false, "group", six)
 		if len(first) != 1 {
 			t.Error("missing IPv6 socket")
 			return
 		}
 		defer p.dropFD(first[0])
 		both := map[string]any{"SockServiceName": "8222", "SockType": "dgram"}
-		if files := m.makeJobSocketGroup(p, "both", false, both); files != nil || len(m.udpPorts[8222]) != 1 || m.udpPorts[8222][0] != first[0].sock {
+		if files := m.makeJobSocketGroup(p, "both", false, "group", both); files != nil || len(m.udpPorts[8222]) != 1 || m.udpPorts[8222][0] != first[0].sock {
 			t.Error("partial bind leaked IPv4 socket or lost original listener")
 		}
 	})

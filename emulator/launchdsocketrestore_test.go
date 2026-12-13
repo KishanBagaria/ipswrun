@@ -2,20 +2,28 @@ package emulator
 
 import (
 	"errors"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 	const label = "test.socketrestore"
-	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	private := t.TempDir()
+	if err := os.MkdirAll(private+"/var/run", 0755); err != nil {
+		t.Fatal(err)
+	}
+	template := func(string) (TemplateEntry, error) { return TemplateEntry{}, nil }
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "",
+		Mount{Guest: "/private", Host: private, Data: true, Template: template})
 	job := SocketJob{Label: label, Sockets: map[string]any{
 		"first":  map[string]any{"SockPathName": GuestHome + "/first"},
 		"second": map[string]any{"SockPathName": GuestHome + "/second"},
 		"udp":    map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockType": "dgram", "SockServiceName": "0"},
 	}}
 	agent := SocketJob{Label: label, Agent: true, Sockets: map[string]any{
-		"first": map[string]any{"SockPathName": GuestHome + "/agent"},
+		"first": map[string]any{"SecureSocketWithKey": "CONTROL"},
 	}, Start: func() (*Guest, error) { return &Guest{Executable: "/agent"}, nil }}
 	m.cfg.SocketJobs = func() ([]SocketJob, error) { return []SocketJob{job, agent}, nil }
 	m.loadJobSockets(p)
@@ -38,6 +46,7 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 		cfg := SnapshotRunConfig{Config: Config{
 			Backend: BackendUnicorn, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, SocketJobs: load,
 		}}
+		cfg.Templates = map[string]func(string) (TemplateEntry, error){"/private": template}
 		var restored *Machine
 		var err error
 		onMain(func() { restored, err = snap.Instantiate(cfg) })
@@ -92,6 +101,15 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 	if len(other) != 1 || len(restored.socketJobs) != 4 || restored.socketJobs[other[0].sock] == nil || !restored.socketJobs[other[0].sock].Agent {
 		t.Fatal("daemon disarmed same-label agent after restore")
 	}
+	// Resuming a boot must preserve /var/run and its live bindings.
+	onMain(func() {
+		name := restored.socketEnv["CONTROL"]
+		target, _, errno := restored.Main().describePath("stat", name, true)
+		var st syscall.Stat_t
+		if name == "" || name != m.socketEnv["CONTROL"] || errno != 0 || target.statRaw(false, &st) != nil || restored.sockets[hostFileOf(&st)] != other[0].sock {
+			t.Errorf("lost secure listener at %q on resume (errno %d)", name, errno)
+		}
+	})
 	restored.socketAsked(restored.Main(), other[0].sock)
 	if starts != 1 || len(restored.deferred) != 2 {
 		t.Fatalf("got %d daemon starts and %d launches queued", starts, len(restored.deferred))

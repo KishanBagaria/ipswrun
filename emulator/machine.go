@@ -133,6 +133,7 @@ type Machine struct {
 	pendingMatches       map[string]*MatchJob              // matches waiting for the restart interval
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
+	socketEnv            map[string]string                 // inherited Aqua socket paths
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by domain, label and socket name (see launchdsockets.go)
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
 	tcpProbes            map[*socket]bool                  // blocked TCP senders whose receivers shut down
@@ -741,7 +742,10 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		}
 	}
 	defer guard(&err)
-	err = p.load(append([]string{p.path}, g.Args...), g.Env)
+	if p.plist != nil && p.plist.Agent && p.plist.Sockets {
+		m.makeJobSockets(p)
+	}
+	err = p.load(append([]string{p.path}, g.Args...), p.socketEnvironment(g.Env))
 	if err != nil && mainSlot {
 		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
 		m.hasMain = false
