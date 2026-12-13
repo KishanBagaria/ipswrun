@@ -1782,39 +1782,44 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 	// A job that is an app is given what the part for apps overrides for its label, or 100, and
 	// nothing of the other parts: as held against launchd's account of the 62 such jobs of a
 	// Mac's own plists, and against what it said of eight of them that were running.
-	var jetsamRead bool
-	var jetsamFile map[string]any
-	var jetsamErr error
-	jetsam := func(label string, app bool) (int64, error) {
-		if !jetsamRead {
-			jetsamRead = true
-			names, err := image.ReadDir(rangefs.FileSystem, "/System/Library/LaunchDaemons")
-			var files []string
-			for _, name := range names {
-				if strings.HasPrefix(name, "com.apple.jetsamproperties.") && strings.HasSuffix(name, ".plist") {
-					files = append(files, name)
-				}
-			}
-			switch {
-			case err != nil:
-				jetsamErr = err
-			case len(files) != 1:
-				jetsamErr = fmt.Errorf("%d files of jetsam properties", len(files))
-			default:
-				f, err := image.Open(rangefs.FileSystem, "/System/Library/LaunchDaemons/"+files[0])
-				if err != nil || f == nil {
-					jetsamErr = fmt.Errorf("reading %s: %v", files[0], err)
-					break
-				}
-				data, err := f.ReadAll()
-				if err == nil {
-					_, err = plist.Unmarshal(data, &jetsamFile)
-				}
-				jetsamErr = err
+	readJetsam := sync.OnceValues(func() (map[string]any, error) {
+		const dir = "/System/Library/LaunchDaemons"
+		names, err := image.ReadDir(rangefs.FileSystem, dir)
+		if err != nil {
+			return nil, err
+		}
+		var files []string
+		for _, name := range names {
+			if strings.HasPrefix(name, "com.apple.jetsamproperties.") && strings.HasSuffix(name, ".plist") {
+				files = append(files, name)
 			}
 		}
-		if jetsamErr != nil {
-			return 0, jetsamErr
+		var board string
+		if embedded && len(files) > 1 {
+			board = image.Board()
+		}
+		name, err := jetsamFilename(files, board, embedded)
+		if err != nil || name == "" {
+			return nil, err
+		}
+		f, err := image.Open(rangefs.FileSystem, dir+"/"+name)
+		if err != nil || f == nil {
+			return nil, fmt.Errorf("reading %s: %v", name, err)
+		}
+		data, err := f.ReadAll()
+		var props map[string]any
+		if err == nil {
+			_, err = plist.Unmarshal(data, &props)
+		}
+		return props, err
+	})
+	jetsam := func(label string, app bool) (int64, error) {
+		jetsamFile, err := readJetsam()
+		if err != nil {
+			return 0, err
+		}
+		if jetsamFile == nil {
+			return 0, errors.New("no jetsam properties for job priority")
 		}
 		priority, found := int64(40), false
 		if app {
@@ -2079,19 +2084,33 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		if ok, err := g.prepareProgram(openProgram, lazy); !ok || err != nil {
 			return nil, err
 		}
+		flags := "1"
+		if job.xpcService {
+			flags = "8019"
+		}
+		if job.ext == nil && job.submitted == nil && !job.application {
+			jetsamFile, err := readJetsam()
+			if err != nil {
+				return nil, err
+			}
+			entries, err := job.launchEnvironment(jetsamFile)
+			if err != nil {
+				return nil, err
+			}
+			g.Job.environment = entries
+			g.Env = jobExecEnv(env, entries, flags)
+			return g, nil
+		}
+		// Application-scoped services and manager submissions have their
+		// own settings. Keep them separate from installed launchd jobs.
 		g.Env = slices.Clone(env)
 		for _, name := range slices.Sorted(maps.Keys(job.EnvironmentVariables)) {
 			g.Env = append(g.Env, name+"="+job.EnvironmentVariables[name])
 		}
-		// What launchd gives every job it starts, as the environment of a Mac's own launch agents
-		// has it (macOS 27.2.1): the job's name, and flags whose first bit libxpc takes to mean
-		// that launchd manages the process. configd, finding it is not managed, makes a copy of
-		// itself to be the daemon, and launchd gives that copy no service.
-		if job.xpcService { // as authd's environment has it in a virtual machine (macOS 27.2)
-			g.Env = append(g.Env, "OSLogRateLimit=64", "MallocSpaceEfficient=1", "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=8019")
-			return g, nil
+		if job.xpcService {
+			g.Env = append(g.Env, "OSLogRateLimit=64", "MallocSpaceEfficient=1")
 		}
-		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
+		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS="+flags)
 		return g, nil
 	}
 	guestOf := func(job *launchdJob) (*Guest, error) { return makeGuest(job, false) }
@@ -2375,8 +2394,12 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		// The priority: the build's jetsam properties' for the extension point, or 30.
 		// limit(unmeasured): an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured
 		job.ext.priority = 30
-		if _, err := jetsam(label, false); err != nil {
+		jetsamFile, err := readJetsam()
+		if err != nil {
 			return nil, "", err
+		}
+		if jetsamFile == nil {
+			return nil, "no jetsam properties for extension priority", nil
 		}
 		for _, version := range slices.Sorted(maps.Keys(jetsamFile)) {
 			parts, _ := jetsamFile[version].(map[string]any)

@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -79,6 +80,26 @@ func (p *Process) jobValue(request, reply *xpcDictionary) bool {
 }
 
 func (j *Job) plistValue(key uint64, reply *xpcDictionary) bool {
+	if key == 11 {
+		if j.legacy && j.Agent {
+			reply.set("out", (&xpcDictionary{}).set("OSLogRateLimit", "64").set("XPC_SERVICE_NAME", j.Label))
+			return true
+		}
+		if j.environment == nil {
+			return false
+		}
+		env := &xpcDictionary{}
+		for _, entry := range j.environment {
+			// Measured with CHECK=alpha=beta: the returned key is CHECK=alpha.
+			at := strings.LastIndexByte(entry, '=')
+			if at < 0 {
+				return false
+			}
+			env.set(entry[:at], entry[at+1:])
+		}
+		reply.set("out", env)
+		return true
+	}
 	pl := j.plist
 	if pl == nil || pl.xpcService || pl.ext != nil || pl.submitted != nil {
 		return false
@@ -112,11 +133,6 @@ func (j *Job) plistValue(key uint64, reply *xpcDictionary) bool {
 			}
 		}
 		reply.set("out", timeout)
-	case 11:
-		if !j.legacy || !j.Agent {
-			return false
-		}
-		reply.set("out", (&xpcDictionary{}).set("OSLogRateLimit", "64").set("XPC_SERVICE_NAME", j.Label))
 	case 14:
 		mask, present := raw["Umask"]
 		if !present {

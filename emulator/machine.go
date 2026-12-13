@@ -326,6 +326,7 @@ type Job struct {
 	Sockets      bool     // it has sockets launchd is to listen at
 	Agent        bool     // it is an agent's plist
 	Session      string   // LimitLoadToSessionType, where it is one name
+	environment  []string // launchd entries before domain defaults and exec flags
 	events       map[string]any
 	plist        *launchdJob // the plist it was read from (see jobAttrs)
 }
