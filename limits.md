@@ -18,7 +18,7 @@ This page ranks the main blockers and describes where guest behavior differs fro
 
 ## What to fix first
 
-1. **Everyday tools on macOS 27.2.1.** 3 of 533 commands in [tests/commands](tests/commands) differ. [Spotlight](#empirical-surveys) misses TextEdit. The `ps` comparison depends on terminal ownership and `host` needs a reachable name server.
+1. **Everyday tools on macOS 27.2.1.** [4 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` prints nothing, `ps` depends on terminal ownership and `host` needs a name server.
 2. **[Release-binary startup](#empirical-surveys).** Remaining gaps include iOS sandbox registration filters, `com.apple.network.statistics` route-dependent filters and live event reports, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
 
 ## Silent divergences and deliberate exceptions
@@ -27,7 +27,7 @@ Unimplemented calls normally stop the run and name the missing operation. On a M
 
 ### Security, MAC policies and identity
 
-- **No launch constraints:** AMFI on a Mac with SIP on kills a program whose launch constraint (from the trust cache) its parent does not meet, logging `Launch Constraint Violation`; 307 of the 1,293 surveyed macOS binaries started from a shell end that way in a VM. The emulator enforces none of them, so they run on, and launchd jobs read only a `SpawnConstraint` of code directory hashes.
+- **Launch constraints.** The emulator omits AMFI's parent constraints. Launchd reads only code directory hashes in `SpawnConstraint`.
 - **Partial sandbox enforcement:** MAC label errors for NECP sessions and FSEvents streams follow XNU and are unmeasured. Profiles govern only `bootstrap_check_in` for programs started outside launchd. Stacked profiles, unknown filters and unrecognized terminals stop there. Application lacks full validation. Extensions and Bastion do not enforce access restrictions. Policy call numbers and answers were measured on macOS 27.2.1 and reused across releases (only `set_storage_class`, `bastion`, and `protected_volume` are read per release).
 - **Code signing & AMFI (`csops`, `F_CHECK_LV`, `AMFI 90`/`102`):** System binaries report only the common `csops` status bits (`0x26010b01`), omitting per-binary AMFI bits; `F_CHECK_LV` checks only for a signature header at offset 0; `AMFI 90` reuses macOS 27 answers across releases; `AMFI 102` (LWCR) only distinguishes platform (`1`), ad-hoc (`10`), and unsigned/other (`0`). Copying `/bin/ls` runs here (killed by macOS policy).
 - **Quarantine & provenance:** `com.apple.provenance` is never attached (`Quarantine 87`/`84` omit `0x200`); `responsibility_spawnattrs_setdisclaim` is not wired; `Quarantine 180`/`182` use the 200-byte macOS 27.2.1 layout on all releases.
@@ -103,7 +103,7 @@ Only the restore image's device tree (`IODeviceTree`), `IOPMrootDomain` (macOS),
 - **Notifications:** `io_service_add_notification_bin_64` misses later kext events without a booted IOKit service plane and exported matching notifier. Termination does not defer destruction of the service port. IOResources re-registration follows XNU without a native property write. `io_service_add_interest_notification_64` delivers events only from kext-run services (missing `IOPMrootDomain`'s initial message).
 - **Real kext execution (`IOSurface`, `IOCryptoAcceleratorFamily`, `FairPlayIOKit`):**
   - Only `MH_FILESET` kernelcaches (macOS 11+, iOS 16+); pre-fileset iOS 14–15 and further kexts (`Sandbox`; `AMFI` beyond credential entitlements; `AppleKeyStore` outside `VirtualMac2,1`) are not supported.
-  - `driverlookup` stops loading AppleKeyStore on iOS 27.2.1. On macOS 11.0.1, `odgroups` stops in `AppleKeyStoreUserClient::start` when opendirectoryd opens the service. Tagged kernel allocations follow XNU without native measurements.
+  - `driverlookup` stops loading AppleKeyStore on iOS 27.2.1. On macOS 11.0.1, `odgroups` stops in `AppleKeyStoreUserClient::start` when opendirectoryd opens the service. Tagged allocations and zone sharing for identical types follow XNU without native measurements.
   - On stripped kernelcaches where `lck_mtx_sleep`/`assert_wait` are not found, kext-started threads do not run; unfound thread-call/event-source hooks are accepted and never run, and the kext's own `OSKext` handle returns 0 for every method; unpatched kernel functions execute against an absent kernel. Of the kernel's locks only an `IORecursiveLock` (a work loop's gate) is waited for when another thread holds it; an `IOLock`, `lck_mtx`, or spin lock is taken at once, as no two kext threads run concurrently.
   - macOS 12.0.1 remains untested. On 12.6 a missing `ExtensionFoundation` range blocked the offline `iosurface` run. Stripped iOS kernel testing covers only 18.0, 18.7.12 and 27.2.1. The older global wait queue wakeup result follows XNU without a native kernel measurement.
   - **Deliberate exception (`IOAESAccelerator`):** Hardware UID key slots (`0x899`–`0x89c`) are inaccessible silicon fuses, so `performAES` derives a deterministic per-machine key from `hostUUID` (using `IOAESKeyData` offsets `+32`/`+36` from `IOCryptoAcceleratorFamily` disassembly).
@@ -133,12 +133,13 @@ Unmeasured values return `ENOENT` (implemented keys are counted in [limits-inven
 - `hw.cpufamily` / `hw.cpusubfamily` for unlisted devices (commpage family = 0).
 - Cache sizes (`hw.l1*`/`l2*`) and `hw.perflevel0` details beyond core counts on non-M1–M4 devices.
 - `kern.version` / `kern.osrelease` when the kernelcache cannot be read (`osrelease` falls back to build prefix).
-- On iOS, `kern.monotonicclock`, `kern.monotonicclock_usecs`, `vfs.generic.maxtypenum` and `vfs.generic.conf`. The macOS filesystem table was measured only on 27.2.1 and does not track driver registration changes.
+- On iOS, `kern.monotonicclock`, `kern.monotonicclock_usecs`, `vfs.generic.maxtypenum` and `vfs.generic.conf`.
 - `kern.monotonicclock_rate_usecs` (30 on a Mac, 1000000 in a VM).
 - `security.mac.amfi.developer_mode_status` / `_resolved` on iOS (macOS returns 1 on all releases, measured on 27.2 only).
 - `kern.bootuuid` / `kern.apfsprebootuuid` on iOS.
 
 Other sysctl differences:
+- The [macOS filesystem table](tests/survey/vfstable.c) uses fixed registrations from 27.2 and 27.2.1. Outside `vfs.generic`, `name2oid` numbers are local to each process.
 - No bridge clock supplies timestamps. The zero conversion rate on iOS follows XNU and is unmeasured on hardware.
 - Pre-A14 `chipFeatures` come from LLVM definitions; post-A14 features (`AFP`, `SME`, `SME2`) reflect the host CPU; DIT, SHA-3, and SHA-512 instructions are reported absent (`0`).
 - `kern.boottime` starts at epoch 0 of machine uptime.
@@ -146,16 +147,18 @@ Other sysctl differences:
 
 ## Empirical surveys
 
-Reproducible framework, LaunchDaemon, and binary `--missing` surveys live in [tests/survey/run.sh](tests/survey/run.sh). Surveys below ran every Mach-O directly in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/libexec` with no arguments under `--missing` on Hypervisor.framework (not cross-checked on Unicorn).
+[Binary surveys](tests/survey/run.sh) run each Mach-O in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` and `/usr/libexec` without arguments under `--missing` on Hypervisor.framework. Mach routine names follow XNU `.defs` without live verification.
 
-- **macOS 27.2.1 (`26B131`, 1,293 binaries, 60s limit, `Macmini9,1`):** 58 binaries reach the AMFI panic over missing chip identity (`missing ChipID or UniqueChipID`) while opening `AppleKeyStore`; with `--identity`, standalone `applekeystored` reaches uninitialized AMFI state. Other gaps include `sandboxd` `Sandbox 89`/`31` and `su` `EndpointSecurity 24`. Against a macOS 27.2 VM (`26B123`, SIP on, [`native.pl`](tests/survey/native.pl), scored by [`score.py`](tests/survey/score.py)), 353 of 1,288 end differently: 307 are programs the VM's launch constraints killed (see [Security](#security-mac-policies-and-identity)); of the other 46, 22 exit with a different status, 9 trap where the VM waits, 6 exit and 4 wait where the other does not, 3 trap where the VM gets `SIGTRAP`, 1 aborts and 1 traps where the VM exits. Mach routine names in diagnostics come from XNU `.defs` (unchecked against live runs).
+- **macOS 27.2.1** (`26B131`, `Macmini9,1`, 1,293 binaries). The image and [macOS 27.2 VM](tests/survey/native.pl) (`26B123`, SIP enabled) used fresh writable directories and a 60-second limit. Of [1,288 endings compared](tests/survey/score.py), 346 differ. [Launch constraints](#security-mac-policies-and-identity) account for 307. Of the other 39, 16 differ in exit status, 13 trap, 6 exit while the VM waits, 3 wait while the VM exits and 1 aborts while the VM waits.
+  - 58 binaries panic in AMFI over missing chip identity when opening `AppleKeyStore`. With `--identity`, standalone `applekeystored` reaches uninitialized AMFI state. Missing calls include `Sandbox 89` and `31` in `sandboxd` and `EndpointSecurity 24` in `su`.
 - **macOS launch daemons** (397 jobs on 27.2.1, root, 20 seconds). The historical survey used lookup alone, which can leave a job idle. The current probe sends a message and records queueing separately. Neither daemon survey had a native comparison.
   - `powerd` and `containermanagerd_system` hit an AMFI panic over missing chip identity while opening AppleKeyStore. With `--identity`, `powerd` reaches AMFI before code signing policy initialization.
   - `nfsd` lacks socket registration, mounted exports and network-specific rules. Offline defaults follow XNU without a privileged measurement. `cmio.registerassistantservice` needs launchd request `839` in user 262’s Background session. `smb.preferences` needs request `801` to unload and disable `com.apple.smbd`.
   - Other stops include `sandboxd` (Sandbox 89/31), manual `dirhelper` (`chroot`), `vsdbutil` (`mount_apfs`) and `fskitd` (`lifs` panic at `vfs_fsadd`). `mobile.NRDUpdated`, `mobileassetd` and `softwareupdated` wait for a Secure Enclave endpoint in BootPolicy.
 - **iOS 27.2.1 (`24B156`, `iPhone15,2`, 448 binaries, 20s limit, not compared with an iPhone):** 181 wait, 138 exit, 121 trap and 6 abort. 106 of the traps are one null read in `AppleKeyStore` as it opens on IOResources, most reached through `containermanagerd`. Remaining missing calls are launchd memory counters for `ltop`, and the entitlement filter for `nlcd`’s `mach-register` rule (neither sandbox library contains the macOS filter names).
 - **iOS launch daemons** (636 jobs on `iPhone15,2` 27.2.1, root, 20 seconds, historical lookup probe). 222 reached a null read in `AppleSEPKeyStore` while opening `AppleKeyStore`. The Trusted Execution Monitor supplies the device’s code-signing policy (`txm_cs_config`) at boot. Restore images lack it. Further blockers include `/chosen` and the Secure Enclave.
-  - `nsurlsessiond` and `FileProvider` hit that null read. `ThreadCommissionerService` and `threadradiod` need launchd job attributes (`712`, unmeasured on iOS), and `runningboardd` needs `719`. `fileindexerd` traps on first-unlock registration without `notifyd`.
+  - `nsurlsessiond` and `FileProvider` hit that null read. `ThreadCommissionerService` and `threadradiod` need launchd job attributes (`712`, unmeasured on iOS), and `runningboardd` needs `719`.
+  - On a fresh volume, `fileindexerd` still waits for Setup Assistant after [first-unlock and setup notifications](tests/survey/fileindexer.py) arrive through `notifyd`. Keybag unlock and indexing remain unverified.
   - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null/fallbacks.
   - **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; it runs only on `VirtualMac2,1` ([the I/O Registry](#the-io-registry)).
 - **Spotlight (macOS 27.2.1):** With metadata services enabled, `mds` gets a bootstrap port for `_spotlight` but cannot find `com.apple.metadata.mdbulkimport` there. On `Macmini9,1`, Disk Arbitration finds no media for root, Data or Preboot. On `VirtualMac2,1` with `--restore-disk --identity`, Data and Preboot have no media. With FSKit and CoreServices active, `mdutil -s /` still reports an unknown indexing state after five seconds and `mdfind` misses TextEdit. Wildcard activation stopped at a mount update.
@@ -183,12 +186,12 @@ iOS lacks the display and GPU drivers needed by SpringBoard and backboardd. macO
 - **Reliability.** At four CPUs the desktop appeared in six of eight logins. One Dock trapped and one login failed. Menus took 0.4–1.0 seconds versus 0.1–0.2 on one CPU. `--window` requires one CPU.
 - **Display and input.** One 1920×1080 display, no guest pointer, and at most about 20 frames per second with `--live`. Keyboard and trackpad need `com.apple.Virtualization.AppleVirtualPlatformHIDBridge` on demand. Scrolling, gestures and host-reserved shortcuts are unavailable. Device properties do not persist and an unmeasured driver event query stops the run.
 - **Finder and wallpaper.** Renaming the desktop disk gives error −36. Wallpaper needs `--disk` with an APFS Data volume. Enabling the widgets daemon starts about 40 extensions, many of which trap, and `WallpaperAgent` times out.
-- **App lifecycle.** Only code directory hash lists work for `SpawnConstraint`. Apps start before their manager releases them. Services miss the connection’s `xpc_connection_set_bootstrap` data. Duplicate extension launches stop the run. Replies to `loginwindow` and `runningboardd` come from client code and Mac logs without direct measurement.
+- **App lifecycle.** Apps start before their manager releases them. Services miss the connection’s `xpc_connection_set_bootstrap` data. Duplicate extension launches stop the run. Replies to `loginwindow` and `runningboardd` come from client code and Mac logs without direct measurement.
 
 | App | Observed failure or required service |
 | --- | --- |
 | Phone, FaceTime | No window within 50 seconds or an error. Phone traps in CallsAppServices. |
-| Music, TV | Errors −9405 and −42408. Audio waits on Bluetooth. Additional services reach a full kext port or `fairplayd`’s `kern.monotonicclock` request. |
+| Music, TV | On direct launch, `fairplayd` replies −304 to request 1203. Both apps abort after failed `com.apple.windowserver.active` lookups. Starting WindowServer via `com.apple.iohideventsystem` faults in `ApplePL031RTC::start`. Earlier desktop runs saw −9405 (Music), −42408 (TV), a Bluetooth wait and a full kext port. |
 | Mail | Requires `com.apple.accountsd.accountmanager`. |
 | Books | Requires `com.apple.ibooks.BLService` and `com.apple.BKAgentService`. |
 | Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |

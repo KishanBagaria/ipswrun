@@ -15,9 +15,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 126 files |
-| Structured `// limit(...)` annotations | 283 |
+| Structured `// limit(...)` annotations | 284 |
 | Source-comment epistemic caveats | 167 (71 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
-| Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
+| Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
 
@@ -1977,6 +1977,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ALTLINK and uncached write block size are readable but do not change host filesystem behavior. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Low-space and reserve access policies are recorded, but host free-space allocation still applies. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Outside vfs.generic, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Profile application lacks full validation and confines only unstarted Mach service check-in. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | SKIP_MTIME_UPDATE still leaves modification times under host filesystem control. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
@@ -2459,11 +2460,12 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 ## Command parity suite (`tests/commands`)
 
-3 of 533 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
+4 of 533 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
 | `everyday` | `differs` | `ps \| wc -l` | ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells |
 | `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks a name server, and there is none to reach: no network beyond the machine |
 | `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. |
+| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output, even on VirtualMac with the read-only restore disk. |
 
