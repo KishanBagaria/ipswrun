@@ -85,7 +85,7 @@ func (p *Process) machTrap(n int64) {
 	}
 	r := p.call(h, args, 1)
 	p.setX(0, uint64(r))
-	p.note("mach_%s(%s) = %#x", name, hexArgs(args[:h.args]), uint64(r))
+	p.noteTrap(name, args[:h.args], r)
 }
 
 func (p *Process) newPort() uint32 {
@@ -498,7 +498,7 @@ func (p *Process) send(m message) int64 {
 		} else {
 			reply, ok = q.object.request(p, m.id, body)
 		}
-		p.note("  mach_msg id %d to the kernel's port %#x send %d rcv %d", m.id, m.remote, m.sendSize, m.rcvSize)
+		p.noteInts("  mach_msg id %d to the kernel's port %#x send %d rcv %d", uint64(m.id), uint64(m.remote), m.sendSize, m.rcvSize)
 		if reply.refused != 0 {
 			return reply.refused
 		}
@@ -594,7 +594,7 @@ func (p *Process) queueMessage(q *port, m message, body, aux []byte, said string
 		le.PutUint32(sent.data[16:], voucher)
 		return p.waitToSend(&pendingSend{port: q, call: m, sent: sent})
 	}
-	p.note("  mach_msg id %d to port %#x: %d bytes queued%s", m.id, m.remote, len(sent.data), said)
+	p.noteIntsThen("  mach_msg id %d to port %#x: %d bytes queued", said, uint64(m.id), uint64(m.remote), uint64(len(sent.data)))
 	post(q, sent)
 	return 0
 }

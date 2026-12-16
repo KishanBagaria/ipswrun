@@ -2064,18 +2064,18 @@ func TestKernelSysctlReadTrace(t *testing.T) {
 			k.setX(3, 0)
 			kpiKernelSysctlByName(k)
 		}
-		start := len(p.log)
+		start := p.log.count
 		read(0, 0)
-		if k.x(0) != 0 || k.u64(size) != 4 || len(p.log) != start {
+		if k.x(0) != 0 || k.u64(size) != 4 || p.log.count != start {
 			t.Fatal("a size query must not report a clock read")
 		}
 		read(out, 3)
-		if k.x(0) != eNOMEM || k.u64(size) != 0 || k.u64(out) != ^uint64(0) || len(p.log) != start {
+		if k.x(0) != eNOMEM || k.u64(size) != 0 || k.u64(out) != ^uint64(0) || p.log.count != start {
 			t.Fatal("a short buffer must not get a value or a read trace")
 		}
 		read(out, 8)
 		if k.x(0) != 0 || k.u64(size) != 4 || k.u32(out) == ^uint32(0) || k.u32(out+4) != ^uint32(0) ||
-			len(p.log) != start+1 || !strings.Contains(p.log[start], `kernel_sysctlbyname("kern.monotonicclock"): 4 bytes`) {
+			p.log.count != start+1 || !strings.Contains(p.log.last(1)[0], `kernel_sysctlbyname("kern.monotonicclock"): 4 bytes`) {
 			t.Fatal("expected one traced four-byte clock copy")
 		}
 	})

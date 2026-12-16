@@ -1248,7 +1248,7 @@ func (p *Process) hand(q *port, m message) int64 {
 		p.write(m.auxRcv, make([]byte, 8)) // its header, saying there is none
 	}
 	p.usage.events.Received++
-	p.note("  mach_msg id %d received from port %#x: %d bytes", le.Uint32(next.data[20:]), q.name, len(next.data))
+	p.noteInts("  mach_msg id %d received from port %#x: %d bytes", uint64(le.Uint32(next.data[20:])), uint64(q.name), uint64(len(next.data)))
 	return 0
 }
 
@@ -1272,7 +1272,7 @@ func (p *Process) receiveOn(t *thread, m message) int64 {
 		}
 		deadline = p.m.clock.now().Add(time.Duration(m.timeout) * time.Millisecond)
 	}
-	p.note("  mach_msg waits for a message on %#x", m.rcvName)
+	p.noteInts("  mach_msg waits for a message on %#x", uint64(m.rcvName))
 	t.receiving = &m
 	p.waitOn(t, waitPort, uint64(m.rcvName), deadline, result{x0: rcvTimedOut})
 	return 0

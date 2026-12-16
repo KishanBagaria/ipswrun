@@ -470,11 +470,7 @@ func (p *Process) finishBSD(name string, args []uint64, x0 uint64, r int64) {
 	p.setX(0, x0)
 	p.carry(r < 0)
 	p.deliver()
-	result := fmt.Sprintf("%#x", x0)
-	if r < 0 {
-		result = fmt.Sprintf("errno %d", -r)
-	}
-	p.note("%s(%s) = %s", name, hexArgs(args), result)
+	p.noteCall(name, args, x0, r)
 }
 
 // ---- memory ----

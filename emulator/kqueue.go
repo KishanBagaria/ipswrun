@@ -149,7 +149,7 @@ func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
 	var answers []kevent
 	for i := range nchanges {
 		c := p.readKevent(a[1]+uint64(i)*size, size)
-		p.note("  kevent on descriptor %d: filter %d ident %#x flags %#x fflags %#x data %#x", a[0], c.filter, c.ident, c.flags, c.fflags, uint64(c.data))
+		p.noteInts("  kevent on descriptor %d: filter %#x ident %#x flags %#x fflags %#x data %#x", a[0], uint64(uint16(c.filter)), c.ident, uint64(c.flags), uint64(c.fflags), uint64(c.data))
 		errno := p.changeNote(q, c)
 		switch {
 		case errno == 0 && c.flags&evReceipt == 0:

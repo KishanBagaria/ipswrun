@@ -1490,7 +1490,7 @@ func machSemaphoreWaitSignal(p *Process, a []uint64) int64 {
 // ---- the work queue: the threads libdispatch asks the kernel for ----
 
 func sysWorkqKernreturn(p *Process, a []uint64) int64 {
-	p.note("  workq_kernreturn options %#x", a[0])
+	p.noteInts("  workq_kernreturn options %#x", a[0])
 	switch a[0] {
 	case 0x20, 0x30: // WQOPS_QUEUE_REQTHREADS, and the one for the cooperative pool: this many threads at this priority
 		if p.wqThread == 0 {

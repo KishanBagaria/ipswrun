@@ -3264,7 +3264,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		TSDOffset:       p.tsdOffset,
 		PortOffset:      p.portOffset,
 		DispatchQOffset: p.dispatchQOffset,
-		Log:             slices.Clone(p.log),
+		Log:             p.log.last(noteKeep),
 		SysctlsGob:      sysBytes,
 		Stdout:          p.stdout.String(),
 		Stderr:          p.stderr.String(),
@@ -6360,7 +6360,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.wqAllowSigmask = ps.WQAllowSigmask
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
 	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset
-	p.log = slices.Clone(ps.Log)
+	p.log = notes{}
+	for _, l := range ps.Log[max(0, len(ps.Log)-noteKeep):] {
+		p.log.add(noteEntry{text: l, thread: -1})
+	}
 	p.unknown = map[unknownMIG]int{}
 	p.sysctls = sysMap
 	p.stdout.WriteString(ps.Stdout)

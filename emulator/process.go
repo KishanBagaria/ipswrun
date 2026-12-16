@@ -616,7 +616,7 @@ type Process struct {
 	portOffset      uint64
 	dispatchQOffset uint64
 
-	log          []string
+	log          notes
 	unknown      map[unknownMIG]int // how often each was sent
 	missing      []*missingCall     // in the order first made
 	oids         []string
@@ -1725,7 +1725,7 @@ func (p *Process) where(addr uint64) string {
 func (p *Process) Diagnostics() string {
 	const lines = 20
 	var out []string
-	for _, l := range p.log[max(0, len(p.log)-lines):] {
+	for _, l := range p.log.last(lines) {
 		out = append(out, "  "+l)
 	}
 	if text := strings.TrimRight(p.stderr.String(), "\n"); text != "" {
@@ -2329,34 +2329,162 @@ func (p *Process) machdep() {
 }
 
 func (p *Process) note(format string, args ...any) {
-	raw := fmt.Sprintf(format, args...)
-	s := raw
+	p.keep(noteEntry{text: fmt.Sprintf(format, args...)})
+}
+
+// noteCall is note of "name(arguments) = result" of a system call, made into text only if it is
+// read: a process makes calls some tens of thousands of times a second, and of what is noted
+// only Diagnostics' last lines are read, unless the process is traced.
+func (p *Process) noteCall(name string, args []uint64, x0 uint64, r int64) {
+	if len(args) > len(noteEntry{}.args) {
+		p.note("%s", callText(name, args, x0, r))
+		return
+	}
+	e := noteEntry{kind: noteBSD, text: name, x0: x0, r: r}
+	e.nargs = uint8(copy(e.args[:], args))
+	p.keep(e)
+}
+
+// noteTrap is note of "mach_name(arguments) = result" of a Mach trap, as noteCall notes a call.
+func (p *Process) noteTrap(name string, args []uint64, r int64) {
+	if len(args) > len(noteEntry{}.args) {
+		p.note("mach_%s(%s) = %#x", name, hexArgs(args), uint64(r))
+		return
+	}
+	e := noteEntry{kind: noteMach, text: name, r: r}
+	e.nargs = uint8(copy(e.args[:], args))
+	p.keep(e)
+}
+
+// noteInts is note of format with whole numbers only, made into text only if it is read, as
+// noteCall notes a call: for what is noted at every message, kevent change and the like.
+func (p *Process) noteInts(format string, args ...uint64) { p.noteIntsThen(format, "", args...) }
+
+// noteIntsThen is noteInts with tail, text as it is, after the numbers.
+func (p *Process) noteIntsThen(format, tail string, args ...uint64) {
+	if len(args) > len(noteEntry{}.args) {
+		panic("noteInts: more numbers than a note keeps")
+	}
+	e := noteEntry{kind: noteFormat, text: format, tail: tail}
+	e.nargs = uint8(copy(e.args[:], args))
+	p.keep(e)
+}
+
+// keep keeps a note, with whose it was, and traces it if the process is traced.
+func (p *Process) keep(e noteEntry) {
+	e.thread = -1
 	if len(p.threads) > 1 {
-		s = "[" + strconv.Itoa(p.current.id) + "] " + s
+		e.thread = p.current.id
 	}
 	if p.m != nil && len(p.m.procs) > 1 {
-		s = "[" + p.label + "] " + s
+		e.label = p.label
 	}
-	p.log = append(p.log, s)
-	if len(p.log) > 400 {
-		p.log = append(p.log[:0], p.log[200:]...)
+	p.log.add(e)
+	tracing := p.m != nil && p.m.traceState != nil
+	if !tracing && !p.trace {
+		return
 	}
-	if traceTimes && p.m != nil && (p.trace || p.m.traceState != nil) {
+	raw := e.body()
+	s := e.whose(raw)
+	if traceTimes && p.m != nil {
 		now := p.m.clock.now()
 		if traceBegan.IsZero() {
 			traceBegan = now
 		}
 		s = fmt.Sprintf("%8.3f %s", now.Sub(traceBegan).Seconds(), s)
 	}
-	if p.m != nil && p.m.traceState != nil {
+	if tracing {
 		if p.m.traceState.matchesProc(p.label, p.path) {
 			p.m.traceState.emit(raw, s)
 		}
 		return
 	}
-	if p.trace {
-		fmt.Fprintln(os.Stderr, "  "+s)
+	fmt.Fprintln(os.Stderr, "  "+s)
+}
+
+// noteKeep is how many notes of what a process did are kept: Diagnostics reads the last 20.
+const noteKeep = 32
+
+// notes are the last noteKeep notes of what a process did.
+type notes struct {
+	ring  [noteKeep]noteEntry
+	count int // made in all
+}
+
+func (n *notes) add(e noteEntry) {
+	n.ring[n.count%noteKeep] = e
+	n.count++
+}
+
+// last is the text of the last k notes at most, the oldest first.
+func (n *notes) last(k int) []string {
+	var out []string
+	for i := max(0, n.count-k, n.count-noteKeep); i < n.count; i++ {
+		e := &n.ring[i%noteKeep]
+		out = append(out, e.whose(e.body()))
 	}
+	return out
+}
+
+// noteEntry is a note: its text, or what it is to be made from.
+type noteEntry struct {
+	kind  noteKind
+	text  string // the note; the name of a call or trap; the format of numbers
+	tail  string // after the numbers formatted
+	args  [8]uint64
+	nargs uint8
+	x0    uint64
+	r     int64
+	// thread is whose it was, of a process of more than one, or -1; label is the process's,
+	// when there was more than one.
+	thread int
+	label  string
+}
+
+type noteKind uint8
+
+const (
+	noteText noteKind = iota
+	noteBSD
+	noteMach
+	noteFormat
+)
+
+// body is the note's text, without whose it was.
+func (e *noteEntry) body() string {
+	switch args := e.args[:e.nargs]; e.kind {
+	case noteBSD:
+		return callText(e.text, args, e.x0, e.r)
+	case noteMach:
+		return fmt.Sprintf("mach_%s(%s) = %#x", e.text, hexArgs(args), uint64(e.r))
+	case noteFormat:
+		a := make([]any, len(args))
+		for i, v := range args {
+			a[i] = v
+		}
+		return fmt.Sprintf(e.text, a...) + e.tail
+	}
+	return e.text
+}
+
+// whose is s with the thread and process it was of, if there was more than one.
+func (e *noteEntry) whose(s string) string {
+	if e.thread >= 0 {
+		s = "[" + strconv.Itoa(e.thread) + "] " + s
+	}
+	if e.label != "" {
+		s = "[" + e.label + "] " + s
+	}
+	return s
+}
+
+// callText is how a system call is noted: its name, arguments and result.
+func callText(name string, args []uint64, x0 uint64, r int64) string {
+	result := fmt.Sprintf("%#x", x0)
+	if r < 0 {
+		result = fmt.Sprintf("errno %d", -r)
+	}
+	return fmt.Sprintf("%s(%s) = %s", name, hexArgs(args), result)
 }
 
 // traceTimes is that a trace's lines begin with the seconds of the machine's clock since the

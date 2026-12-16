@@ -56,16 +56,21 @@ const linger = 100 * time.Millisecond
 
 // counted says whether the process is run so many instructions at a time.
 func (p *Process) counted() bool {
-	c := &p.cpu
+	c, now := &p.cpu, p.m.clock.now()
 	if p.timed() {
-		c.until = p.m.clock.now().Add(linger)
+		c.until = now.Add(linger)
+		return true
+	}
+	// Still in its linger, it is counted whether wanted or not: wanted, which looks at every
+	// process's timers and queues, is asked only once that is over.
+	if !c.until.IsZero() && now.Before(c.until) {
 		return true
 	}
 	if p.m.wanted(p) {
-		c.until = p.m.clock.now().Add(linger)
+		c.until = now.Add(linger)
 		return true
 	}
-	return !c.until.IsZero() && p.m.clock.now().Before(c.until)
+	return false
 }
 
 // timed says whether the process has a timer or a limit of its own to be told of.
