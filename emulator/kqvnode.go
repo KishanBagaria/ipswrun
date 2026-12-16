@@ -315,21 +315,15 @@ func (p *Process) vnodeClosed(n uint64) {
 func (p *Process) changeVnode(q *kqueue, c kevent) {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	s := q.vnodes[key]
-	waiting := slices.ContainsFunc(q.ready, func(e kevent) bool {
-		return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
-	})
+	waiting := q.queued(key.filter, key.ident, key.udata, false)
 	switch {
 	case s != nil && c.flags&evDelete != 0 && !waiting && takenAwayLater(s.event, c, s.event.flags&evDisable != 0):
 		// Its event is in a thread's hands, or it was disabled: it stays until enabled.
 		s.deferred = true
-		refused := c
-		refused.flags, refused.data = c.flags|evError, eINPROGRESS
-		q.errors = append(q.errors, refused)
+		q.refuse(c, eINPROGRESS)
 	case s != nil && c.flags&evDelete != 0:
 		delete(q.vnodes, key)
-		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
-			return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
-		})
+		q.takeReady(key.filter, key.ident, key.udata, false)
 	case s != nil && s.deferred:
 		if c.flags&evEnable != 0 {
 			q.ready = append(q.ready, lastEvent(s.event))
@@ -347,17 +341,13 @@ func (p *Process) changeVnode(q *kqueue, c kevent) {
 		// thread return (WQOPS_THREAD_WORKLOOP_RETURN) cleans up vanished sources with EV_DELETE
 		// without EV_RECEIPT and expects no refused-change error.
 		if c.flags&evReceipt != 0 {
-			refused := c
-			refused.flags, refused.data = c.flags|evError, eNOENT
-			q.errors = append(q.errors, refused)
+			q.refuse(c, eNOENT)
 		}
 	case s == nil:
 		w, errno := p.watchVnode(c)
 		if errno != 0 {
 			if errno != -eNOSYS {
-				refused := c
-				refused.flags, refused.data = c.flags|evError, -errno
-				q.errors = append(q.errors, refused)
+				q.refuse(c, -errno)
 			}
 			return
 		}
@@ -374,14 +364,11 @@ func (p *Process) changeVnode(q *kqueue, c kevent) {
 			// What it had waiting is taken off the queue and told again once it is enabled
 			// (xnu's knote_disable, from the source and not measured).
 			s.event.flags |= evDisable
-			if s.watch != nil {
-				for _, e := range q.ready {
-					if e.filter == key.filter && e.ident == key.ident && e.udata == key.udata {
-						s.watch.got |= e.fflags
-					}
+			for _, e := range q.takeReady(key.filter, key.ident, key.udata, false) {
+				if s.watch != nil {
+					s.watch.got |= e.fflags
 				}
 			}
-			q.unready(key.filter, key.ident, key.udata, false)
 		}
 	}
 }
@@ -396,7 +383,7 @@ func (p *Process) watchedVnodes(q *kqueue) {
 	})
 	for _, key := range keys {
 		s := q.vnodes[key]
-		if s.deferred || s.watch == nil || s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
+		if s.deferred || s.watch == nil || s.watch.got == 0 || s.event.flags&evDisable != 0 || q.queued(key.filter, key.ident, key.udata, false) {
 			continue
 		}
 		event := s.event
@@ -478,11 +465,14 @@ func isDir(st *syscall.Stat_t) bool { return st.Mode&syscall.S_IFMT == syscall.S
 // once it has been, to tell the watches of what it did. What looking at the names costs the
 // call (see blockedAt) is put back as it was.
 func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
-	change := vnodeChanges[name]
-	if !p.m.vnodeWatched || change == nil {
+	if !p.m.vnodeWatched {
 		return nil
 	}
-	if vnodeWrites[name] {
+	change, ok := vnodeChanges[name]
+	if !ok {
+		return nil
+	}
+	if change.write {
 		// A write through a descriptor tells the watches of its file only, which is looked at
 		// once (see identity), and not at all past here if no watch was ever made of it.
 		hf, ok := p.fds[a[0]].(*hostFileFD)
@@ -521,7 +511,7 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 			after = nil
 		}
 	}()
-	then := change(vnodeCall{p: p, a: a, v: vnodeTeller{p: p}, other: vnodeTeller{p: p, unmeasured: name}})
+	then := change.do(vnodeCall{p: p, a: a, v: vnodeTeller{p: p}, other: vnodeTeller{p: p, unmeasured: name}})
 	if then == nil {
 		return nil
 	}
@@ -548,25 +538,30 @@ func (c vnodeCall) at(i int) string   { return c.p.pathAt(c.a[i], c.a[i+1]) }
 // call's name; a call it has no entry for tells them nothing, and is not looked at (see
 // vnodeChanging). The calls that do the same by another way and were not measured stop if a
 // watch would be told.
-var vnodeChanges = map[string]func(c vnodeCall) func(r int64){}
+var vnodeChanges = map[string]vnodeChangeEntry{}
 
-func vnodeChange(do func(c vnodeCall) func(r int64), names ...string) {
-	for _, name := range names {
-		if vnodeChanges[name] != nil {
-			panic("two entries for " + name + " in vnodeChanges")
-		}
-		vnodeChanges[name] = do
-	}
+// vnodeChangeEntry is a call's entry in vnodeChanges: what it tells the watches, and whether it
+// tells those of the file of the descriptor that is its first argument and nothing else (see
+// written).
+type vnodeChangeEntry struct {
+	do    func(c vnodeCall) func(r int64)
+	write bool
 }
 
-// vnodeWrites are the calls of vnodeChanges that tell the watches of the file of the descriptor
-// that is their first argument, and of nothing else (see written).
-var vnodeWrites = map[string]bool{}
+func vnodeChange(do func(c vnodeCall) func(r int64), names ...string) {
+	addVnodeChange(vnodeChangeEntry{do: do}, names)
+}
 
 func vnodeWrite(do func(c vnodeCall) func(r int64), names ...string) {
-	vnodeChange(do, names...)
+	addVnodeChange(vnodeChangeEntry{do: do, write: true}, names)
+}
+
+func addVnodeChange(e vnodeChangeEntry, names []string) {
 	for _, name := range names {
-		vnodeWrites[name] = true
+		if _, ok := vnodeChanges[name]; ok {
+			panic("two entries for " + name + " in vnodeChanges")
+		}
+		vnodeChanges[name] = e
 	}
 }
 

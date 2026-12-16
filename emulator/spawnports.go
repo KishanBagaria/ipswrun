@@ -21,8 +21,6 @@ const (
 	portActionPtrauth    = 5 // PSPA_PTRAUTH_TASK_PORT
 	// maxWatchports is TASK_MAX_WATCHPORT_COUNT.
 	maxWatchports = 128
-	// machPortDead is MACH_PORT_DEAD, a name that is no right and no port.
-	machPortDead = 0xffffffff
 )
 
 // portAction is one of a start's port actions, as read from its block.
@@ -93,7 +91,7 @@ func (p *Process) doPortActions(next *Process, actions []portAction) int64 {
 		var to *port
 		switch name := act.name; {
 		case name == 0, name == bootstrapPort:
-		case name == machPortDead:
+		case name == portDead:
 			if act.kind == portActionWatchports {
 				continue
 			}

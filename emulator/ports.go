@@ -1286,33 +1286,17 @@ type watchKey struct{ ident, udata uint64 }
 
 func (p *Process) changeMachport(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
-	w, ok := q.ports[key]
-	dropReady := func() {
-		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
-			return e.filter == filterMachport && e.ident == c.ident && e.udata == c.udata
-		})
+	// A delete of a note whose event is in a thread's hands, or that was disabled, leaves it
+	// until it is enabled (as measured, tests/kernel/io/kqdefer.c).
+	if settledIn(q, q.ports, key, c, false) {
+		return
 	}
+	w, ok := q.ports[key]
 	switch {
-	case ok && c.flags&evDelete != 0 && takenAwayLater(w, c, w.flags&evDisable != 0 && !q.queued(filterMachport, c.ident, c.udata, false)):
-		// Its event is in a thread's hands, or it was disabled: it stays until enabled (as
-		// measured, tests/kernel/io/kqdefer.c).
-		w.deferred = true
-		q.ports[key] = w
-		q.refuse(c, eINPROGRESS)
-	case ok && c.flags&evDelete != 0:
-		delete(q.ports, key)
-		dropReady()
-	case !ok && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
-		q.absent(c, false)
-	case w.deferred:
-		if c.flags&evEnable != 0 {
-			q.ready = append(q.ready, lastEvent(w))
-			delete(q.ports, key)
-		}
 	case c.flags&evAdd != 0:
 		q.ports[key] = c
 		if c.flags&evDisable != 0 {
-			dropReady()
+			q.takeReady(filterMachport, c.ident, c.udata, false)
 		}
 	case ok && c.flags&evEnable != 0:
 		w.flags &^= evDisable
@@ -1320,7 +1304,7 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 	case ok && c.flags&evDisable != 0:
 		w.flags |= evDisable
 		q.ports[key] = w
-		dropReady()
+		q.takeReady(filterMachport, c.ident, c.udata, false)
 	}
 }
 
@@ -1351,7 +1335,7 @@ func (p *Process) watched(q *kqueue) {
 		if from == nil {
 			continue
 		}
-		if slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == filterMachport && e.ident == key.ident && e.udata == key.udata }) {
+		if q.queued(filterMachport, key.ident, key.udata, false) {
 			continue // told already, and not yet heard
 		}
 		event := w

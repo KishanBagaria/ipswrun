@@ -1105,22 +1105,11 @@ const (
 // it even of a child that has not been waited for.
 func (p *Process) changeProc(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
+	if settledIn(q, q.procs, key, c, false) {
+		return
+	}
 	w, ok := q.procs[key]
 	switch {
-	case ok && c.flags&evDelete != 0 && takenAwayLater(w, c, w.flags&evDisable != 0 && !q.queued(filterProc, c.ident, c.udata, false)):
-		w.deferred = true
-		q.procs[key] = w
-		q.refuse(c, eINPROGRESS)
-	case ok && c.flags&evDelete != 0:
-		delete(q.procs, key)
-		q.unready(filterProc, c.ident, c.udata, false)
-	case !ok && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
-		q.absent(c, false)
-	case w.deferred:
-		if c.flags&evEnable != 0 {
-			q.ready = append(q.ready, lastEvent(w))
-			delete(q.procs, key)
-		}
 	case !ok && p.m.process(uint32(c.ident)) == nil:
 		q.refuse(c, eSRCH)
 	case c.flags&evAdd != 0 && c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0:
@@ -1138,15 +1127,12 @@ func (p *Process) changeProc(q *kqueue, c kevent) {
 			w.flags &^= evDisable
 		case c.flags&evDisable != 0:
 			w.flags |= evDisable
-			for _, e := range q.ready {
-				if e.filter == filterProc && e.ident == c.ident && e.udata == c.udata {
-					w.pending |= e.fflags
-					if e.fflags&noteExit != 0 {
-						w.data = e.data
-					}
+			for _, e := range q.takeReady(filterProc, c.ident, c.udata, false) {
+				w.pending |= e.fflags
+				if e.fflags&noteExit != 0 {
+					w.data = e.data
 				}
 			}
-			q.unready(filterProc, c.ident, c.udata, false)
 		}
 		q.procs[key] = w
 		if w.flags&evDisable == 0 && w.pending != 0 {
