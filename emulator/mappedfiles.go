@@ -2,6 +2,8 @@ package emulator
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"slices"
 	"syscall"
 
@@ -145,13 +147,17 @@ func (mf *mappedFile) remember(st *syscall.Stat_t) {
 // limit(diverge): Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest.
 func (m *Machine) refreshMapped() {
 	for _, mf := range m.mappedFiles {
-		st := mf.stat()
-		t := fileTimes(&st)
-		if st.Size == int64(len(mf.shadow)) && t[1] == mf.mtime && t[2] == mf.ctime {
-			continue
-		}
-		m.reloadMapped(mf, true)
+		m.refreshOne(mf)
 	}
+}
+
+func (m *Machine) refreshOne(mf *mappedFile) {
+	st := mf.stat()
+	t := fileTimes(&st)
+	if st.Size == int64(len(mf.shadow)) && t[1] == mf.mtime && t[2] == mf.ctime {
+		return
+	}
+	m.reloadMapped(mf, true)
 }
 
 // store writes to the file what was written through a mapping, a page at a time and no further
@@ -358,18 +364,46 @@ func (m *Machine) afterWrite(host int) {
 	}
 }
 
-// settleMapped writes every mapped file out, and lets go of those nothing maps any more.
-func (m *Machine) settleMapped() { m.settle(false) }
-
-func (m *Machine) settle(moves bool) {
-	m.refreshMapped()
+// settleMapped writes out the mapped files nothing maps any more, and lets go of them. One still
+// mapped is written out when it is read (beforeRead, beforeReadAt), synced, or the machine is
+// saved or ends (storeMapped): writing out every mapped file at every munmap of anything compared
+// every page of every one of them each time.
+func (m *Machine) settleMapped() {
 	for id, mf := range m.mappedFiles {
-		mf.store(moves)
-		if mf.shared.refs <= 1 {
-			syscall.Close(mf.host)
-			mf.shared.release()
-			delete(m.mappedFiles, id)
+		if mf.shared.refs > 1 {
+			continue
 		}
+		m.refreshOne(mf)
+		mf.store(false)
+		syscall.Close(mf.host)
+		mf.shared.release()
+		delete(m.mappedFiles, id)
+	}
+}
+
+// storeMapped writes out what was written through the mappings of every mapped file.
+func (m *Machine) storeMapped() {
+	m.refreshMapped()
+	for _, mf := range m.mappedFiles {
+		mf.store(false)
+	}
+}
+
+// beforeReadAt is beforeRead of the file a path names, for what reads it by its name: an exec.
+func (m *Machine) beforeReadAt(t target) {
+	if len(m.mappedFiles) == 0 {
+		return
+	}
+	var st syscall.Stat_t
+	if t.root != nil {
+		if t.statRaw(true, &st) != nil {
+			return
+		}
+	} else if syscall.Stat(t.host, &st) != nil {
+		return
+	}
+	if mf := m.mappedFiles[hostFileOf(&st)]; mf != nil {
+		mf.store(false)
 	}
 }
 
@@ -521,4 +555,26 @@ func (m *Machine) synced(host int) {
 func restoreTimes(host int, st *syscall.Stat_t) {
 	access, change := hostTimes(st)
 	setFileTimes(host, access, change)
+}
+
+// closeMapped is the machine's end for its mapped files: what is still mapped is written out,
+// as a Mac's pager does in the end, and a file that cannot be is said, not left half done.
+func (m *Machine) closeMapped() {
+	for _, mf := range m.mappedFiles {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					s, ok := r.(stop)
+					if !ok {
+						panic(r)
+					}
+					fmt.Fprintf(os.Stderr, "ipswrun: %s\n", s.message)
+				}
+			}()
+			m.refreshOne(mf)
+			mf.store(false)
+		}()
+		syscall.Close(mf.host)
+	}
+	m.mappedFiles = nil
 }

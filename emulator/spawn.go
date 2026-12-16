@@ -110,11 +110,13 @@ func (p *Process) fileToRunAt(abs string, links int) ([]byte, int64) {
 		if st.Mode&syscall.S_IFMT == syscall.S_IFDIR || st.Mode&0o111 == 0 {
 			return nil, -eACCES
 		}
+		p.m.beforeReadAt(t)
 		var err error
 		if image, err = t.readFile(); err != nil {
 			return nil, hostErrno(err)
 		}
 	case ok && t.kind == hostFD:
+		p.m.beforeReadAt(t)
 		var err error
 		if image, err = os.ReadFile(t.host); err != nil {
 			return nil, hostErrno(err)

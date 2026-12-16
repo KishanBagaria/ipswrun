@@ -243,6 +243,50 @@ func TestMappedFileReadThenWritten(t *testing.T) {
 	})
 }
 
+func TestMappedFileStoredWhenLetGoOrAtEnd(t *testing.T) {
+	// What is written through a file's mapping reaches the file when its last mapping goes, and
+	// for one still mapped when the machine ends.
+	p := newProcess(t)
+	onMain(func() {
+		dir := t.TempDir()
+		check := func(path, want string) {
+			t.Helper()
+			got, err := os.ReadFile(path)
+			if err != nil || string(got[:4]) != want {
+				t.Errorf("%s = %q (%v), want %q", filepath.Base(path), got[:4], err, want)
+			}
+		}
+		mapWritten := func(name string) (string, uint64, uint64) {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, make([]byte, pageSize), 0600); err != nil {
+				t.Fatal(err)
+			}
+			host, err := syscall.Open(path, syscall.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: host})
+			at := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, n, 0})
+			if at < 0 {
+				t.Fatalf("mmap shared: %d", at)
+			}
+			p.write(uint64(at), []byte("DONE"))
+			return path, n, uint64(at)
+		}
+		gone, goneFD, goneAt := mapWritten("gone.bin")
+		kept, keptFD, _ := mapWritten("kept.bin")
+		p.closeFD(goneFD)
+		p.closeFD(keptFD)
+		if r := sysMunmap(p, []uint64{goneAt, pageSize}); r != 0 {
+			t.Fatalf("munmap = %d", r)
+		}
+		p.m.runDeferred()
+		check(gone, "DONE")
+		p.m.closeMapped()
+		check(kept, "DONE")
+	})
+}
+
 func TestVMMapZeroAndShareProtNone(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {

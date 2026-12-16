@@ -1757,6 +1757,7 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 	}
 
 	m.flushDeferred()
+	m.storeMapped() // the files saved have what was written through their mappings
 
 	mountsDir, err := os.MkdirTemp("", "ipswrun-snap-*")
 	if err != nil {

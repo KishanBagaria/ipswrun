@@ -798,6 +798,7 @@ func (m *Machine) Processes() []*Process { return m.procs }
 // Close releases every process, the memory they shared, and the mount roots.
 func (m *Machine) Close() {
 	vmReport()
+	m.closeMapped()
 	m.hostClose()
 	m.closing = true // nobody waits any more: a file closed now wakes no one (see streamChanged)
 	for _, p := range append(m.procs, m.replaced...) {
