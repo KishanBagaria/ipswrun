@@ -2,10 +2,14 @@ package emulator
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"slices"
+	"sync/atomic"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -91,7 +95,7 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 	}
 	s.references = make(map[uint64]bool)
 	mf := &mappedFile{shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
-	mf.load(false)
+	mf.load(0, wholeFile)
 	if p.m.mappedFiles == nil {
 		p.m.mappedFiles = map[hostFile]*mappedFile{}
 	}
@@ -99,8 +103,17 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 	return mf, 0
 }
 
-// load makes the memory what the file holds, with nothing past its end.
-func (mf *mappedFile) load(preserveStores bool) {
+// load brings the memory up to what the file holds, with nothing past its end: of the bytes
+// below the file's old end, only [lo, hi) are read again (nothing else was written), and the
+// whole file is read when hi is past it. A file written by a descriptor and stored to through a
+// mapping is one page in a Mac's kernel, and whichever writes last wins; here the mapping is
+// memory of its own, and other vCPUs store to it while this runs. So no byte is put back that
+// the guest may have stored: a byte takes what the file now holds only where the file changed
+// it and the memory still holds what the file held before (the shadow), word by word with a
+// compare-and-swap, so a store that lands while this runs is kept, to reach the file at the next
+// store. Past the file's old end the file's bytes are taken as they are.
+// limit(diverge): A guest store racing a write to the same byte through a descriptor is kept over the write even when it came first; a store of the byte the file already held is not told from none, and the write wins.
+func (mf *mappedFile) load(lo, hi int64) {
 	data := mf.shared.data
 	st := mf.stat()
 	size := st.Size
@@ -108,32 +121,80 @@ func (mf *mappedFile) load(preserveStores bool) {
 	if uint64(size) > uint64(len(data)) {
 		stopf("a mapped file grown to %d bytes without growing its backing (%d bytes)", size, len(data))
 	}
-	// Read into the buffer the shadow before last was, where it holds the file: this runs after
-	// every write to a mapped file, and the old shadow is still needed to tell what changed.
-	next := mf.spare[:0]
-	if int64(cap(next)) < size {
-		next = make([]byte, size)
+	old := int64(len(mf.shadow))
+	if size > old { // what the file grew by is read too, from its old end
+		lo, hi = min(lo, old), size
 	}
-	next = next[:size]
-	if n, err := syscall.Pread(mf.host, next, 0); err != nil || n != len(next) {
-		stopf("a mapped file could not be read: %d of %d bytes, %v", n, size, err)
+	lo, hi = max(lo, 0), min(hi, size)
+	if lo < hi {
+		fresh := mf.spare[:0]
+		if int64(cap(fresh)) < hi-lo {
+			fresh = make([]byte, hi-lo)
+		}
+		fresh = fresh[:hi-lo]
+		if n, err := syscall.Pread(mf.host, fresh, lo); err != nil || n != len(fresh) {
+			stopf("a mapped file could not be read: %d of %d bytes at %d, %v", n, len(fresh), lo, err)
+		}
+		mf.spare = fresh
+		if kept := min(hi, old); lo < kept {
+			mergeFile(data, mf.shadow[lo:kept], fresh[:kept-lo], int(lo))
+		}
+		if hi > old {
+			copy(data[max(lo, old):hi], fresh[max(lo, old)-lo:])
+		}
 	}
-	// Preserve dirty bytes, not whole pages. A host write to an adjacent
-	// byte must survive the next msync. Discard stores beyond a new EOF.
-	common := 0
-	if preserveStores {
-		common = min(len(next), len(mf.shadow))
-		for i, b := range next[:common] {
-			if b != mf.shadow[i] && data[i] == mf.shadow[i] {
-				data[i] = b
+	if size < old {
+		clear(data[size:old])
+	}
+	if size > int64(cap(mf.shadow)) {
+		grown := make([]byte, size)
+		copy(grown, mf.shadow)
+		mf.shadow = grown
+	}
+	mf.shadow = mf.shadow[:size]
+	if lo < hi {
+		copy(mf.shadow[lo:hi], mf.spare)
+	}
+}
+
+// mergeFile puts into data at at what a file now holds there (now) where it held was before,
+// leaving every byte the memory no longer holds as was: those were stored through a mapping.
+// Each aligned word is changed with one compare-and-swap of what was just read of it, so a store
+// to it that lands in between makes that fail, and the word is looked at again.
+func mergeFile(data, was, now []byte, at int) {
+	end := at + len(now)
+	for w := at &^ 7; w < end; w += 8 {
+		var before, after uint64
+		if w >= at && w+8 <= end {
+			before, after = binary.NativeEndian.Uint64(was[w-at:]), binary.NativeEndian.Uint64(now[w-at:])
+		} else {
+			var b, a [8]byte
+			for i := range 8 {
+				if j := w + i - at; j >= 0 && j < len(now) {
+					b[i], a[i] = was[j], now[j]
+				} // a byte outside the range is the same before and after, so it is left
+			}
+			before, after = binary.NativeEndian.Uint64(b[:]), binary.NativeEndian.Uint64(a[:])
+		}
+		if before == after {
+			continue
+		}
+		word := (*uint64)(unsafe.Pointer(&data[w]))
+		for {
+			cur := atomic.LoadUint64(word)
+			// The bytes the memory still holds as the file held them take what it holds now.
+			var same uint64
+			for x, i := cur^before, 0; i < 64; i += 8 {
+				if (x>>i)&0xff == 0 {
+					same |= 0xff << i
+				}
+			}
+			merged := cur&^same | after&same
+			if merged == cur || atomic.CompareAndSwapUint64(word, cur, merged) {
+				break
 			}
 		}
 	}
-	copy(data[common:], next[common:])
-	if len(next) < len(mf.shadow) {
-		clear(data[len(next):len(mf.shadow)])
-	}
-	mf.shadow, mf.spare = next, mf.shadow
 }
 
 func (mf *mappedFile) stat() syscall.Stat_t {
@@ -164,7 +225,7 @@ func (m *Machine) refreshOne(mf *mappedFile) {
 	if st.Size == int64(len(mf.shadow)) && t[1] == mf.mtime && t[2] == mf.ctime {
 		return
 	}
-	m.reloadMapped(mf, true)
+	m.reload(mf)
 }
 
 // store writes to the file what was written through a mapping, a page at a time and no further
@@ -275,9 +336,10 @@ func (m *Machine) mappedOwner(s *sharedMemory) *mappedFile {
 // its MAP_NORESERVE backing if needed (unmapping live materialized pages first so both Unicorn
 // and Hypervisor cleanly re-fault onto the new backing) and taking from every process the pages
 // that are now past the file's last: touched again, they fault.
-func (m *Machine) reload(mf *mappedFile) { m.reloadMapped(mf, false) }
+func (m *Machine) reload(mf *mappedFile) { m.reloadMapped(mf, 0, wholeFile) }
 
-func (m *Machine) reloadMapped(mf *mappedFile, preserveStores bool) {
+// reloadMapped is reload after a write of [lo, hi) of the file (see load).
+func (m *Machine) reloadMapped(mf *mappedFile, lo, hi int64) {
 	if _, size, ok := fileOf(mf.host); ok && uint64(size) > uint64(len(mf.shared.data)) {
 		// Unmap all materialized pages referencing mf.shared in live processes before replacing
 		// the backing slice. If any exited/replaced process still holds a stale engine mapping
@@ -315,7 +377,7 @@ func (m *Machine) reloadMapped(mf *mappedFile, preserveStores bool) {
 			stopf("a mapped file grown to %d bytes: host could not reserve %d bytes", size, newRoom)
 		}
 	}
-	mf.load(preserveStores)
+	mf.load(lo, hi)
 	valid := mf.valid()
 	for page := range mf.evicted {
 		if page >= valid/pageSize {
@@ -364,12 +426,32 @@ func (m *Machine) mappedAt(t target) *mappedFile {
 	return m.mappedFiles[hostFileOf(&st)]
 }
 
-// afterWrite brings a file's mappings up to the file, after it was written, cut or grown.
-func (m *Machine) afterWrite(host int) {
+// afterWrite brings a file's mappings up to the file, after [lo, hi) of it was written, or it was
+// cut or grown (wholeFile).
+func (m *Machine) afterWrite(host int, lo, hi int64) {
 	if mf := m.mappedOf(host); mf != nil {
-		m.reload(mf)
+		m.reloadMapped(mf, lo, hi)
 	}
 }
+
+// afterWriteHere is afterWrite of n bytes a descriptor's write wrote, which end where its offset now is.
+func (m *Machine) afterWriteHere(host int, n int) {
+	mf := m.mappedOf(host)
+	switch {
+	case mf == nil:
+	case n <= 0: // nothing was written
+		m.reloadMapped(mf, 0, 0)
+	default:
+		if end, err := unix.Seek(host, 0, 1); err == nil { // SEEK_CUR
+			m.reloadMapped(mf, end-int64(n), end)
+		} else {
+			m.reload(mf)
+		}
+	}
+}
+
+// wholeFile is the end of a range that is all of a file.
+const wholeFile = math.MaxInt64
 
 // settleMapped writes out the mapped files nothing maps any more, and lets go of them. One still
 // mapped is written out when it is read (beforeRead, beforeReadAt), synced, or the machine is

@@ -596,8 +596,8 @@ func sysMmap(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			return errno
 		}
-		p.m.beforeRead(hf.host)
-		p.m.afterWrite(hf.host)
+		// Nothing is written: the mapping is only brought up to what the host's file holds.
+		p.m.refreshOne(mf)
 		r := p.mapFile(mf, addr, length, off, fixed, deny)
 		if r > 0 && readOnly {
 			p.findRegion(uint64(r)).readOnly = true

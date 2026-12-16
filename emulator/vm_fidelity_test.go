@@ -176,7 +176,7 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 		if _, err := syscall.Pwrite(host, []byte("tail"), 3*pageSize); err != nil {
 			t.Fatal(err)
 		}
-		p.m.afterWrite(host)
+		p.m.afterWrite(host, 0, wholeFile)
 		if got := string(p.read(addr+3*pageSize, 4)); got != "tail" {
 			t.Fatalf("after growth read page 3 = %q, want tail", got)
 		}
@@ -473,4 +473,68 @@ func TestMappedFileHostChanges(t *testing.T) {
 			t.Fatalf("after truncation: %q, %v", b, err)
 		}
 	})
+}
+
+func TestMappedFileWriteKeepsStores(t *testing.T) {
+	// A store through a mapping that lands while a write by a descriptor is brought into the
+	// mapping (another vCPU's, between beforeRead and afterWrite) is kept, beside the written
+	// bytes and in the same word as them; and a store to a written byte of what the file held
+	// before is no store, which the write wins.
+	p := newProcess(t)
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "shm.bin")
+		if err := os.WriteFile(path, make([]byte, 2*pageSize), 0600); err != nil {
+			t.Fatal(err)
+		}
+		host, err := syscall.Open(path, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(host)
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: host})
+		mapped := sysMmap(p, []uint64{0, 2 * pageSize, protRead | protWrite, mapShared, n, 0})
+		if mapped < 0 {
+			t.Fatalf("mmap shared: %d", mapped)
+		}
+		addr := uint64(mapped)
+		for _, whole := range []bool{false, true} {
+			p.m.beforeRead(host)
+			p.write(addr+5, []byte{0xa5})          // the same word as the write
+			p.write(addr+pageSize+8, []byte{0x5a}) // another page
+			if _, err := syscall.Pwrite(host, []byte("abc"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if whole {
+				p.m.afterWrite(host, 0, wholeFile)
+			} else {
+				p.m.afterWrite(host, 0, 3)
+			}
+			if got := p.read(addr, 6); string(got[:3]) != "abc" || got[5] != 0xa5 {
+				t.Errorf("whole=%v: the mapping after the write = %q, want abc with 0xa5 at 5", whole, got)
+			}
+			if got := p.read(addr+pageSize+8, 1)[0]; got != 0x5a {
+				t.Errorf("whole=%v: a store in another page = %#x, want 0x5a", whole, got)
+			}
+			p.m.beforeRead(host)
+			check := make([]byte, pageSize+9)
+			if _, err := syscall.Pread(host, check, 0); err != nil || check[5] != 0xa5 || check[pageSize+8] != 0x5a {
+				t.Errorf("whole=%v: the file after the stores were written out = %q (%v)", whole, check[:6], err)
+			}
+			p.write(addr, make([]byte, 6))
+			p.write(addr+pageSize+8, []byte{0})
+		}
+		p.closeFD(n)
+	})
+}
+
+func TestMergeFile(t *testing.T) {
+	data := []byte("0123456789abcdefXYZ\x00\x00\x00\x00\x00")
+	was := []byte("3456789ab")
+	now := []byte("3__67_9AB")
+	data[5] = '!' // a store where the file changed too: kept
+	data[6] = '?' // a store where it did not: kept
+	mergeFile(data, was, now, 3)
+	if got, want := string(data[:16]), "0123_!?7_9ABcdef"; got != want {
+		t.Errorf("merged = %q, want %q", got, want)
+	}
 }

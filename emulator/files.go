@@ -526,7 +526,7 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 	p.m.beforeRead(f.host)
 	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Pwrite(f.host, p.read(a[1], room), int64(a[3]))
-	p.m.afterWrite(f.host)
+	p.m.afterWrite(f.host, int64(a[3]), int64(a[3])+int64(max(n, 0)))
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -584,7 +584,7 @@ func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
 func (f *hostFileFD) truncateWith(p *Process, writer int, length uint64) int64 {
 	p.m.beforeRead(f.host)
 	r := hostCall(syscall.Ftruncate(writer, int64(length)))
-	p.m.afterWrite(f.host)
+	p.m.afterWrite(f.host, 0, wholeFile)
 	if r == 0 {
 		p.m.openedForWrite(f.path, f.host)
 		p.trimWrittenPages(f.host)
@@ -3021,7 +3021,7 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 	p.m.beforeRead(f.host)
 	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Write(f.host, data)
-	p.m.afterWrite(f.host)
+	p.m.afterWriteHere(f.host, n)
 	if err != nil {
 		return hostErrno(err)
 	}

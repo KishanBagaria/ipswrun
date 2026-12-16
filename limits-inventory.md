@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 766 sites across 129 files |
-| Structured `// limit(...)` annotations | 291 |
+| Structured `// limit(...)` annotations | 292 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -2059,6 +2059,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Until the queued writes are expanded into mbufs, EVFILT_WRITE uses only the byte limit. SO_SNDLOWAT expands them before checking space. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout leaves vouchers and auxiliary data unchanged. |
+| `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | A guest store racing a write to the same byte through a descriptor is kept over the write even when it came first; a store of the byte the file already held is not told from none, and the write wins. |
 | `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest. |
 | `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
