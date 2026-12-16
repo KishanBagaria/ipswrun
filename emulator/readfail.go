@@ -3,7 +3,6 @@ package emulator
 import (
 	"fmt"
 	"os"
-	"sync/atomic"
 )
 
 // A read of the release's files can fail: bytes the download cache does not have when the run is
@@ -14,15 +13,14 @@ import (
 // source and was not measured. The machine runs on. What the shared cache's pages, a template of
 // the data volume, or a Mach trap cannot read still stops the run.
 
-// readFailures counts them; the first maxReadFailuresSaid are said on standard error.
-var readFailures atomic.Uint64
-
+// The first maxReadFailuresSaid of a machine's are said on standard error (Machine.readFailures
+// counts them).
 const maxReadFailuresSaid = 32
 
 // readFailed says, on standard error, of the first few, whose read failed, why, and what it was
 // told.
 func (p *Process) readFailed(why, told string) {
-	switch n := readFailures.Add(1); {
+	switch n := p.m.readFailures.Add(1); {
 	case n <= maxReadFailuresSaid:
 		fmt.Fprintf(os.Stderr, "ipswrun: %s (pid %d): %s: %s\n", p.label, p.pid, why, told)
 	case n == maxReadFailuresSaid+1:

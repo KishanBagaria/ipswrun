@@ -9,13 +9,13 @@ import (
 // run's end; a fault is still EFAULT; a stop with no errno, and one in a Mach trap (a positive
 // onFault), still stops the run.
 func TestReadFailedIsTheCallers(t *testing.T) {
-	p := &Process{label: "reader", pid: 7}
+	p := &Process{label: "reader", pid: 7, m: &Machine{}}
 	failing := handler{fn: func(*Process, []uint64) int64 { readFails(eIO, "fs:/x: offline"); return 0 }}
-	before := readFailures.Load()
+	before := p.m.readFailures.Load()
 	if r := p.call(failing, nil, -eFAULT); r != -eIO {
 		t.Fatalf("a failed read in a system call: %d", r)
 	}
-	if readFailures.Load() != before+1 {
+	if p.m.readFailures.Load() != before+1 {
 		t.Fatal("the failed read was not counted")
 	}
 	faulting := handler{fn: func(*Process, []uint64) int64 { panic(fault{"unmapped"}) }}
