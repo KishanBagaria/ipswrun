@@ -694,10 +694,9 @@ func (m *Machine) ensureKext(p *Process) *kextHost {
 	}
 	if p != nil {
 		p.note("  kext host initialized (%s, %d symbols, %d KPI hooks)", k.modeName(), len(k.symByName), len(k.traps))
-		switch {
-		case k.txm != nil && k.txmErr == nil:
+		if k.txm != nil {
 			p.note("  TXM started; the kernel's code signing policy is %#x", k.codeSigningConfig)
-		case k.txmErr != nil:
+		} else if k.txmErr != nil {
 			p.note("  no code signing policy: %v", k.txmErr)
 		}
 	}

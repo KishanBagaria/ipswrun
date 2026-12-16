@@ -1789,10 +1789,13 @@ func (s *strippedIdx) currentTask(kb *strippedBundle) uint64 {
 	}
 	var found uint64
 	for pc := kb.textStart; pc+8 <= kb.textStart+uint64(len(kb.code)); pc += 4 {
-		if at(pc) != 0xD538D080 || at(pc+4)>>26 != 5 { // mrs x0, tpidr_el1; b
+		if at(pc) != 0xD538D080 { // mrs x0, tpidr_el1
 			continue
 		}
-		to := blTarget(pc+4, at(pc+4))
+		_, b, to := decodeBranch(pc+4, at(pc+4))
+		if !b {
+			continue
+		}
 		part, owner, field := uint32(32), false, false
 		for i := range uint64(48) {
 			w := at(to + i*4)

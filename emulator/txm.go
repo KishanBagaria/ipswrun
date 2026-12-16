@@ -121,16 +121,12 @@ func (k *kextHost) body(fn uint64) []uint32 {
 	var out []uint32
 	for pc := fn; len(out) < 2048 && k.mapped[pc/pageSize] != 0; pc += 4 {
 		w := k.origWord(pc)
-		if pc != fn && w == 0xD503237F { // pacibsp
+		if pc != fn && isPrologueStart(w) {
 			break
 		}
 		out = append(out, w)
 	}
 	return out
-}
-
-func blTarget(pc uint64, w uint32) uint64 {
-	return uint64(int64(pc) + int64(int32(w&0x03ffffff)<<6>>6)*4)
 }
 
 // findTXMCalls finds them by what they do. txm_kernel_call is the one function that says TXM gave
@@ -155,12 +151,11 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 	}
 	code := k.body(kernelCall)
 	for i := 2; i < len(code); i++ {
-		if code[i]>>26 == 0x25 && addX1SP(code[i-1]) && code[i-2]&0xFFFFFC1F == 0xB9400000 { // ldr w0, [xn]
-			if dst := blTarget(kernelCall+uint64(i*4), code[i]); at.enter != 0 && at.enter != dst {
+		if bl, _, dst := decodeBranch(kernelCall+uint64(i*4), code[i]); bl && addX1SP(code[i-1]) && code[i-2]&0xFFFFFC1F == 0xB9400000 { // ldr w0, [xn]
+			if at.enter != 0 && at.enter != dst {
 				return at, errors.New("txm_kernel_call calls more than one function as it would txm_enter")
-			} else {
-				at.enter = dst
 			}
+			at.enter = dst
 		}
 	}
 	if at.enter == 0 {
@@ -172,12 +167,14 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 	all := k.read(base, text.Size)
 	fn, looks, calls := uint64(0), false, false
 	for off := uint64(0); off+4 <= text.Size; off += 4 {
-		switch w := le.Uint32(all[off:]); {
-		case w == 0xD503237F:
+		w := le.Uint32(all[off:])
+		bl, _, dst := decodeBranch(base+off, w)
+		switch {
+		case isPrologueStart(w):
 			fn, looks, calls = base+off, false, false
 		case w&0xFFFFFFE0 == 0x52878000: // mov wn, #0x3c00
 			looks = true
-		case w>>26 == 0x25 && blTarget(base+off, w) == kernelCall:
+		case bl && dst == kernelCall:
 			calls = true
 		}
 		if fn != 0 && looks && calls && at.init != fn {
@@ -206,9 +203,6 @@ func addX1SP(w uint32) bool { return w&0xFFC003FF == 0x910003E1 } // add x1, sp,
 // TXM's thread stacks (adrp xp; ldr xa, [xp, #SPTMArgs]; ldr xl, [xa, #stacks]; ldr xs, [xl]), and
 // what it asks for each stack's physical address (mov x0, xn and add x1, sp, #n, then bl).
 func (at *txmCalls) findSPTMArgs(code []uint32) {
-	ldr := func(w uint32) (rt, rn uint32, off uint64, ok bool) {
-		return w & 0x1F, w >> 5 & 0x1F, uint64(w>>10&0xFFF) * 8, w&0xFFC00000 == 0xF9400000
-	}
 	movX0 := func(w uint32) bool { return w&0xFFE0FFFF == 0xAA0003E0 } // mov x0, xn
 	var page [32]uint64
 	for i, w := range code {
@@ -218,16 +212,16 @@ func (at *txmCalls) findSPTMArgs(code []uint32) {
 			continue
 		}
 		if at.args == 0 && i+2 < len(code) {
-			ra, rp, off, ok := ldr(w)
-			rl, rn, list, ok2 := ldr(code[i+1])
-			_, rm, first, ok3 := ldr(code[i+2])
+			ra, rp, off, ok := decodeLDRU64(w)
+			rl, rn, list, ok2 := decodeLDRU64(code[i+1])
+			_, rm, first, ok3 := decodeLDRU64(code[i+2])
 			if ok && ok2 && ok3 && page[rp] != 0 && rn == ra && rm == rl && first == 0 {
 				at.args, at.stacksOff = page[rp]+off, list
 			}
 		}
-		if w>>26 == 0x25 && i >= 2 && at.physical == 0 {
+		if bl, _, dst := decodeBranch(pc, w); bl && i >= 2 && at.physical == 0 {
 			if a, b := code[i-1], code[i-2]; addX1SP(a) && movX0(b) || addX1SP(b) && movX0(a) {
-				at.physical = blTarget(pc, w)
+				at.physical = dst
 			}
 		}
 		if w&0x1F < 31 {

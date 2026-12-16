@@ -88,9 +88,9 @@ func (k *kextHost) unnamedSecureDT(kern *macho.File) (dt secureDT, alloc uint64,
 			if ad, an, imm, ok := decodeADDImm(code[i+1]); ok && ad == 1 && an == 1 {
 				x1 = page + imm
 			}
-		} else if code[i]>>26 == 0x25 {
+		} else if bl, _, dst := decodeBranch(pc, code[i]); bl {
 			if x1 != 0 && k.cstr(x1) == "/chosen/memory-map" {
-				lookup = blTarget(pc, code[i])
+				lookup = dst
 			}
 			x1 = 0
 		}
@@ -98,10 +98,8 @@ func (k *kextHost) unnamedSecureDT(kern *macho.File) (dt secureDT, alloc uint64,
 	if lookup == 0 {
 		return secureDT{}, 0, false
 	}
-	if dt, ok = secureDTLookup(lookup, k.body(lookup)); !ok {
-		return secureDT{}, 0, false
-	}
-	return dt, alloc, true
+	dt, ok = secureDTLookup(lookup, k.body(lookup))
+	return dt, alloc, ok
 }
 
 // secureDTLookup is what SecureDTLookupEntry's code, at lookup, reads of the device tree's globals.
@@ -119,8 +117,9 @@ func secureDTLookup(lookup uint64, code []uint32) (dt secureDT, ok bool) {
 		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0 && dt.initialized == 0: // ldr w
 			dt.initialized = page[rn] + uint64(w>>10&0xFFF)*4
 		case w&0xFFC00000 == 0xF9400000 && page[rn] != 0 && dt.initialized != 0: // ldr x
-			loaded = page[rn] + uint64(w>>10&0xFFF)*8
-			if dt.root != 0 && loaded != dt.root && dt.end == 0 {
+			_, _, off, _ := decodeLDRU64(w)
+			loaded = page[rn] + off
+			if dt.root != 0 && loaded != dt.root {
 				dt.end = loaded
 			}
 		case w&0xFFE0FC00 == 0x9A800000 && w>>16&0x1F == 0 && global[rn] != 0 && dt.root == 0: // csel xd, xroot, x0, eq
@@ -158,8 +157,8 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 		// It makes gIODTResolvers with zalloc_permanent_type: zalloc_permanent(zone, size, 7).
 		code := k.body(alloc)
 		for i := 2; i < len(code); i++ {
-			if code[i]>>26 == 0x25 && code[i-1] == 0x528000E2 && code[i-2]&0xFFE0001F == 0x52800001 {
-				k.patchAddr(blTarget(alloc+uint64(i*4), code[i]), "_zalloc_permanent", kpiZallocPermanent)
+			if bl, _, dst := decodeBranch(alloc+uint64(i*4), code[i]); bl && code[i-1] == 0x528000E2 && code[i-2]&0xFFE0001F == 0x52800001 {
+				k.patchAddr(dst, "_zalloc_permanent", kpiZallocPermanent)
 				break
 			}
 		}
