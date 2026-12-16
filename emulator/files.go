@@ -249,7 +249,8 @@ type dirCursor struct {
 }
 
 // dirCheck (IPSWRUN_DIRCHECK=1) has getdirentries64 look at every name it takes from its host
-// listing (listedKind) all the same, and stop the run where the two differ.
+// listing (listedKind), and getattrlistbulk find by its path every name it finds in the
+// directory (inListed), all the same, and stop the run where the two differ.
 var dirCheck = os.Getenv("IPSWRUN_DIRCHECK") == "1"
 
 // listedKind is the inode and kind of a name in a listed directory, by what the host's listing

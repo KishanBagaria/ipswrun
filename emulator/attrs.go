@@ -2,6 +2,7 @@ package emulator
 
 import (
 	pathpkg "path"
+	"reflect"
 	"strings"
 	"syscall"
 )
@@ -929,6 +930,16 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 			info.mode = uint16(entry.Kind) << 12
 			info.ino = p.listedInode(child, entry.Ino)
 			errno = 0
+		} else if in, ok := p.inListed(dir, child, name); ok && in.mt.template == nil && !in.mt.hasOverlay() {
+			// Found from the directory as it was found when listed, as resolveMeta finds it,
+			// and looked at in one host call: what describePath says of it.
+			t = in
+			info, errno = p.describe(t.kind, t.path, 0, nil, func(st *syscall.Stat_t) error { return t.statRaw(false, st) })
+			if dirCheck {
+				if _, slow, slowErrno := p.describePath("getattrlistbulk", child, false); slowErrno != errno || !reflect.DeepEqual(slow, info) {
+					stopf("IPSWRUN_DIRCHECK: getattrlistbulk found %s in its directory as %+v (%d), and by its path as %+v (%d)", child, info, errno, slow, slowErrno)
+				}
+			}
 		} else {
 			t, info, errno = p.describePath("getattrlistbulk", child, false)
 		}
