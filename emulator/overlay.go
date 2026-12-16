@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const overlayFileName = "overlay.json"
@@ -901,7 +903,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 		if newF, err := beneathOpenFile(mt.root, rel, int(os.O_RDWR), 0); err == nil {
 			pos, _ := syscall.Seek(mf.host, 0, io.SeekCurrent)
 			_, _ = syscall.Seek(int(newF.Fd()), pos, io.SeekStart)
-			if dupErr := syscall.Dup2(int(newF.Fd()), mf.host); dupErr == nil {
+			if dupErr := unix.Dup2(int(newF.Fd()), mf.host); dupErr == nil {
 				syscall.CloseOnExec(mf.host)
 			}
 			newF.Close()
@@ -967,7 +969,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			if err == nil {
 				pos, _ := syscall.Seek(hf.host, 0, io.SeekCurrent)
 				_, _ = syscall.Seek(newH, pos, io.SeekStart)
-				if syscall.Dup2(newH, hf.host) == nil {
+				if unix.Dup2(newH, hf.host) == nil {
 					syscall.CloseOnExec(hf.host)
 				}
 				hf.idKnown = false
