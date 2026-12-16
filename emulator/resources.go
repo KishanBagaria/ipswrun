@@ -358,11 +358,11 @@ func (k *kextHost) startResourceDriver(class string) {
 }
 
 // publishedByKernel says whether the kernel's own code has given IOResources the property, on a
-// machine whose devices' drivers run. IONVRAM is there once the NVRAM has its controller
-// (IOPlatformExpert::registerNVRAMController, which IONVRAMController::start calls), which is
-// started here if it has not been.
+// machine whose devices' drivers run, IOKit having been brought up whole (bootsIOKit). IONVRAM is
+// there once the NVRAM has its controller (IOPlatformExpert::registerNVRAMController, which
+// IONVRAMController::start calls), which is started here if it has not been.
 func (k *kextHost) publishedByKernel(key string) bool {
-	if !k.m.modelsDevices() {
+	if !k.bootsIOKit() || !k.m.modelsDevices() {
 		return false
 	}
 	if key == "IONVRAM" {
@@ -647,6 +647,9 @@ func (k *kextHost) startKmod(id string) error {
 // the kernel's IOService::probeCandidates and startCandidate: made by its class's name, given
 // the personality, attached and asked whether it is the one (probe), then attached and started.
 func (k *kextHost) startDriver(pers kextPersonality, provider uint64) error {
+	if k.categories[pers.category] { // a driver of its category has started, perhaps from the kernel's code its caller ran
+		return nil
+	}
 	if err := k.loadBundle(pers.bundle, 0); err != nil {
 		return err
 	}

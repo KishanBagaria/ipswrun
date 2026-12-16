@@ -150,6 +150,19 @@ func TestUnmodelledInterruptController(t *testing.T) {
 	}
 }
 
+// On a virtual Mac whose IOKit was not brought up, the kernel is not asked for what its own code
+// published, and no device's driver is started for it.
+func TestPublishedByKernelWithoutIOKit(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	savedOS := k.m.cfg.OS
+	t.Cleanup(func() { k.m.cfg.OS = savedOS })
+	k.m.cfg.OS = map[string]string{"model": "VirtualMac2,1"}
+	if k.bootsIOKit() || k.publishedByKernel("IONVRAM") || k.lookedFor["IONVRAMController"] {
+		t.Error("IONVRAM was looked for in a kernel whose IOKit did not boot")
+	}
+}
+
 // A kernel with SPTM whose iterator reads the root past its first return has it found by the
 // lookup, and the lookup's root is the one checked.
 func TestFindSecureDTRootFromLookup(t *testing.T) {
