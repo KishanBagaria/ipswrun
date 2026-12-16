@@ -144,10 +144,16 @@ type calendarJob struct {
 	throttled bool
 }
 
-func (j *calendarJob) arm(now time.Time) {
+// arm sets the job to be due next after the machine's time now, by its rules of the time of day
+// in zone: due is the machine's time at which the time of day is the rules' next (see fromWall).
+func (j *calendarJob) arm(c *clock, now time.Time, zone *time.Location) {
+	wall := c.toWall(now).In(zone)
 	j.due, j.throttled = time.Time{}, false
 	for _, r := range j.rules {
-		j.due = earlier(j.due, r.next(now))
+		j.due = earlier(j.due, r.next(wall))
+	}
+	if !j.due.IsZero() {
+		j.due = c.fromWall(j.due)
 	}
 }
 
@@ -166,7 +172,7 @@ func (m *Machine) addCalendarJob(job LoadedJob, pending time.Time) error {
 		}
 	}
 	j := calendarJob{LoadedJob: job, rules: rules}
-	j.arm(m.clock.now().In(m.calendarZone))
+	j.arm(m.clock, m.clock.now(), m.calendarZone)
 	if j.due.IsZero() {
 		return fmt.Errorf("StartCalendarInterval for %s has no matching date", job.Label)
 	}
@@ -185,7 +191,7 @@ func (m *Machine) startCalendarJobs(now time.Time) (until time.Time) {
 		j := &m.calendarJobs[i]
 		if !now.Before(j.due) {
 			key := jobKey(j.Label, j.Agent)
-			j.arm(now.In(m.calendarZone))
+			j.arm(m.clock, now, m.calendarZone)
 			if !m.jobRunningOrStarting(key) {
 				if last := m.lastJob(key, nil); last != nil && last.nextJobStart().After(now) {
 					j.due, j.throttled = last.nextJobStart(), true

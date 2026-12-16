@@ -2390,12 +2390,12 @@ func sysSetrlimit(p *Process, a []uint64) int64 {
 }
 
 func sysGettimeofday(p *Process, a []uint64) int64 {
-	now := p.m.clock.now()
+	now, ticks := p.m.clock.wallAndTicks()
 	if a[0] != 0 {
 		p.write(a[0], le64(uint64(now.Unix()), uint64(now.Nanosecond()/1000)))
 	}
 	if a[2] != 0 {
-		p.write(a[2], le64(p.m.clock.ticks()))
+		p.write(a[2], le64(ticks))
 	}
 	return 0
 }
@@ -2432,7 +2432,7 @@ func sysNtpGettime(p *Process, a []uint64) int64 {
 	if a[0] == 0 {
 		return -eFAULT
 	}
-	now := p.m.clock.now()
+	now := p.m.clock.wall()
 	buf := make([]byte, 48)
 	le.PutUint64(buf[0:], uint64(now.Unix()))
 	le.PutUint64(buf[8:], uint64(now.Nanosecond()))
@@ -3355,7 +3355,7 @@ func (r procRecord) bsdInfo() []byte {
 	info := le32(r.infoFlags(), uint32(r.state), 0, r.pid, r.parent, r.uid, r.gid, r.ruid, r.rgid, r.svuid, r.svgid, 0)
 	info = append(append(info, fixed(r.name, 16)...), fixed(r.name, 32)...)
 	info = append(info, le32(uint32(r.files), r.group, 0, noTerminal, 0, uint32(int32(r.nice)))...)
-	return append(info, le64(uint64(r.began.Unix()), uint64(r.began.Nanosecond()/1000))...)
+	return append(info, le64(uint64(r.started.Unix()), uint64(r.started.Nanosecond()/1000))...)
 }
 
 // listDynKqueues answers PROC_PIDLISTDYNKQUEUES (flavor 27), returning the count of active

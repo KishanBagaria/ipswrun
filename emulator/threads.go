@@ -725,7 +725,9 @@ func (p *Process) handed(s pendingSignal) bool {
 	return false
 }
 
-// sysSemwaitSignal is how libc sleeps: a wait on no semaphore, with a relative timeout.
+// sysSemwaitSignal is how libc sleeps: a wait on no semaphore, with a timeout relative or, with
+// relative (a[3]) 0, a time of day, which is made relative to the time of day now and nothing if
+// it has passed (kern_sig.c, __semwait_signal_nocancel).
 func sysSemwaitSignal(p *Process, a []uint64) int64 {
 	cond, mutex, timed := uint32(a[0]), uint32(a[1]), a[2] != 0
 	if mutex != 0 {
@@ -733,7 +735,12 @@ func sysSemwaitSignal(p *Process, a []uint64) int64 {
 	}
 	var deadline time.Time
 	if timed {
-		deadline = p.m.clock.now().Add(relative(a[4], a[5]))
+		wall, now := p.m.clock.wallAndNow()
+		d := relative(a[4], a[5])
+		if a[3] == 0 {
+			d = max(time.Unix(int64(a[4]), int64(int32(a[5]))).Sub(wall), 0)
+		}
+		deadline = now.Add(d)
 	}
 	switch {
 	case cond != 0:

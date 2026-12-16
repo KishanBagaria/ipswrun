@@ -40,7 +40,7 @@ type pipe struct {
 	size             int       // capacity reported by stat and kevent
 	alloc            int       // current XNU buffer allocation, which may be smaller
 	readers, writers int       // descriptors open at each end, a duplicate counting once
-	made, written    time.Time // when; the first until it is written to
+	made, written    time.Time // when, by the time of day; the first until it is written to
 	read             time.Time // when it was last read; zero until then
 	changes          uint64    // how often something has happened to it: written, read, or an end closed
 	owner            [2]int32  // SIGIO recipients by end (read then write)
@@ -473,7 +473,7 @@ func (p *Process) makePipe(flags uint32) int64 {
 		return -eMFILE
 	}
 	p.m.pipes++
-	now := p.m.clock.now()
+	now := p.m.clock.wall()
 	q := &pipe{id: p.m.pipes, size: pipeSize, alloc: pipeBuf, readers: 1, writers: 1, made: now, written: now}
 	nb := flags & flagNonblock
 	r := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: nb}, refs: 1}, pipe: q})
@@ -601,7 +601,7 @@ func (p *Process) tryRead(op *pipeOp) (int64, bool) {
 	case n > 0:
 		p.put(op, q.data[:n])
 		q.data = q.data[n:]
-		q.read = p.m.clock.now()
+		q.read = p.m.clock.wall()
 		p.pipeSignal(q, pipeWriteEnd)
 		p.pipeChanged(q)
 		return int64(n), true
@@ -683,7 +683,7 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 	q.data = append(q.data, op.data[:n]...)
 	op.data, op.done = op.data[n:], op.done+int64(n)
 	f.flags |= flagWritten
-	q.written = p.m.clock.now()
+	q.written = p.m.clock.wall()
 	p.pipeSignal(q, pipeReadEnd)
 	p.pipeChanged(q)
 	return op.done, len(op.data) == 0

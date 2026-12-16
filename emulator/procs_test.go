@@ -11,7 +11,7 @@ func TestProcRecords(t *testing.T) {
 	// those that have ended and are still to be waited for among them as zombies, those that
 	// were waited for not, and launchd last.
 	m := &Machine{clock: &clock{boot: time.Unix(1000, 0)}}
-	first := &Process{m: m, pid: 10, ppid: launchdPID, uid: 501, gid: 20, name: "first", began: time.Unix(2000, 5000)}
+	first := &Process{m: m, pid: 10, ppid: launchdPID, uid: 501, gid: 20, name: "first", began: time.Unix(2000, 5000), startedAt: time.Unix(2000, 5000)}
 	m.procs = []*Process{
 		first,
 		{m: m, pid: 11, uid: 501, gid: 20, name: "copy", parent: first, ppid: 10, pgroup: 10},

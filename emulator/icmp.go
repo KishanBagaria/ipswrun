@@ -215,7 +215,7 @@ func (m *Machine) icmpBeside(ic *icmp, ttl, tclass uint32) (stamp, monoStamp, co
 		}
 	}
 	if ic.kept[[2]uint64{levelSocket, optionStamp}] != 0 {
-		now := m.clock.now()
+		now := m.clock.wall()
 		add(levelSocket, 2, le64(uint64(now.Unix()), uint64(now.Nanosecond()/1000)))
 		stamp, out = out, nil
 	}
@@ -224,7 +224,7 @@ func (m *Machine) icmpBeside(ic *icmp, ttl, tclass uint32) (stamp, monoStamp, co
 		monoStamp, out = out, nil
 	}
 	if ic.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 {
-		add(levelSocket, 7, le64(m.clock.ticks()))
+		add(levelSocket, 7, le64(m.clock.continuous()))
 		contStamp, out = out, nil
 	}
 	if !ic.six && ic.kept[[2]uint64{0, 7}] != 0 { // IP_RECVDSTADDR
@@ -511,7 +511,7 @@ func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
 		}
 		replyICMP = append([]byte(nil), data...)
 		replyICMP[0], replyICMP[1], replyICMP[2], replyICMP[3] = 14, 0, 0, 0
-		now := p.m.clock.now().UTC()
+		now := p.m.clock.wall().UTC()
 		ms := uint32((now.Hour()*3600+now.Minute()*60+now.Second())*1000 + now.Nanosecond()/1e6)
 		// Receive and transmit timestamps (big-endian) at offsets 12..19.
 		for _, off := range []int{12, 16} {

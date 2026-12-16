@@ -34,7 +34,7 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 		path = p.physical(path)
 		p.m.saw(fileID{volumeOf(path).dev, p.listedInode(path, id.ino)}, path)
 		p.m.pipes++
-		now := p.m.clock.now()
+		now := p.m.clock.wall()
 		q = &pipe{id: p.m.pipes, size: fifoSize, made: now, written: now, fifo: true, named: id, mode: mode, path: path}
 		p.m.fifoPipes[id] = q
 	}

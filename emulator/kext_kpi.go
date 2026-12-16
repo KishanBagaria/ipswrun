@@ -555,7 +555,8 @@ func (k *kextHost) installKPITraps() error {
 		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
 		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
 	}
-	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
+	k.patchAny([]string{"_mach_absolute_time"}, kpiMachAbsoluteTime)
+	k.patchAny([]string{"_mach_continuous_time"}, kpiMachContinuousTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_clock_get_uptime"}, kpiClockGetUptime)
 	k.patchAny([]string{"_absolutetime_to_nanoseconds"}, kpiAbsolutetimeToNanoseconds)
@@ -4059,6 +4060,11 @@ func kpiMachAbsoluteTime(k *kextHost) {
 	k.setX(0, k.m.clock.ticks())
 }
 
+// kpiMachContinuousTime is mach_continuous_time(): Mach time and the time asleep (see clock).
+func kpiMachContinuousTime(k *kextHost) {
+	k.setX(0, k.m.clock.continuous())
+}
+
 func kpiClockIntervalToDeadline(k *kextHost) {
 	// clock_interval_to_deadline(uint32_t interval, uint32_t scale_factor, uint64_t *result)
 	interval := uint64(uint32(k.x(0)))
@@ -4084,7 +4090,7 @@ func kpiClockGetUptime(k *kextHost) {
 func kpiClockGetCalendarMicrotime(k *kextHost) {
 	// clock_get_calendar_microtime(clock_sec_t *secs, clock_usec_t *microsecs):
 	// on LP64, clock_sec_t is unsigned long (8 bytes) and clock_usec_t is unsigned int (4 bytes).
-	now := k.m.clock.now()
+	now := k.m.clock.wall()
 	if secPtr := k.x(0); secPtr != 0 {
 		k.write(secPtr, le64(uint64(now.Unix())))
 	}

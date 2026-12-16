@@ -1511,8 +1511,11 @@ func migVMRemap(p *Process, body []byte) migReply {
 	return migData(append(le64(start), le32(curProt, maxProt)...))
 }
 
+// migClockGetTime is clock_get_time: the time of day (see wall).
+//
+// limit(divergence): host_get_clock_service gives the one clock port for SYSTEM_CLOCK and CALENDAR_CLOCK, and clock_get_time on it says the time of day, where a SYSTEM_CLOCK says the time since boot
 func migClockGetTime(p *Process, _ []byte) migReply {
-	now := p.m.clock.now()
+	now := p.m.clock.wall()
 	return migData(le32(uint32(now.Unix()), uint32(now.Nanosecond())))
 }
 

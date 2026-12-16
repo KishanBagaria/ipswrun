@@ -150,7 +150,7 @@ func sysMsgget(p *Process, a []uint64) int64 {
 		return -eNOSPC
 	}
 	q := &s.queues[ix]
-	*q = msgQueue{mode: uint16(flags & 0o777), seq: q.seq + 1, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, room: msgRoom, ctime: p.m.clock.now().Unix()}
+	*q = msgQueue{mode: uint16(flags & 0o777), seq: q.seq + 1, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, room: msgRoom, ctime: p.m.clock.wall().Unix()}
 	return int64(int32(uint32(q.seq)<<16 | uint32(ix)))
 }
 
@@ -198,7 +198,7 @@ func sysMsgctl(p *Process, a []uint64) int64 {
 		}
 		q.uid, q.gid = le.Uint32(d), le.Uint32(d[4:])
 		q.mode = q.mode&^0o777 | le.Uint16(d[16:])&0o777
-		q.room, q.ctime = min(room, msgRoom), p.m.clock.now().Unix()
+		q.room, q.ctime = min(room, msgRoom), p.m.clock.wall().Unix()
 	case stat:
 		if errno := p.msgPermits(q, ipcRead); errno != 0 {
 			return errno
@@ -314,7 +314,7 @@ func (m *Machine) msgSend(p *Process, w *msgWaiter, woken bool, nowait bool) (er
 	q.bytes += w.size
 	s.headers++
 	s.segments += pieces(w.size)
-	q.lspid, q.stime = int32(p.pid), m.clock.now().Unix()
+	q.lspid, q.stime = int32(p.pid), m.clock.wall().Unix()
 	s.wakeQueue(w.id)
 	return 0, false
 }
@@ -340,7 +340,7 @@ func (m *Machine) msgTake(p *Process, w *msgWaiter, woken bool) (n int64, wait b
 	// asked for is lost, as measured.
 	q.messages = slices.Delete(q.messages, ix, ix+1)
 	q.bytes -= uint64(len(msg.data))
-	q.lrpid, q.rtime = int32(p.pid), m.clock.now().Unix()
+	q.lrpid, q.rtime = int32(p.pid), m.clock.wall().Unix()
 	s.forget(msg)
 	s.wakeRoom()
 	s.wakeQueue(w.id)

@@ -219,6 +219,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiCommandGateRunAction":             kpiCommandGateRunAction,
 	"kpiCommandGateRunCommand":            kpiCommandGateRunCommand,
 	"kpiMachAbsoluteTime":                 kpiMachAbsoluteTime,
+	"kpiMachContinuousTime":               kpiMachContinuousTime,
 	"kpiClockIntervalToDeadline":          kpiClockIntervalToDeadline,
 	"kpiClockGetUptime":                   kpiClockGetUptime,
 	"kpiThreadCallAlloc":                  kpiThreadCallAlloc,

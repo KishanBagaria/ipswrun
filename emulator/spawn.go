@@ -775,7 +775,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	// POSIX_SPAWN_SETEXEC installs the supplied policy and clears delay.
 	next.control.Policy = policy
 	next.control.DelayIdleSleep = flags&spawnSetExec == 0 && p.control.DelayIdleSleep
-	next.pid, next.parent, next.ppid, next.began = p.pid, p.parent, p.ppid, p.began
+	next.pid, next.parent, next.ppid, next.began, next.startedAt = p.pid, p.parent, p.ppid, p.began, p.startedAt
 	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = cwd, p.usage, p.early, p.pgroup, p.childrenUsed
 	if setPgroup {
 		if ownGroup {

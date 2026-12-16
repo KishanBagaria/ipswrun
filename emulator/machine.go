@@ -731,7 +731,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		// Another trigger can satisfy a calendar launch waiting on the throttle.
 		for i := range m.calendarJobs {
 			if j := &m.calendarJobs[i]; j.throttled && jobKey(j.Label, j.Agent) == key {
-				j.arm(m.clock.now().In(m.calendarZone))
+				j.arm(m.clock, m.clock.now(), m.calendarZone)
 			}
 		}
 		if m.eventJobs[key] != nil {

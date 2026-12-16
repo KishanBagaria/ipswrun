@@ -41,7 +41,8 @@ type procRecord struct {
 	uid, gid           uint32 // effective
 	otherIDs                  // real and saved
 	name               string
-	began              time.Time
+	began              time.Time // by the machine's clock
+	started            time.Time // the same, by the time of day
 	state              byte
 	execed             bool // it was started as, or has become, a program
 	nice               int8
@@ -54,8 +55,8 @@ type procRecord struct {
 
 func (r procRecord) bytes() []byte {
 	b := make([]byte, kinfoProcSize)
-	le.PutUint64(b[0:], uint64(r.began.Unix())) // p_starttime
-	le.PutUint32(b[8:], uint32(r.began.Nanosecond()/1000))
+	le.PutUint64(b[0:], uint64(r.started.Unix())) // p_starttime
+	le.PutUint32(b[8:], uint32(r.started.Nanosecond()/1000))
 	flags := uint32(procLP64)
 	if r.control.DelayIdleSleep {
 		flags |= delayIdleSleep
@@ -92,7 +93,7 @@ func (r procRecord) bytes() []byte {
 // record is what the kernel says of a process that is there.
 func (p *Process) record() procRecord {
 	r := procRecord{control: p.control, pid: p.pid, parent: p.parentPID(), group: p.group(), uid: p.uid, gid: p.gid, otherIDs: p.ids(),
-		name: p.name, began: p.began, state: procRunning + 2*uint8(truth(p.stopped)), // SSTOP is 4, as measured
+		name: p.name, began: p.began, started: p.startedAt, state: procRunning + 2*uint8(truth(p.stopped)), // SSTOP is 4, as measured
 		execed: p.execed || p.parent == nil, nice: int8(p.nice), leads: p.sessionOf() == p.pid, files: len(p.fds)}
 	if p.exited {
 		r.state = procZombie
@@ -105,7 +106,7 @@ func (p *Process) record() procRecord {
 
 // launchdRecord is what it says of launchd, which is no process of the machine's and is there.
 func (m *Machine) launchdRecord() procRecord {
-	return procRecord{pid: launchdPID, group: launchdPID, nice: int8(m.launchdNice), name: "launchd", began: m.clock.boot, state: procRunning, execed: true, leads: true}
+	return procRecord{pid: launchdPID, group: launchdPID, nice: int8(m.launchdNice), name: "launchd", began: m.clock.boot, started: m.clock.boot, state: procRunning, execed: true, leads: true}
 }
 
 // procRecords are the processes there are, the newest first, and launchd last.

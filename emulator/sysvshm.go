@@ -197,7 +197,7 @@ func sysShmget(p *Process, a []uint64) int64 {
 	}
 	s.lastFree = -1
 	seg := &s.segments[ix]
-	*seg = segment{mode: mode | shmAllocated, seq: (seg.seq + 1) & 0x7fff, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, size: size, cpid: int32(p.pid), ctime: p.m.clock.now().Unix(), memory: memory.retain()}
+	*seg = segment{mode: mode | shmAllocated, seq: (seg.seq + 1) & 0x7fff, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, size: size, cpid: int32(p.pid), ctime: p.m.clock.wall().Unix(), memory: memory.retain()}
 	s.committed += align(size, pageSize) / 4096
 	s.used++
 	return int64(seg.seq)<<16 | int64(ix)
@@ -247,7 +247,7 @@ func sysShmat(p *Process, a []uint64) int64 {
 	r := p.findRegion(at)
 	r.readOnly, r.noRun = a[2]&shmRdonly != 0, true
 	p.attached[slot] = attachment{at: at, id: int32(a[0]), in: true}
-	seg.lpid, seg.atime = int32(p.pid), p.m.clock.now().Unix()
+	seg.lpid, seg.atime = int32(p.pid), p.m.clock.wall().Unix()
 	seg.places++
 	return int64(at)
 }
@@ -259,7 +259,7 @@ func (p *Process) letGo(at *attachment) {
 	ix := int(at.id & 0xffff)
 	seg := &s.segments[ix]
 	at.in = false
-	seg.dtime = p.m.clock.now().Unix()
+	seg.dtime = p.m.clock.wall().Unix()
 	if seg.places--; seg.places <= 0 && seg.mode&shmRemoved != 0 {
 		s.free(ix)
 	}
@@ -297,7 +297,7 @@ func (p *Process) shmEnds() {
 func (p *Process) shmSpawned() {
 	for _, at := range p.attached {
 		if at.in {
-			p.m.shm.segments[at.id&0xffff].dtime = p.m.clock.now().Unix()
+			p.m.shm.segments[at.id&0xffff].dtime = p.m.clock.wall().Unix()
 		}
 	}
 }
@@ -460,7 +460,7 @@ func sysShmctl(p *Process, a []uint64) int64 {
 		d := p.read(a[2], length)
 		seg.uid, seg.gid = le.Uint32(d), le.Uint32(d[4:])
 		seg.mode = seg.mode&^0o777 | le.Uint16(d[16:])&0o777
-		seg.ctime = p.m.clock.now().Unix()
+		seg.ctime = p.m.clock.wall().Unix()
 	case remove:
 		if errno := p.shmPermits(seg, ipcControl); errno != 0 {
 			return errno

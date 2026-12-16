@@ -6376,6 +6376,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	d.m.groupSeq = max(d.m.groupSeq, p.groupOrder)
 	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
 	p.began = d.absTime(ps.BeganNs)
+	p.startedAt = d.m.clock.toWall(p.began) // by the time of day as it stands: a snapshot keeps the machine's clock
 	if ps.KillSet || ps.KillDelay != 0 {
 		p.legacyKillAt = p.began.Add(ps.KillDelay)
 		p.legacyStopping = ps.LegacyStop

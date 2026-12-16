@@ -558,7 +558,7 @@ func (p *Process) timerDeadline(c kevent) time.Time {
 	if c.fflags&noteMachTime != 0 {
 		return p.m.clock.boot.Add(ticksToDuration(c.data))
 	}
-	return time.Unix(0, int64(timerDuration(c))) // the wall clock
+	return p.m.clock.fromWall(time.Unix(0, int64(timerDuration(c)))) // the time of day
 }
 
 func (p *Process) changeWorkloop(q *kqueue, c kevent) {

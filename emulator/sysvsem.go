@@ -198,7 +198,7 @@ func sysSemget(p *Process, a []uint64) int64 {
 		s.sets = append(s.sets, make([]semSet, s.capMni-len(s.sets))...)
 	}
 	set := &s.sets[ix]
-	*set = semSet{mode: uint16(flags&0o777) | semAlloc, seq: (set.seq + 1) & 0x7fff, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, sems: make([]semaphore, n), ctime: p.m.clock.now().Unix()}
+	*set = semSet{mode: uint16(flags&0o777) | semAlloc, seq: (set.seq + 1) & 0x7fff, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, sems: make([]semaphore, n), ctime: p.m.clock.wall().Unix()}
 	s.total += int(n)
 	return int64(set.seq)<<16 | int64(ix)
 }
@@ -278,7 +278,7 @@ func sysSemctl(p *Process, a []uint64) int64 {
 		d := p.read(a[3], length)
 		set.uid, set.gid = le.Uint32(d), le.Uint32(d[4:])
 		set.mode = set.mode&^0o777 | le.Uint16(d[16:])&0o777
-		set.ctime = m.clock.now().Unix()
+		set.ctime = m.clock.wall().Unix()
 	case stat:
 		if errno := may(ipcRead, false); errno != 0 {
 			return errno
@@ -396,7 +396,7 @@ func (p *Process) semFinish(set *semSet, ix int, ops []semDone) int64 {
 	for _, op := range ops {
 		set.sems[op.num].pid = int32(p.pid)
 	}
-	set.otime = p.m.clock.now().Unix()
+	set.otime = p.m.clock.wall().Unix()
 	return 0
 }
 

@@ -946,7 +946,7 @@ func sysFchown(p *Process, a []uint64) int64 {
 // now, by the machine's clock.
 func (p *Process) times(addr uint64) (atime, mtime time.Time) {
 	if addr == 0 {
-		now := p.m.clock.now()
+		now := p.m.clock.wall()
 		return now, now
 	}
 	b := p.read(addr, 32)

@@ -29,10 +29,13 @@ func TestCalendarRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The host was away 10 s: the machine's time is that much behind the time of day, and
+		// the job is due at the machine's time at which the time of day is the rule's.
+		const lost = 10 * time.Second
 		j := calendarJob{rules: rules}
-		j.arm(now)
-		if !j.due.Equal(tc.want) {
-			t.Errorf("%v: got %v, want %v", tc.raw, j.due, tc.want)
+		j.arm(&clock{lost: lost}, now.Add(-lost), time.UTC)
+		if want := tc.want.Add(-lost); !j.due.Equal(want) {
+			t.Errorf("%v: got %v, want %v", tc.raw, j.due, want)
 		}
 	}
 	for _, bad := range []any{true, []any{}, map[string]any{"Hour": 24}, map[string]any{"Minute": "5"}, map[string]any{"Year": 2026}} {
