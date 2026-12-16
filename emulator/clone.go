@@ -187,7 +187,7 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 	if t1.mt.hasOverlay() {
 		names, _, err = t1.mt.readDir(t1.rel, p.m.said)
 	} else {
-		dir, openErr := t1.root.Open(t1.rel)
+		dir, openErr := beneathOpen(t1.root, t1.rel)
 		if openErr != nil {
 			t2.root.Remove(t2.rel)
 			return hostErrno(openErr)
@@ -232,13 +232,13 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 // removeClone rolls back metadata as well as the new directory tree.
 func (p *Process) removeClone(t target) {
 	root, rel := t.root, t.rel
-	info, err := root.Lstat(rel)
+	info, err := beneathLstat(root, rel)
 	if err != nil {
 		return
 	}
 	if info.IsDir() {
 		_ = root.Chmod(rel, 0o700)
-		if d, err := root.Open(rel); err == nil {
+		if d, err := beneathOpen(root, rel); err == nil {
 			names, _ := d.Readdirnames(-1)
 			d.Close()
 			for _, name := range names {
@@ -296,7 +296,7 @@ func (p *Process) cloneRegular(in io.Reader, t2 target, st *syscall.Stat_t, flag
 	if _, err := t2.lstat(); err == nil {
 		return -eEXIST
 	}
-	out, err := t2.root.OpenFile(t2.rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := beneathOpenFile(t2.root, t2.rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return hostErrno(err)
 	}

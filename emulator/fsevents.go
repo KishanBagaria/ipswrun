@@ -480,7 +480,7 @@ func spelled(t target) bool {
 		if t.mt.hasOverlay() {
 			names, _, err = t.mt.readDir(dirRel, nil)
 		} else {
-			dir, openErr := t.root.Open(dirRel)
+			dir, openErr := beneathOpen(t.root, dirRel)
 			if openErr != nil {
 				return false
 			}

@@ -978,6 +978,7 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 			closeMounts(out)
 			return nil, err
 		}
+		holdBeneath(root)
 		mt := mounted{
 			guest:      canonical(m.Guest),
 			root:       root,
@@ -990,7 +991,7 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 		if m.Data {
 			var st syscall.Stat_t
 			if err := syscall.Stat(host, &st); err != nil {
-				root.Close()
+				closeRoot(root)
 				closeMounts(out)
 				return nil, err
 			}
@@ -999,16 +1000,17 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 		if m.Base != "" {
 			baseHost, err := filepath.EvalSymlinks(m.Base)
 			if err != nil {
-				root.Close()
+				closeRoot(root)
 				closeMounts(out)
 				return nil, err
 			}
 			baseRoot, err := os.OpenRoot(baseHost)
 			if err != nil {
-				root.Close()
+				closeRoot(root)
 				closeMounts(out)
 				return nil, err
 			}
+			holdBeneath(baseRoot)
 			mt.base = baseRoot
 			mt.baseDir = baseHost
 			var bSt, uSt syscall.Stat_t
@@ -1024,17 +1026,17 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 				mt.overlayPath = filepath.Join(host, ".ipswrun-"+overlayFileName)
 			}
 			if err := mt.loadOverlay(); err != nil {
-				baseRoot.Close()
-				root.Close()
+				closeRoot(baseRoot)
+				closeRoot(root)
 				closeMounts(out)
 				return nil, err
 			}
 		}
 		if err := mt.openRecord(m.Record); err != nil {
 			if mt.base != nil {
-				mt.base.Close()
+				closeRoot(mt.base)
 			}
-			root.Close()
+			closeRoot(root)
 			closeMounts(out)
 			return nil, err
 		}
@@ -1044,13 +1046,19 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 	return out, nil
 }
 
+// closeRoot closes a root a mount held, and what was kept for its lookups.
+func closeRoot(r *os.Root) {
+	dropBeneath(r)
+	r.Close()
+}
+
 func closeMounts(mounts []mounted) {
 	for _, m := range mounts {
 		if m.root != nil {
-			m.root.Close()
+			closeRoot(m.root)
 		}
 		if m.base != nil {
-			m.base.Close()
+			closeRoot(m.base)
 		}
 		if m.record != nil {
 			m.record.Close()
@@ -1066,7 +1074,7 @@ func closeMounts(mounts []mounted) {
 // host's to follow, and is written out here too only when another after it leads out.
 func (m mounted) leadsOut(rel string) (to string, last, ok bool) {
 	if !m.hasOverlay() {
-		if _, err := m.root.Stat(rel); err == nil || errors.Is(err, fs.ErrNotExist) {
+		if _, err := beneathStatInfo(m.root, rel); err == nil || errors.Is(err, fs.ErrNotExist) {
 			return "", false, false
 		}
 	} else {
@@ -1157,45 +1165,18 @@ func (m mounted) rel(path string) string {
 }
 
 func openInRoot(root *os.Root, rel string, flags int, mode uint32) (int, error) {
-	f, err := root.OpenFile(rel, flags, os.FileMode(mode))
-	if err != nil {
-		return -1, err
-	}
-	defer f.Close()
-	h, err := syscall.Dup(int(f.Fd()))
-	if err != nil {
-		return -1, err
-	}
-	syscall.CloseOnExec(h)
-	return h, nil
+	return beneathOpenHost(root, rel, flags, mode)
 }
 
 func statInRoot(root *os.Root, rel string, follow bool, st *syscall.Stat_t) error {
-	var (
-		fi  os.FileInfo
-		err error
-	)
-	if follow {
-		fi, err = root.Stat(rel)
-	} else {
-		fi, err = root.Lstat(rel)
-	}
-	if err != nil {
-		return err
-	}
-	raw, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return syscall.EINVAL
-	}
-	*st = *raw
-	return nil
+	return beneathStat(root, rel, follow, st)
 }
 
 // readDirInRoot is a host directory's names, in the host's order. Of one that may be read and
 // not searched it is also the kind (DT_*) the host's listing has by each name, which is all
 // that can be known of what is inside: nothing in it can be looked at.
 func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) ([]string, map[string]listedEntry, error) {
-	f, err := root.Open(rel)
+	f, err := beneathOpen(root, rel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -4726,7 +4707,7 @@ func sysTruncate(p *Process, a []uint64) int64 {
 	if err := t.ensureUpper(p); err != nil {
 		return hostErrno(err)
 	}
-	f, err := t.root.OpenFile(t.rel, os.O_WRONLY, 0)
+	f, err := beneathOpenFile(t.root, t.rel, os.O_WRONLY, 0)
 	if err != nil {
 		return hostErrno(err)
 	}

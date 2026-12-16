@@ -45,7 +45,7 @@ func (p *Process) between(t1, t2 target, op func(fromDir int, from string, toDir
 // inside its root, and the file's name in it: what the host's calls that take a directory and a
 // name are given, so that a last name that is a link is not followed out of the root.
 func (t target) parent() (*os.File, string, error) {
-	dir, err := t.root.Open(filepath.Dir(t.rel))
+	dir, err := beneathOpen(t.root, filepath.Dir(t.rel))
 	return dir, filepath.Base(t.rel), err
 }
 

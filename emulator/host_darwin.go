@@ -439,7 +439,7 @@ func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error
 // Open only the link itself beneath an anchored directory. Root.OpenFile
 // adds O_NOFOLLOW, which conflicts with Darwin's O_SYMLINK.
 func hostSyncLink(link *symlinkFD, cmd uint64) (error, bool) {
-	parent, err := link.root.Open(filepath.Dir(link.rel))
+	parent, err := beneathOpen(link.root, filepath.Dir(link.rel))
 	if err != nil {
 		return err, false
 	}

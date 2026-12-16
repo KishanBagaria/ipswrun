@@ -31,7 +31,7 @@ func openRootParent(root *os.Root, rel string) (*os.File, string, error) {
 	if dirRel == "" {
 		dirRel = "."
 	}
-	dir, err := root.Open(dirRel)
+	dir, err := beneathOpen(root, dirRel)
 	if err != nil {
 		return nil, "", err
 	}
@@ -41,7 +41,7 @@ func openRootParent(root *os.Root, rel string) (*os.File, string, error) {
 // copyFileSparse copies srcRel in srcRoot to dstRel in dstRoot, preserving holes when a block
 // of data is entirely zero so deferred placeholders stay sparse across non-CoW filesystems.
 func copyFileSparse(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, mode os.FileMode) error {
-	src, err := srcRoot.Open(srcRel)
+	src, err := beneathOpen(srcRoot, srcRel)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func copyFileSparse(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel st
 	if err != nil {
 		return err
 	}
-	dst, err := dstRoot.OpenFile(dstRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	dst, err := beneathOpenFile(dstRoot, dstRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -200,7 +200,7 @@ func applyDirModes(root *os.Root, ds []dirMode) {
 }
 
 func cloneSubtree(srcRoot, dstRoot *os.Root, rel string, remap map[hostFile]hostFile, dirModes *[]dirMode) error {
-	f, err := srcRoot.Open(rel)
+	f, err := beneathOpen(srcRoot, rel)
 	if err != nil {
 		return err
 	}
@@ -236,7 +236,7 @@ func cloneSubtree(srcRoot, dstRoot *os.Root, rel string, remap map[hostFile]host
 				return err
 			}
 		case syscall.S_IFLNK:
-			to, err := srcRoot.Readlink(child)
+			to, err := beneathReadlink(srcRoot, child)
 			if err != nil {
 				return err
 			}
@@ -317,7 +317,7 @@ func (m *mounted) inUpper(rel string) bool {
 	if m == nil || m.root == nil {
 		return false
 	}
-	_, err := m.root.Lstat(cleanRel(rel))
+	_, err := beneathLstat(m.root, cleanRel(rel))
 	return err == nil
 }
 
@@ -359,7 +359,7 @@ func (m *mounted) hasUnmaskedBase(rel string) bool {
 	if m.masked(rel) {
 		return false
 	}
-	_, err := m.base.Lstat(rel)
+	_, err := beneathLstat(m.base, rel)
 	return err == nil
 }
 
@@ -447,37 +447,37 @@ func (m *mounted) setOpaque(rel string) {
 
 func (m *mounted) lstat(rel string) (os.FileInfo, error) {
 	rel = cleanRel(rel)
-	fi, err := m.root.Lstat(rel)
+	fi, err := beneathLstat(m.root, rel)
 	if err == nil || !m.hasOverlay() || !errors.Is(err, fs.ErrNotExist) {
 		return fi, err
 	}
 	if m.masked(rel) {
 		return nil, fs.ErrNotExist
 	}
-	return m.base.Lstat(rel)
+	return beneathLstat(m.base, rel)
 }
 
 func (m *mounted) readlink(rel string) (string, error) {
 	rel = cleanRel(rel)
-	if _, err := m.root.Lstat(rel); err == nil {
-		return m.root.Readlink(rel)
+	if _, err := beneathLstat(m.root, rel); err == nil {
+		return beneathReadlink(m.root, rel)
 	}
 	if !m.hasOverlay() || m.masked(rel) {
-		return m.root.Readlink(rel)
+		return beneathReadlink(m.root, rel)
 	}
-	return m.base.Readlink(rel)
+	return beneathReadlink(m.base, rel)
 }
 
 func (m *mounted) openRead(rel string) (*os.File, error) {
 	rel = cleanRel(rel)
-	f, err := m.root.Open(rel)
+	f, err := beneathOpen(m.root, rel)
 	if err == nil || !m.hasOverlay() || !errors.Is(err, fs.ErrNotExist) {
 		return f, err
 	}
 	if m.masked(rel) {
 		return nil, fs.ErrNotExist
 	}
-	return m.base.Open(rel)
+	return beneathOpen(m.base, rel)
 }
 
 func (m *mounted) readFile(rel string) ([]byte, error) {
@@ -547,7 +547,7 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 		kinds = map[string]listedEntry{}
 	}
 	readLayer := func(root *os.Root, filterWhiteout bool) error {
-		f, err := root.Open(rel)
+		f, err := beneathOpen(root, rel)
 		if err != nil {
 			return err
 		}
@@ -590,7 +590,7 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 		}
 	}
 	if !m.opaque[rel] && !m.masked(rel) {
-		if bfi, err := m.base.Lstat(rel); err == nil && bfi.IsDir() {
+		if bfi, err := beneathLstat(m.base, rel); err == nil && bfi.IsDir() {
 			if err := readLayer(m.base, true); err != nil && !inU {
 				return nil, nil, err
 			}
@@ -688,7 +688,7 @@ func (m *mounted) ensureUpper(mach *Machine, rel string) error {
 			mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, true)
 		}
 	case syscall.S_IFLNK:
-		to, err := m.base.Readlink(rel)
+		to, err := beneathReadlink(m.base, rel)
 		if err != nil {
 			return err
 		}
@@ -777,7 +777,7 @@ func (t target) lstat() (os.FileInfo, error) {
 	if t.mt.hasOverlay() {
 		return t.mt.lstat(t.rel)
 	}
-	return t.root.Lstat(t.rel)
+	return beneathLstat(t.root, t.rel)
 }
 
 func (t target) statRaw(follow bool, st *syscall.Stat_t) error {
@@ -791,14 +791,14 @@ func (t target) readlink() (string, error) {
 	if t.mt.hasOverlay() {
 		return t.mt.readlink(t.rel)
 	}
-	return t.root.Readlink(t.rel)
+	return beneathReadlink(t.root, t.rel)
 }
 
 func (t target) openReadFile() (*os.File, error) {
 	if t.mt.hasOverlay() {
 		return t.mt.openRead(t.rel)
 	}
-	return t.root.Open(t.rel)
+	return beneathOpen(t.root, t.rel)
 }
 
 func (t target) readFile() ([]byte, error) {
@@ -894,7 +894,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 		mf.id = newID
 		mach.mappedFiles[newID] = mf
 		delete(mach.mappedFiles, oldID)
-		if newF, err := mt.root.OpenFile(rel, int(os.O_RDWR), 0); err == nil {
+		if newF, err := beneathOpenFile(mt.root, rel, int(os.O_RDWR), 0); err == nil {
 			pos, _ := syscall.Seek(mf.host, 0, io.SeekCurrent)
 			_, _ = syscall.Seek(int(newF.Fd()), pos, io.SeekStart)
 			if dupErr := syscall.Dup2(int(newF.Fd()), mf.host); dupErr == nil {
@@ -939,7 +939,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			)
 			if isDir {
 				var df *os.File
-				df, err = mt.root.Open(rel)
+				df, err = beneathOpen(mt.root, rel)
 				if err == nil {
 					newH, err = syscall.Dup(int(df.Fd()))
 					df.Close()

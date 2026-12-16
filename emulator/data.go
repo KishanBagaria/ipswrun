@@ -125,7 +125,7 @@ func (m *Machine) fill(mt *mounted, dir string) {
 			}
 		case e.Read != nil:
 			var f *os.File
-			if f, err = mt.root.OpenFile(child, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); err == nil {
+			if f, err = beneathOpenFile(mt.root, child, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); err == nil {
 				if e.Size > 0 {
 					err = f.Truncate(e.Size)
 				}
@@ -204,7 +204,7 @@ func (m *Machine) materialize(mt *mounted, rel string) {
 	if err != nil {
 		failed("filling", err)
 	}
-	f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := beneathOpenFile(mt.root, rel, os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		failed("filling", err)
 	}
@@ -253,7 +253,7 @@ func (m *Machine) inherit(mt *mounted, rel string, inode *Inode) {
 	failed := func(what string, err error) {
 		stopf("the data volume: %s %s: %v", what, pathpkg.Join(mt.guest, rel), err)
 	}
-	fi, err := mt.root.Lstat(rel)
+	fi, err := beneathLstat(mt.root, rel)
 	if err != nil {
 		failed("looking at", err)
 	}
@@ -693,7 +693,7 @@ func (m *Machine) setUp(mt *mounted) {
 	if err := mt.ensureParentUpper(m, rel); err != nil {
 		stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, rel), err)
 	}
-	f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := beneathOpenFile(mt.root, rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, rel), err)
 	}
