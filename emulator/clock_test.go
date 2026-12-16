@@ -70,8 +70,8 @@ func TestClockStandsStillWhileAway(t *testing.T) {
 }
 
 // A page that takes the host a while to fetch takes the guests no time: not on the clocks they
-// time by, and not from a wait that another thread is in. As a Mac's sleep, it is on the time of
-// day and mach_continuous_time.
+// time by, and not from a wait that another thread is in. It is on the time of day, which is the
+// host's.
 func TestFetchTakesNoGuestTime(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() { // not the test's goroutine: what cannot go on returns, and does not call Fatalf
@@ -114,23 +114,11 @@ func TestFetchTakesNoGuestTime(t *testing.T) {
 		}
 		still("gettimeofday's Mach time", tickDuration(int64(ticksAfter-ticks)))
 		still("mach_absolute_time", tickDuration(int64(absoluteAfter-absolute)))
-		// The time of day and mach_continuous_time go on by it, as a Mac's do by a sleep, and
-		// libsystem's mach_continuous_time, Mach time and the commpage's CONT_TIMEBASE, is the
-		// kernel's.
+		continuous, _, _ := p.trap(-4) // mach_continuous_time
+		still("mach_continuous_time", tickDuration(int64(continuous-absolute)))
+		// The time of day goes on by it, as the host's does.
 		if passed := wallAfter.Sub(wall); passed < delay*9/10 || passed > 2*delay {
 			t.Errorf("gettimeofday went on %v over a fetch of %v, want the fetch's time", passed, delay)
-		}
-		continuous, _, _ := p.trap(-4)
-		if asleep := tickDuration(int64(continuous - absoluteAfter)); asleep < delay*9/10 || asleep > 2*delay {
-			t.Errorf("mach_continuous_time is %v ahead of Mach time after a fetch of %v", asleep, delay)
-		}
-		absolute, _, _ = p.trap(-3)
-		if base := p.u64(commPageContTimebase); absolute+base < continuous || absolute+base-continuous > 24000 {
-			t.Errorf("Mach time %d and CONT_TIMEBASE %d, after the kernel's mach_continuous_time %d", absolute, base, continuous)
-		}
-		// The time of day less when Mach time began is mach_continuous_time, as on a Mac.
-		if off := p.m.clock.wall().Sub(p.m.clock.boot) - tickDuration(int64(continuous)); off < 0 || off > 100*time.Millisecond {
-			t.Errorf("the time of day since Mach time began is %v off mach_continuous_time", off)
 		}
 
 		// The wait is not over: its time has passed for the host only.

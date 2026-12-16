@@ -555,8 +555,7 @@ func (k *kextHost) installKPITraps() error {
 		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
 		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
 	}
-	k.patchAny([]string{"_mach_absolute_time"}, kpiMachAbsoluteTime)
-	k.patchAny([]string{"_mach_continuous_time"}, kpiMachContinuousTime)
+	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_clock_get_uptime"}, kpiClockGetUptime)
 	k.patchAny([]string{"_absolutetime_to_nanoseconds"}, kpiAbsolutetimeToNanoseconds)
@@ -4058,11 +4057,6 @@ func kpiCommandGateRunCommand(k *kextHost) {
 
 func kpiMachAbsoluteTime(k *kextHost) {
 	k.setX(0, k.m.clock.ticks())
-}
-
-// kpiMachContinuousTime is mach_continuous_time(): Mach time and the time asleep (see clock).
-func kpiMachContinuousTime(k *kextHost) {
-	k.setX(0, k.m.clock.continuous())
 }
 
 func kpiClockIntervalToDeadline(k *kextHost) {

@@ -1238,7 +1238,7 @@ func (m *Machine) udpBesideTo(u *udp, service, hops uint32, group []byte) (stamp
 		stamp, out = out, nil
 	}
 	if u.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 {
-		add(levelSocket, 7, le64(m.clock.continuous()))
+		add(levelSocket, 7, le64(m.clock.ticks()))
 		contStamp, out = out, nil
 	}
 	if !u.six && u.kept[[2]uint64{0, 7}] != 0 { // IP_RECVDSTADDR: destination IPv4 address

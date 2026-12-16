@@ -16,10 +16,11 @@ import (
 // the machine's: now, not time.Now, is what a deadline is made from and held against.
 //
 // The time of day the guests are told is not the machine's but the host's (see wall): a Mac's
-// does not fall behind for what the Mac does. To the guests the host's being away is as a Mac's
-// sleep is (osfmk/kern/clock.c, clock_wakeup_calendar_hwclock): Mach time stands still through
-// it, and the time of day and mach_continuous_time go on by it, so that the time of day less
-// kern.boottime stays mach_continuous_time.
+// does not fall behind for what the Mac does. What the host was away moves it on from Mach
+// time, as a step of network time does a Mac's. mach_continuous_time is Mach time: it is not a
+// sleep, which on a Mac would move mach_continuous_time on as well (osfmk/kern/clock.c,
+// clock_wakeup_calendar_hwclock), as CLOCK_MONOTONIC, which is it, is what most programs time
+// what they wait for by.
 //
 // Mach time is the same clock in the ticks of an Apple silicon Mac: 24 MHz, which
 // mach_timebase_info reports as 125/3 ns a tick and newer system libraries take for granted. It
@@ -59,7 +60,7 @@ func (c *clock) nowLocked() time.Time {
 // warped. While the host is away it stands where the host left, as the machine's time does, and
 // it has caught up by the time it is back: it never goes back.
 //
-// limit(divergence): the host's being away is counted as a sleep on the time of day and mach_continuous_time and not on Mach time, but the guests are told of no sleep or wake (no power notifications, no calendar-change notification)
+// limit(divergence): the time of day steps ahead of Mach time and mach_continuous_time by what the host was away, with no calendar-change notification for it
 func (c *clock) wall() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -148,22 +149,6 @@ func (c *clock) reportedBoot() time.Time { return c.boot.Add(2 * time.Second).Tr
 
 // ticks is the guests' mach_absolute_time now.
 func (c *clock) ticks() uint64 { return durationTicks(c.now().Sub(c.boot)) }
-
-// continuous is the guests' mach_continuous_time now: Mach time, and what the host was away,
-// as a Mac's counts the time it slept.
-func (c *clock) continuous() uint64 {
-	ticks, asleep := c.ticksAsleep()
-	return ticks + asleep
-}
-
-// ticksAsleep is Mach time now, and what the host was away until now in its ticks: what the
-// commpage tells libsystem to add to Mach time for mach_continuous_time (CONT_TIMEBASE), read at
-// one instant so that the sum is the kernel's continuous time to the tick.
-func (c *clock) ticksAsleep() (ticks, asleep uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return durationTicks(c.nowLocked().Sub(c.boot)), durationTicks(c.lost)
-}
 
 // tickDuration is how long a number of ticks lasts.
 func tickDuration(ticks int64) time.Duration { return time.Duration(ticks * 125 / 3) }

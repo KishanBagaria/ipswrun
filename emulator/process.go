@@ -687,10 +687,6 @@ type Process struct {
 
 	// dumpSymbols are the symbols of the images the host loaded, once a thread dump has read them.
 	dumpSymbols map[string]*machoSymbols
-
-	// asleepTold is the time asleep, in Mach time's ticks, the process's commpage says (see
-	// continuousBase).
-	asleepTold uint64
 }
 
 // unknownMIG is a Mach message nothing handles, and the return address of its sender.
@@ -1620,12 +1616,9 @@ func (p *Process) setupCommpage() {
 			clear(page[0x120:0x148]) // no timeofday fast path: forces the syscall
 			// The clock is the machine's (see clock) and nothing else: no offset (the host's own,
 			// or that of the Mac a Linux host's page was taken from, would put mach_absolute_time
-			// anywhere, before zero included), as asleep only what the host was away, no
-			// approximate time.
+			// anywhere, before zero included), no time asleep, no approximate time.
 			clear(page[0x88:0x90]) // TIMEBASE_OFFSET
 			clear(page[0x98:0xB0]) // CONT_TIMEBASE, BOOTTIME_USEC, CONT_HW_TIMEBASE
-			_, p.asleepTold = p.m.clock.ticksAsleep()
-			le.PutUint64(page[commPageContTimebase-commPage:], p.asleepTold) // see continuousBase
 			le.PutUint64(page[0xA0:], uint64(p.m.clock.reportedBoot().UnixMicro()))
 			clear(page[0xC0:0xD0])                   // APPROX_TIME and whether it is supported
 			page[0x90] = 0                           // USER_TIMEBASE_NONE: mach_absolute_time is a trap, not the counter
@@ -2023,24 +2016,6 @@ func (p *Process) step() bool {
 
 // ---- traps ----
 
-// commPageContTimebase is the commpage's _COMM_PAGE_CONT_TIMEBASE: what libsystem adds to Mach
-// time for mach_continuous_time, the time the machine was asleep.
-const commPageContTimebase = commPage + 0x98
-
-// continuousBase is Mach time now, for the fast traps, with the process's commpage told how
-// long the machine was asleep (the host away, see clock) as of the same instant. libsystem reads
-// CONT_TIMEBASE before and after it traps for Mach time and reads both again if it changed
-// (libsyscall/wrappers/mach_continuous_time.c), so its mach_continuous_time is the kernel's to
-// the tick: the commpage is behind only between two traps, when no Mach time was read.
-func (p *Process) continuousBase() uint64 {
-	ticks, asleep := p.m.clock.ticksAsleep()
-	if asleep != p.asleepTold { // it only grows; the traps of a process are taken one at a time
-		p.asleepTold = asleep
-		p.uc.memWrite(commPageContTimebase, le64(asleep))
-	}
-	return ticks
-}
-
 func (p *Process) interrupt(number uint32) {
 	p.stir()
 	defer p.hookGuard(nil)
@@ -2081,13 +2056,10 @@ func (p *Process) interrupt(number uint32) {
 	}
 	switch n := int64(p.uc.reg(regX0 + 16)); {
 	case uint32(n) == 0xFFFFFFFD, uint32(n) == 0xFFFFFFFC:
-		// The fast traps -3 and -4, mach_absolute_time and mach_continuous_time. They are made
-		// too often to be worth a line in the trace.
-		ticks := p.continuousBase()
-		if uint32(n) == 0xFFFFFFFC {
-			ticks += p.asleepTold
-		}
-		p.setX(0, ticks)
+		// The fast traps -3 and -4, mach_absolute_time and mach_continuous_time: the same clock,
+		// as no time is spent asleep (see clock). They are made too often to be worth a line in
+		// the trace.
+		p.setX(0, p.m.clock.ticks())
 	case n > 0 && n&0xFFFFFFFF == 0x80000000:
 		p.machdep()
 	case n < 0:

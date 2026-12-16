@@ -224,7 +224,7 @@ func (m *Machine) icmpBeside(ic *icmp, ttl, tclass uint32) (stamp, monoStamp, co
 		monoStamp, out = out, nil
 	}
 	if ic.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 {
-		add(levelSocket, 7, le64(m.clock.continuous()))
+		add(levelSocket, 7, le64(m.clock.ticks()))
 		contStamp, out = out, nil
 	}
 	if !ic.six && ic.kept[[2]uint64{0, 7}] != 0 { // IP_RECVDSTADDR
