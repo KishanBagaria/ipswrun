@@ -1922,7 +1922,7 @@ func (p *Process) load(argv, env []string, nano bool) error {
 			// The kernel's hash of the executable is that of its code directory of the strongest
 			// hash it knows, cut to 20 bytes. dyld checks it against the launch closures the
 			// shared cache has for the system's own executables, and uses one only if it matches.
-			if r := slices.Index([]uint8{1, 3, 2, 4}, uint8(directory.Header.HashType)); r > rank && len(directory.CDHash) >= 40 {
+			if r := hashRank(uint8(directory.Header.HashType)); r > rank && len(directory.CDHash) >= 40 {
 				if raw, err := hex.DecodeString(directory.CDHash); err == nil {
 					rawHash = [20]byte(raw)
 					rank, cdhash = r, directory.CDHash[:40]

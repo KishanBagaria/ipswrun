@@ -29,7 +29,7 @@ func (p *Process) addFileSigs(f fd, cmd, arg uint64, a []uint64) int64 {
 		return -eNOSYS
 	}
 	raw := p.read(arg, 24)
-	start, blobStart, blobSize := binary.LittleEndian.Uint64(raw), binary.LittleEndian.Uint64(raw[8:]), binary.LittleEndian.Uint64(raw[16:])
+	start, blobStart, blobSize := le.Uint64(raw), le.Uint64(raw[8:]), le.Uint64(raw[16:])
 	if blobSize > 40<<20 {
 		// The kernel says E2BIG (CS_MAX_BLOB_SIZE) only when it holds no signature of the file
 		// at that offset, and which it holds is not kept here.
@@ -73,6 +73,10 @@ type codeDirectory struct {
 	team                bool
 }
 
+// hashRank is how strong the kernel holds a code directory's hash type to be, -1 for one it
+// does not know: SHA-1, SHA-256 truncated, SHA-256, SHA-384 (hashPriorities in xnu's ubc_subr.c).
+func hashRank(hashType uint8) int { return slices.Index([]uint8{1, 3, 2, 4}, hashType) }
+
 // strongestDirectory finds in a signature (a superblob) its code directory of the strongest hash
 // the kernel knows, which is the one it keeps (cs_validate_csblob), and reads it as
 // <kern/cs_blobs.h> lays it out.
@@ -104,7 +108,7 @@ func strongestDirectory(blob []byte) (codeDirectory, bool) {
 		if version >= 0x20300 && len(cd) >= 64 && be.Uint64(cd[56:]) != 0 {
 			d.codeLimit = be.Uint64(cd[56:])
 		}
-		if r := slices.Index([]uint8{1, 3, 2, 4}, cd[37]); r > rank {
+		if r := hashRank(cd[37]); r > rank {
 			best, rank = d, r
 		}
 	}
