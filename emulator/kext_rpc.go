@@ -554,10 +554,18 @@ func kpiMachMsgSendFromKernel(k *kextHost) {
 }
 
 // kpiMachMsgSendFromKernelProper is mach_msg_send_from_kernel_proper(msg, send_size): the same
-// send with no options, so one that would wait for room in the queue stops the run.
+// send with the kernel's own options (MACH_SEND_KERNEL_DEFAULT, osfmk/kern/ipc_mig.c), which
+// queue it past the port's limit.
 func kpiMachMsgSendFromKernelProper(k *kextHost) {
-	k.sendFromKernel(k.x(0), uint64(uint32(k.x(1))), 0, 0)
+	k.sendFromKernel(k.x(0), uint64(uint32(k.x(1))), sendAlways, 0)
 }
+
+// sendAlways is MACH_SEND_ALWAYS, the kernel's own option to queue a message past the port's
+// limit, up to the most any queue holds (MACH_PORT_QLIMIT_KERNEL): ipc_mqueue_send.
+const (
+	sendAlways   = 0x10000
+	qlimitKernel = 65534
+)
 
 // kpiKernelMachMsgSendWithBuilderOptions is kernel_mach_msg_send_with_builder_internal(
 // desc_count, payload_size, option, timeout, message_moved, builder), which
@@ -594,6 +602,7 @@ func (k *kextHost) sendFromKernel(msg, size, option uint64, timeout uint32) {
 		sendInvalidData = 0x10000002
 		sendInvalidDest = 0x10000003
 		sendTimedOut    = 0x10000004
+		sendNoBuffer    = 0x1000000d
 		sendTimeout     = 0x10 // MACH_SEND_TIMEOUT
 	)
 	if msg == 0 || size < 32 || size > 1<<20 {
@@ -610,12 +619,19 @@ func (k *kextHost) sendFromKernel(msg, size, option uint64, timeout uint32) {
 		k.setX(0, sendInvalidDest)
 		return
 	}
-	if uint32(len(q.queue)) >= q.queueLimit() {
-		if option&sendTimeout == 0 || timeout != 0 {
-			stopKind(StopUnimplemented, "kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms)\n%s", option, timeout, k.backtrace())
+	// As ipc_mqueue_send has it: past the limit only with MACH_SEND_ALWAYS, and never past the
+	// most a queue holds; a send that would wait for room times out at once if asked to, and
+	// waits otherwise.
+	if n := uint32(len(q.queue)); n >= q.queueLimit() && (option&sendAlways == 0 || n >= qlimitKernel) {
+		switch {
+		case option&sendTimeout != 0 && timeout == 0:
+			k.setX(0, sendTimedOut)
+			return
+		case n >= qlimitKernel:
+			k.setX(0, sendNoBuffer)
+			return
 		}
-		k.setX(0, sendTimedOut)
-		return
+		stopKind(StopUnimplemented, "kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms)\n%s", option, timeout, k.backtrace())
 	}
 	data := append(le32(arriving(copySend)<<8, uint32(size-8), 0, 0, 0, id), k.read(msg+32, size-32)...)
 	post(q, machMessage{data: data})
