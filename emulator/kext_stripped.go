@@ -155,10 +155,15 @@ func (s *strippedIdx) resolveBundle(id string, sub *macho.File) error {
 	s.resolveGOTTargets(b.gotTargets)
 	s.resolveBundleIOUserClients(b, classes)
 	s.resolveMetaFactoryCallers(b)
+	s.resolveProcCalls(b)
+	s.resolveProcCredential(b)
 
 	// Stage 4: Family/kext-specific structural anchors when those classes exist.
 	if s.classes["IOSurfaceRoot"] != nil && s.classes["IOSurfaceRoot"].bundle == b {
 		s.resolveIOSurfaceBundle(b)
+	}
+	if id == amfiBundle {
+		s.resolveAMFIBundle(b)
 	}
 	if s.classes["IOAESAccelerator"] != nil && s.classes["IOAESAccelerator"].bundle == b {
 		s.resolveCryptoBundle(b)
@@ -1754,6 +1759,13 @@ func (s *strippedIdx) resolveCoreBoot() {
 	if fn := s.currentTask(kb); fn != 0 {
 		k.registerSymbol("_current_task", fn)
 	}
+	if fn := s.currentProc(kb); fn != 0 {
+		k.registerSymbol("_current_proc", fn)
+	}
+	if fn := smrHashInit(kb); fn != 0 {
+		k.registerSymbol("_smr_hash_init", fn)
+	}
+	s.resolveROZoneCalls()
 
 	// 6. gRegistryRoot global address from IORegistryEntry::initialize().
 	if regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]; regInit != 0 {
@@ -1775,6 +1787,186 @@ func (s *strippedIdx) resolveCoreBoot() {
 			}
 		}
 	}
+}
+
+// resolveProcCalls finds proc_self, proc_uniqueid and proc_rele where a kext takes the calling process,
+// asks for its unique id and lets it go, as AppleSEPKeyStore does for each client. The functions
+// themselves say which they are: proc_self falls back to the same global (kernproc) as
+// current_proc, and proc_uniqueid compares its argument with it.
+func (s *strippedIdx) resolveProcCalls(b *strippedBundle) {
+	kernproc := s.kernprocFallback(s.k.symByName["_current_proc"])
+	if kernproc == 0 || s.k.symByName["_proc_uniqueid"] != 0 {
+		return
+	}
+	for i := 0; i+28 <= len(b.code); i += 4 {
+		// bl self; cbz x0; mov xN, x0; bl uniqueid; (keep it); mov x0, xN; bl rele
+		keep := le.Uint32(b.code[i+8:])
+		if le.Uint32(b.code[i+4:])&0xFF00001F != 0xB4000000 || keep&0xFFFFFFE0 != 0xAA0003E0 ||
+			le.Uint32(b.code[i+20:]) != 0xAA0003E0|keep&0x1F<<16 {
+			continue
+		}
+		self, id, rele := s.kernelCall(b, i), s.kernelCall(b, i+12), s.kernelCall(b, i+24)
+		if self == 0 || id == 0 || rele == 0 {
+			continue
+		}
+		if s.kernprocFallback(self) == kernproc && s.procUniqueIDKernproc(id) == kernproc {
+			s.k.registerSymbol("_proc_self", self)
+			s.k.registerSymbol("_proc_uniqueid", id)
+			s.k.registerSymbol("_proc_rele", rele)
+			return
+		}
+	}
+}
+
+// resolveProcCredential finds kauth_cred_proc_ref and kauth_cred_unref where a kext takes the
+// credential of a process it has, keeps it on its stack, gives it back through there and lets
+// the process go. Only AppleSEPKeyStore does, in the kernels of iOS 18.0 to 27.2.1.
+func (s *strippedIdx) resolveProcCredential(b *strippedBundle) {
+	rele := s.k.symByName["_proc_rele"]
+	if rele == 0 || s.k.symByName["_kauth_cred_proc_ref"] != 0 {
+		return
+	}
+	for i := 0; i+24 <= len(b.code); i += 4 {
+		// bl proc_ref; str x0, [sp, #n]; add x0, sp, #n; bl unref; mov x0, xN; bl proc_rele
+		_, base, at, keeps := decodeLDRU64(le.Uint32(b.code[i+4:]) | 1<<22)
+		rd, rn, off, adds := decodeADDImm(le.Uint32(b.code[i+8:]))
+		if !keeps || le.Uint32(b.code[i+4:])&0xFFC0001F != 0xF9000000 || base != 31 ||
+			!adds || rd != 0 || rn != 31 || off != at || s.kernelCall(b, i+20) != rele {
+			continue
+		}
+		if ref, unref := s.kernelCall(b, i), s.kernelCall(b, i+12); ref != 0 && unref != 0 {
+			s.k.registerSymbol("_kauth_cred_proc_ref", ref)
+			s.k.registerSymbol("_kauth_cred_unref", unref)
+			return
+		}
+	}
+}
+
+// kernelCall is the kernel's function the instruction at i in the bundle's code calls, or 0.
+func (s *strippedIdx) kernelCall(b *strippedBundle, i int) uint64 {
+	isBL, _, dst := decodeBranch(b.textStart+uint64(i), le.Uint32(b.code[i:]))
+	if !isBL {
+		return 0
+	}
+	if dst = s.followStub(dst); !s.inKernelText(dst) {
+		return 0
+	}
+	return dst
+}
+
+// loadsGlobal is the address an ADRP and LDR at pc load a 64-bit register from, and the register.
+func (s *strippedIdx) loadsGlobal(pc uint64) (rt uint32, at uint64) {
+	if !s.mapped4(pc) || !s.mapped4(pc+4) {
+		return 0, 0
+	}
+	rd, page, ok := decodeADRP(pc, s.u32(pc))
+	rt, rn, off, ldr := decodeLDRU64(s.u32(pc + 4))
+	if !ok || !ldr || rn != rd {
+		return 0, 0
+	}
+	return rt, page + off
+}
+
+// kernprocFallback is the global fn takes in place of a process the running thread does not have
+// (kernproc, for current_proc and proc_self): after its first call, of current_thread_ro, it loads
+// a field of what that returned and, where the field is null, the global.
+func (s *strippedIdx) kernprocFallback(fn uint64) uint64 {
+	calls := s.scanFuncBLs(fn, 8)
+	if len(calls) == 0 || !s.mapped4(calls[0].pc+8) {
+		return 0
+	}
+	pc := calls[0].pc + 8
+	proc, ro, _, ok := decodeLDRU64(s.u32(pc - 4))
+	if w := s.u32(pc); !ok || ro != 0 || w&0xFF00001F != 0xB4000000|proc { // cbz proc
+		return 0
+	}
+	rt, at := s.loadsGlobal(uint64(int64(pc) + int64(int32(s.u32(pc))<<8>>13)*4))
+	if rt != proc {
+		return 0
+	}
+	return at
+}
+
+// procUniqueIDKernproc is the global fn compares its argument with before anything else, if fn is
+// proc_uniqueid: for any other process, it returns the 64-bit field after the two pointers the
+// process's read-only part begins with (struct proc_ro, xnu bsd/sys/proc_ro.h: pr_proc, pr_task,
+// p_uniqueid).
+func (s *strippedIdx) procUniqueIDKernproc(fn uint64) uint64 {
+	var kernproc uint64
+	ro := uint32(32)
+	for pc := fn; pc < fn+64*4 && s.mapped4(pc); pc += 4 {
+		w := s.u32(pc)
+		if isReturnInsn(w) {
+			return 0
+		}
+		if kernproc == 0 {
+			rt, at := s.loadsGlobal(pc)
+			if at == 0 {
+				continue
+			}
+			if cmp := s.u32(pc + 8); cmp != 0xEB00001F|rt<<5 && cmp != 0xEB00001F|rt<<16 { // cmp with x0
+				return 0
+			}
+			kernproc = at
+			continue
+		}
+		rt, rn, off, ok := decodeLDRU64(w)
+		switch {
+		case !ok:
+		case ro == 32 && rn == 0:
+			ro = rt
+		case ro != 32 && rn == ro && rt == 0:
+			if off != 16 {
+				return 0
+			}
+			return kernproc
+		}
+	}
+	return 0
+}
+
+// smrHashInit is smr_hash_init(hash, size): the one function that starts by counting the bits of
+// its second argument less one (subs x, x1, #1; clz x, x), for the power of two it makes of it.
+func smrHashInit(kb *strippedBundle) uint64 {
+	var found, fn uint64
+	for i := 0; i+8 <= len(kb.code); i += 4 {
+		w, pc := le.Uint32(kb.code[i:]), kb.textStart+uint64(i)
+		if isPrologueStart(w) {
+			fn = pc
+		}
+		rd := w & 0x1F
+		if w&0xFFFFFFE0 != 0xF1000420 || le.Uint32(kb.code[i+4:])&0xFFFFFFE0 != 0xDAC01000|rd<<5 || fn == 0 || pc-fn > 40 {
+			continue
+		}
+		if found != 0 {
+			return 0
+		}
+		found = fn
+	}
+	return found
+}
+
+// currentProc is current_proc: the one function that does nothing but return the process it loads
+// from current_thread_ro's result, or kernproc where that has none (see kernprocFallback).
+func (s *strippedIdx) currentProc(kb *strippedBundle) uint64 {
+	var found uint64
+	for i := 0; i+32 <= len(kb.code); i += 4 {
+		// pacibsp; stp; mov; bl; ldr x0, [x0, #n]; cbz x0; ldp; ret
+		word := func(n int) uint32 { return le.Uint32(kb.code[i+n*4:]) }
+		if !isPrologueStart(word(0)) || word(3)>>26 != 0x25 || word(4)&0xFFC003FF != 0xF9400000 ||
+			word(5)&0xFF00001F != 0xB4000000 || !isReturnInsn(word(7)) {
+			continue
+		}
+		fn := kb.textStart + uint64(i)
+		if s.kernprocFallback(fn) == 0 {
+			continue
+		}
+		if found != 0 {
+			return 0
+		}
+		found = fn
+	}
+	return found
 }
 
 // currentTask is current_task: the one function that does nothing but go on with the running thread
@@ -4750,6 +4942,77 @@ func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 		}
 		s.tellThreadCallAllocators()
 		s.eventSourceMethods()
+	}
+}
+
+// resolveAMFIBundle finds what the host calls and answers to have AMFI's entitlements in a
+// credential's label (kext_cred.go). getOSEntitlements(ucred) and OSEntitlements::withEntitlements
+// are the functions that print what went wrong in them. The first calls amfi_cslot_get, which
+// goes on to mac_label_get with AMFI's slot.
+func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
+	if fns := s.findStrFuncs(b, "AMFI: unable to validate entitlements: %u"); len(fns) == 1 {
+		s.k.registerSymbol("__ZN14OSEntitlements16withEntitlementsEPKhm", fns[0])
+	}
+	if fns := s.findStrFuncs(b, "%s called with NULL cred"); len(fns) == 1 {
+		s.k.registerSymbol("__Z17getOSEntitlementsP5ucred", fns[0])
+		for _, call := range s.scanFuncBLs(fns[0], 24) {
+			rd, page, adrp := decodeADRP(call.dst+4, s.u32(call.dst+4)) // after its bti c
+			load := s.u32(call.dst + 8)
+			_, tail, get := decodeBranch(call.dst+12, s.u32(call.dst+12))
+			if get = s.followStub(get); !adrp || !tail || load&0xFFC003FF != 0xB9400001|rd<<5 || !s.inKernelText(get) { // ldr w1
+				continue
+			}
+			s.k.registerSymbol("_amfi_mac_slot", page+uint64(load>>10&0xFFF)*4)
+			s.k.registerSymbol("_mac_label_get", get)
+		}
+	}
+}
+
+// resolveROZoneCalls finds the calls that make, free and write elements of the read-only zones,
+// and mac_label_set, which writes one. zalloc_ro and zfree_ro are the two functions that take
+// the zone of their first argument from the zones' array (umaddl x, w0, #size, array) and go on
+// to another with it: zalloc_ro has it in x0 and loads its second argument beside it, zfree_ro
+// first clears the element (zalloc_ro_clear). mac_label_set looks for a value of -1 first
+// (cmn x2, #1) and writes with zalloc_ro_mut, 8 bytes.
+func (s *strippedIdx) resolveROZoneCalls() {
+	found := map[string][]uint64{}
+	for _, fn := range s.kernB.funcs {
+		for i := uint64(4); i <= 56 && s.mapped4(fn+i+8); i += 4 {
+			w := s.u32(fn + i)
+			if w == 0xD503237F || isReturnInsn(w) {
+				break
+			}
+			if i == 16 && w == 0xB100045F { // cmn x2, #1
+				for _, call := range s.scanFuncBLs(fn, 24) {
+					if s.u32(call.pc-4) == 0x52800104 { // mov w4, #8
+						found["_mac_label_set"] = append(found["_mac_label_set"], fn)
+						found["_zalloc_ro_mut"] = append(found["_zalloc_ro_mut"], s.followStub(call.dst))
+					}
+				}
+				break
+			}
+			if w&0xFFE083E0 != 0x9BA00000 { // umaddl x, w0, w, x
+				continue
+			}
+			rd := w & 0x1F
+			if s.u32(fn+i+4)&0xFFFFFFE0 != 0xF9400400|rd<<5 { // ldr x, [x, #8]
+				break
+			}
+			if bl, _, _ := decodeBranch(fn+i+8, s.u32(fn+i+8)); rd == 0 && bl {
+				found["_zalloc_ro"] = append(found["_zalloc_ro"], fn)
+			} else if calls := s.scanFuncBLs(fn, 30); rd != 0 && len(calls) > 0 {
+				found["_zfree_ro"] = append(found["_zfree_ro"], fn)
+				found["_zalloc_ro_clear"] = append(found["_zalloc_ro_clear"], s.followStub(calls[0].dst))
+			}
+			break
+		}
+	}
+	for name, fns := range found {
+		if len(fns) == 1 {
+			s.k.registerSymbol(name, fns[0])
+		} else if s.k.auditHits != nil {
+			fmt.Fprintf(os.Stderr, "stripped resolver: %s not told: %#x\n", name, fns)
+		}
 	}
 }
 

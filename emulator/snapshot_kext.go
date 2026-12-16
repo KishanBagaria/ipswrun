@@ -502,7 +502,7 @@ type snapKextRWLock struct {
 }
 
 type snapKextCmdGate struct {
-	Owner, Action uint64
+	Owner, Action, Loop uint64
 }
 
 // kextContextSnap is a saved file context: whose it is, by the process's saved id (0 the
@@ -854,7 +854,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		ks.RWLocks[id] = snapKextRWLock{Readers: rw.readers, Exclusive: rw.exclusive}
 	}
 	for id, cg := range k.cmdGates {
-		ks.CmdGates[id] = snapKextCmdGate{Owner: cg.owner, Action: cg.action}
+		ks.CmdGates[id] = snapKextCmdGate{Owner: cg.owner, Action: cg.action, Loop: cg.loop}
 	}
 
 	// Collect shared VPNs so they are restored via memMapHost instead of private pages.
@@ -1225,7 +1225,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		k.rwLocks[id] = kextRWLock{readers: rw.Readers, exclusive: rw.Exclusive}
 	}
 	for id, cg := range ks.CmdGates {
-		k.cmdGates[id] = kextCmdGate{owner: cg.Owner, action: cg.Action}
+		k.cmdGates[id] = kextCmdGate{owner: cg.Owner, action: cg.Action, loop: cg.Loop}
 	}
 
 	uc, err := newEngine(d.m.backend, kextHooks{k})

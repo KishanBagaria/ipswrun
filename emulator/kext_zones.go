@@ -111,8 +111,12 @@ func (k *kextHost) troTaskOffset(threadOff uint64) uint64 {
 }
 
 // setupROZones makes the read-only range and puts it, and its pages' metadata, where the
-// kernel looks for them.
+// kernel looks for them, once: a kernel without names has its calls installed again as each
+// bundle names more of them.
 func (k *kextHost) setupROZones() {
+	if k.ro != nil {
+		return
+	}
 	ro := k.findROZones()
 	if ro == nil {
 		return

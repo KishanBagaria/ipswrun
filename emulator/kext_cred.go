@@ -8,7 +8,7 @@ import "slices"
 // was made with, and with a MAC label where AMFI reads one (cr_label, read in its own code): the
 // label's slots are the host's (mac_label_get, mac_label_set), and AMFI's holds the
 // entitlements AMFI makes of the process's signature (OSEntitlements::withEntitlements of its
-// DER entitlements, put there with amfi_cslot_set), as AMFI's exec hook does.
+// DER entitlements, put in the slot amfi_cslot_set would), as AMFI's exec hook does.
 
 type kextCred struct {
 	uid, gid     uint32 // effective
@@ -128,8 +128,14 @@ func (k *kextHost) amfiFor(p *Process) {
 // labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
 // process's signature, when AMFI is loaded.
 func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
-	with, set := k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"], k.symByName["__Z14amfi_cslot_setP5labell"]
-	if !k.inited[amfiBundle] || with == 0 || set == 0 {
+	with, slot := k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"], k.symByName["_amfi_mac_slot"]
+	if !k.inited[amfiBundle] {
+		return 0
+	}
+	if with == 0 || slot == 0 {
+		if k.stripped != nil {
+			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements was not found in a kernel without names, and %s's are asked for", p.name)
+		}
 		return 0
 	}
 	k.startAMFI(p)
@@ -146,7 +152,7 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 	if obj == 0 {
 		stopKind(StopUnimplemented, "kext host: AMFI made no entitlements of %s's signature", p.name)
 	}
-	k.call(set, label, obj)
+	k.labels[label][k.u32(slot)] = obj // amfi_cslot_set
 	return obj
 }
 
@@ -159,7 +165,9 @@ func (k *kextHost) cred(at uint64, what string) *kextCred {
 }
 
 func (k *kextHost) installCredKPIs() {
-	k.creds, k.procCred, k.labels = map[uint64]*kextCred{}, map[*Process]uint64{}, map[uint64]map[uint32]uint64{}
+	if k.creds == nil { // not again as another bundle's names are installed
+		k.creds, k.procCred, k.labels = map[uint64]*kextCred{}, map[*Process]uint64{}, map[uint64]map[uint32]uint64{}
+	}
 	k.patchSymbol("_mac_label_get", kpiMacLabelGet)
 	k.patchSymbol("_mac_label_set", kpiMacLabelSet)
 	k.patchSymbol("_kauth_cred_proc_ref", kpiKauthCredProcRef)

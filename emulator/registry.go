@@ -350,6 +350,10 @@ func (m *Machine) bootValues() map[string][]byte {
 		// the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual
 		// machine (macOS 27.2). Not measured on an iPhone, where it stays left out.
 		values["osenvironment"] = nil
+	} else {
+		// What AMFI asks as it starts, and panics without: whether nothing but Apple's code may run.
+		// limit(unmeasured): amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's.
+		values["amfi-only-platform-code"] = nil
 	}
 	if nv, ok := m.nvramBanks(); ok {
 		values["nvram-bank-size"] = le32(nv.size)

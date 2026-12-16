@@ -521,6 +521,8 @@ func (m *Machine) bundleInfo() *kernelBundles {
 	return b
 }
 
+const namingBundle = "com.apple.iokit.IOSurface"
+
 // loadBundle maps a bundle of the kernelcache and runs what it runs when loaded, after the
 // bundles it says it needs. The kernel's own parts (com.apple.kpi.*) are in the kernel.
 func (k *kextHost) loadBundle(id string, depth int) error {
@@ -533,6 +535,13 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 	if k.libraries == nil && k.m != nil {
 		if info := k.m.bundleInfo(); info != nil {
 			k.libraries = info.libraries
+		}
+	}
+	// Where the kernelcache has no names, many of the kernel's functions are known by how IOSurface
+	// calls them (resolveIOSurfaceBundle), so it is loaded first. Every device loads it as it boots.
+	if k.stripped != nil && depth == 0 && id != namingBundle {
+		if err := k.loadBundle(namingBundle, depth+1); err != nil {
+			return fmt.Errorf("load %s for the kernel's names: %w", namingBundle, err)
 		}
 	}
 	for _, lib := range k.libraries[id] {

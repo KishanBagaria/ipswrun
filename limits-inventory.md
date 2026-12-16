@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 771 sites across 130 files |
-| Structured `// limit(...)` annotations | 294 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 773 sites across 130 files |
+| Structured `// limit(...)` annotations | 296 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -103,13 +103,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
-| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 7 | stopKind |
+| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 8 | stopKind |
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 36 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 37 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -742,7 +742,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_cred.go</code> (7)</summary>
+<summary><code>emulator/kext_cred.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -751,6 +751,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.credAudit` | `stopKind` | kext host: a credential of %s, whose audit session %d the host does not know |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
+| `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements was not found in a kernel without names, and %s's are asked for |
 | `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
 | `kextHost.unrefCred` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 
@@ -817,7 +818,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (36)</summary>
+<summary><code>emulator/kext_kpi.go</code> (37)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -828,6 +829,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x |
 | `kextHost.kmemAlloc` | `stopKind` | kext kmem_alloc of %#x bytes: the host has no memory for it |
 | `kextHost.processArg` | `stopKind` | kext %s for an unknown process (%#x) |
+| `kextHost.runGated` | `stopKind` | kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash: %s's code directory hash %q |
@@ -2058,6 +2060,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | Direct registry property reads omit IOUserServiceProperties and task-specific compatibility fallbacks and do not apply MAC property filters. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
+| `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
 | `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
@@ -2285,6 +2288,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
+| `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |

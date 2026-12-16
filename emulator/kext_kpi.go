@@ -536,7 +536,9 @@ func (k *kextHost) installKPITraps() error {
 	if !k.bootsIOKit() {
 		k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
 	}
-	if !k.bootsIOKit() {
+	// A kernel with names runs its own work loops, event sources and command gates, on threads
+	// of the host's. limit(diverge): in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread.
+	if k.stripped != nil {
 		k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
 		k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
 		k.patchAny([]string{"__ZN10IOWorkLoop19signalWorkAvailableEv"}, kpiWorkLoopSignal)
@@ -551,7 +553,7 @@ func (k *kextHost) installKPITraps() error {
 		k.patchSymbol("_registerSleepWakeInterest", kpiRegisterSleepWakeInterest)
 		k.patchSymbol("_registerPrioritySleepWakeInterest", kpiRegisterPrioritySleepWakeInterest)
 	}
-	if !k.bootsIOKit() {
+	if k.stripped != nil {
 		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
 		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
 	}
@@ -1049,8 +1051,28 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 		k.attachDevices()
 		k.startIOKitMatching(kern)
 	}
+	k.initLockdownMode(kern)
 	k.inited["com.apple.kernel"] = true
 	return nil
+}
+
+// initLockdownMode runs lockdown_mode_init, the STARTUP function that reads from NVRAM whether
+// the device is in Lockdown Mode (it names the variable): get_lockdown_mode_state, which AMFI
+// asks as it starts, waits until it has (xnu bsd/kern/lockdown_mode.c).
+func (k *kextHost) initLockdownMode(kern *macho.File) {
+	sec := kern.Section("__BOOTDATA", "__init_entry_set")
+	if sec == nil {
+		return
+	}
+	names := k.functionsNaming(kern, "40A0DDD2-77F8-4392-B4A3-1E7304206516:ldm", 8)
+	base := k.toEL0(sec.Addr)
+	for off := uint64(0); off+24 <= sec.Size; off += 24 {
+		fn := k.u64(base + off + 8)
+		if slices.Contains(names, fn) || slices.Contains(names, fn+4) { // after its bti c
+			k.call(fn, k.u64(base+off+16))
+			return
+		}
+	}
 }
 
 // findModInitForClass scans sub's __DATA_CONST,__mod_init_func for the constructor that
@@ -4007,9 +4029,16 @@ func kpiWorkLoopAlloc(k *kextHost) {
 	k.setX(0, obj)
 }
 
+// Of IOKit/IOReturn.h.
+const (
+	kIOReturnBadArgument = 0xE00002C2
+	kIOReturnNotReady    = 0xE00002D8
+)
+
 type kextCmdGate struct {
 	owner  uint64
 	action uint64
+	loop   uint64 // the work loop it was added to
 }
 
 func kpiCommandGateAlloc(k *kextHost) {
@@ -4040,20 +4069,33 @@ func kpiCommandGateInit(k *kextHost) {
 
 func kpiCommandGateRunAction(k *kextHost) {
 	// IOCommandGate::runAction(this, Action action, void *arg0, void *arg1, void *arg2, void *arg3)
-	gate := k.cmdGates[k.x(0)]
-	action := k.x(1)
-	if action == 0 {
-		action = gate.action
+	k.runGated(k.cmdGates[k.x(0)], k.x(1), k.x(2), k.x(3), k.x(4), k.x(5))
+}
+
+// runGated runs an action with the gate of the work loop closed, which the action may ask
+// (IOWorkLoop::inGate), and opens it after.
+func (k *kextHost) runGated(gate kextCmdGate, action uint64, args ...uint64) {
+	closes, opens := k.symByName["__ZN10IOWorkLoop9closeGateEv"], k.symByName["__ZN10IOWorkLoop8openGateEv"]
+	switch {
+	case action == 0:
+		k.setX(0, kIOReturnBadArgument)
+		return
+	case gate.loop == 0:
+		k.setX(0, kIOReturnNotReady)
+		return
+	case closes == 0 || opens == 0:
+		stopKind(StopUnimplemented, "kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names")
 	}
-	ret := k.call(action, gate.owner, k.x(2), k.x(3), k.x(4), k.x(5))
+	k.call(closes, gate.loop)
+	ret := k.call(action, append([]uint64{gate.owner}, args...)...)
+	k.call(opens, gate.loop)
 	k.setX(0, ret)
 }
 
 func kpiCommandGateRunCommand(k *kextHost) {
 	// IOCommandGate::runCommand(this, void *arg0, void *arg1, void *arg2, void *arg3)
 	gate := k.cmdGates[k.x(0)]
-	ret := k.call(gate.action, gate.owner, k.x(1), k.x(2), k.x(3), k.x(4))
-	k.setX(0, ret)
+	k.runGated(gate, gate.action, k.x(1), k.x(2), k.x(3), k.x(4))
 }
 
 func kpiMachAbsoluteTime(k *kextHost) {
@@ -4324,11 +4366,16 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 // returned, where the kernel's work loop has a thread for it.
 func kpiWorkLoopEventSource(k *kextHost) {
 	loop, source, what := k.x(0), k.x(1), k.traps[k.trapPC].name
-	if _, gate := k.cmdGates[source]; gate {
+	adds := what == "__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"
+	if gate, ok := k.cmdGates[source]; ok {
+		gate.loop = 0
+		if adds {
+			gate.loop = loop
+		}
+		k.cmdGates[source] = gate
 		k.setX(0, 0)
 		return
 	}
-	adds := what == "__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"
 	check := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource12checkForWorkEv")
 	tell := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource11setWorkLoopEP10IOWorkLoop")
 	if check == 0 || tell == 0 || k.traps[k.symByName["__ZN10IOWorkLoop19signalWorkAvailableEv"]] == nil {
