@@ -244,7 +244,7 @@ func (p *Process) dirEntryCount(t target) int {
 			return count
 		}
 	}
-	names, _, _ := p.dirNames(t)
+	names, _, _, _ := p.dirNames(t)
 	if image {
 		if p.m.imageDirCounts == nil {
 			p.m.imageDirCounts = make(map[string]int)

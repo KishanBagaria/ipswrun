@@ -527,7 +527,11 @@ func (m *mounted) statRaw(rel string, follow bool, st *syscall.Stat_t) error {
 func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[string]listedEntry, error) {
 	rel = cleanRel(rel)
 	if !m.hasOverlay() {
-		return readDirInRoot(m.root, rel, said)
+		names, listed, searched, err := readDirInRoot(m.root, rel, said)
+		if searched {
+			listed = nil
+		}
+		return names, listed, err
 	}
 	var st syscall.Stat_t
 	if err := m.statRaw(rel, false, &st); err != nil {

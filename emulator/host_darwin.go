@@ -108,31 +108,49 @@ func fileTimes(st *syscall.Stat_t) [4]int64 {
 	return [4]int64{st.Atimespec.Nano(), st.Mtimespec.Nano(), st.Ctimespec.Nano(), st.Birthtimespec.Nano()}
 }
 
-// hostDirEntries returns the inode and kind (DT_*) the host's listing has by each name of an open directory,
-// read from its start by the host's own getdirentries64, which Go has no call for: its
-// libraries read a directory by opening it again by name, which one that may not be searched
-// does not let them. Nothing if it cannot be read so.
-func hostDirEntries(f *os.File) map[string]listedEntry {
+// hostDirList is the names of an open directory in the host's order, as Go's Readdirnames
+// gives them (no "." or "..", nor a name of no file), and the inode and kind (DT_*) the host's
+// listing has by each, read from its start in one pass by the host's own getdirentries64, which
+// Go has no call for: its libraries read a directory by opening it again by name, which one that
+// may not be searched does not let them.
+func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 	if _, err := f.Seek(0, 0); err != nil {
-		return nil
+		return nil, nil, err
 	}
+	var names []string
 	kinds := map[string]listedEntry{}
 	buf := make([]byte, 1<<16)
 	for {
 		var position int64
 		n, _, errno := syscall.Syscall6(344, f.Fd(), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&position)), 0, 0)
-		if errno != 0 || int(n) <= 0 || int(n) > len(buf) {
-			return kinds
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno != 0 {
+			return names, kinds, &os.PathError{Op: "getdirentries64", Path: f.Name(), Err: errno}
+		}
+		if int(n) <= 0 || int(n) > len(buf) {
+			return names, kinds, nil
 		}
 		for b := buf[:n]; len(b) >= 21; { // a dirent: number, position, its length, its name's, kind, name
 			length, named := int(le.Uint16(b[16:])), int(le.Uint16(b[18:]))
 			if length < 21 || length > len(b) || 21+named > length {
-				return kinds
+				return names, kinds, nil
 			}
-			kinds[string(b[21:21+named])] = listedEntry{Ino: le.Uint64(b), Kind: b[20]}
+			if name := string(b[21 : 21+named]); name != "." && name != ".." && le.Uint64(b) != 0 {
+				names = append(names, name)
+				kinds[name] = listedEntry{Ino: le.Uint64(b), Kind: b[20]}
+			}
 			b = b[length:]
 		}
 	}
+}
+
+// hostDirEntries is the inode and kind (DT_*) the host's listing has by each name of an open
+// directory (see hostDirList).
+func hostDirEntries(f *os.File) map[string]listedEntry {
+	_, kinds, _ := hostDirList(f)
+	return kinds
 }
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.

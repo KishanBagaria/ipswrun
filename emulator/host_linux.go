@@ -144,29 +144,47 @@ func fileTimes(st *syscall.Stat_t) [4]int64 {
 	return [4]int64{st.Atim.Nano(), st.Mtim.Nano(), st.Ctim.Nano(), st.Mtim.Nano()}
 }
 
-// hostDirEntries returns the inode and kind (DT_*) the host's listing has by each name of an open directory,
-// read from its start. Nothing if it cannot be read so.
-func hostDirEntries(f *os.File) map[string]listedEntry {
+// hostDirList is the names of an open directory in the host's order, as Go's Readdirnames
+// gives them (no "." or "..", nor a name of no file), and the inode and kind (DT_*) the host's
+// listing has by each, read from its start in one pass.
+func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 	if _, err := f.Seek(0, 0); err != nil {
-		return nil
+		return nil, nil, err
 	}
+	var names []string
 	kinds := map[string]listedEntry{}
 	buf := make([]byte, 1<<16)
 	for {
 		n, err := syscall.ReadDirent(int(f.Fd()), buf)
-		if err != nil || n <= 0 {
-			return kinds
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return names, kinds, &os.PathError{Op: "getdents64", Path: f.Name(), Err: err}
+		}
+		if n <= 0 {
+			return names, kinds, nil
 		}
 		for b := buf[:n]; len(b) >= 19; { // a dirent: number, position, its length, kind, name up to a zero
 			length := int(le.Uint16(b[16:]))
 			if length < 19 || length > len(b) {
-				return kinds
+				return names, kinds, nil
 			}
 			name, _, _ := bytes.Cut(b[19:length], []byte{0})
-			kinds[string(name)] = listedEntry{Ino: le.Uint64(b), Kind: b[18]}
+			if s := string(name); s != "." && s != ".." && le.Uint64(b) != 0 {
+				names = append(names, s)
+				kinds[s] = listedEntry{Ino: le.Uint64(b), Kind: b[18]}
+			}
 			b = b[length:]
 		}
 	}
+}
+
+// hostDirEntries is the inode and kind (DT_*) the host's listing has by each name of an open
+// directory (see hostDirList).
+func hostDirEntries(f *os.File) map[string]listedEntry {
+	_, kinds, _ := hostDirList(f)
+	return kinds
 }
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.

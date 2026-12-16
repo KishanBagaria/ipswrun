@@ -243,6 +243,30 @@ type dirCursor struct {
 	// at, of a directory under the home or a mount, is what it was found to be when it was
 	// listed: where the names in it are, without each being looked for from the root again.
 	at target
+	// listed, of such a directory that may be searched, is the inode and kind the host's
+	// listing has by each name (see listedKind).
+	listed map[string]listedEntry
+}
+
+// dirCheck (IPSWRUN_DIRCHECK=1) has getdirentries64 look at every name it takes from its host
+// listing (listedKind) all the same, and stop the run where the two differ.
+var dirCheck = os.Getenv("IPSWRUN_DIRCHECK") == "1"
+
+// listedKind is the inode and kind of a name in a listed directory, by what the host's listing
+// of it had, where that is what looking at the name would say: of a name found in the directory
+// (inListed), that is a directory, a symbolic link, or a regular file while the machine has made
+// no FIFO or socket of a host file, which it keeps as regular files.
+func (c *dirCursor) listedKind(p *Process, name string) (listedEntry, bool) {
+	e, ok := c.listed[name]
+	switch {
+	case !ok || e.Ino == 0:
+		return e, false
+	case e.Kind == syscall.DT_DIR, e.Kind == syscall.DT_LNK:
+		return e, true
+	case e.Kind == syscall.DT_REG:
+		return e, len(p.m.fifos)+len(p.m.sockets) == 0
+	}
+	return e, false
 }
 
 func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) int64 {
@@ -265,7 +289,7 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 		return 0
 	}
 	t, isDirFD := load()
-	names, kinds, ok := p.dirNames(t)
+	names, kinds, listed, ok := p.dirNames(t)
 	if !ok {
 		return -eNOTDIR
 	}
@@ -273,10 +297,10 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 		names = append(names, "Cryptexes")
 		slices.Sort(names)
 	}
-	c.entries = kinds
+	c.entries, c.listed = kinds, nil
 	c.at = target{}
 	if t.root != nil && t.mt != nil && t.leads == "" && pathpkg.Join(t.mt.guest, t.rel) == pathpkg.Clean(path) {
-		c.at = t
+		c.at, c.listed = t, listed
 	}
 	dir := pathpkg.Clean(path)
 	for _, m := range p.mounts { // include the next component of each mounted path
@@ -1172,24 +1196,23 @@ func statInRoot(root *os.Root, rel string, follow bool, st *syscall.Stat_t) erro
 	return beneathStat(root, rel, follow, st)
 }
 
-// readDirInRoot is a host directory's names, in the host's order. Of one that may be read and
-// not searched it is also the kind (DT_*) the host's listing has by each name, which is all
-// that can be known of what is inside: nothing in it can be looked at.
-func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) ([]string, map[string]listedEntry, error) {
+// readDirInRoot is a host directory's names, in the host's order, and the inode and kind
+// (DT_*) the host's listing has by each. searched says whether it may be searched: of one that
+// may not, the listing is all that can be known of what is inside, as nothing in it can be
+// looked at.
+func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) (names []string, listed map[string]listedEntry, searched bool, err error) {
 	f, err := beneathOpen(root, rel)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
 	var st syscall.Stat_t
-	if err != nil || syscall.Fstat(int(f.Fd()), &st) != nil {
-		return names, nil, err
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+		return nil, nil, false, err
 	}
-	if mode, odd := said[hostFileOf(&st)]; st.Mode&0o100 != 0 && (!odd || mode&0o100 != 0) {
-		return names, nil, nil // one that is searched: what is in it is looked at
-	}
-	return names, hostDirEntries(f), nil
+	names, listed, err = hostDirList(f)
+	mode, odd := said[hostFileOf(&st)]
+	return names, listed, st.Mode&0o100 != 0 && (!odd || mode&0o100 != 0), err
 }
 
 func closeHost(fd int) { syscall.Close(fd) }
@@ -4856,25 +4879,30 @@ func (p *Process) list(f fd) (*dirCursor, int64) {
 }
 
 // dirNames reads the names in a directory target, and says whether it is one that can be listed.
-func (p *Process) dirNames(t target) ([]string, map[string]listedEntry, bool) {
+// kinds is what the host's listing has by each name of a host directory that may not be
+// searched; listed is the same of one that may (see dirCursor).
+func (p *Process) dirNames(t target) (names []string, kinds, listed map[string]listedEntry, ok bool) {
 	switch {
 	case t.mt.hasOverlay():
 		names, kinds, err := t.mt.readDir(t.rel, p.m.said)
-		return names, kinds, err == nil
+		return names, kinds, nil, err == nil
 	case t.root != nil:
-		names, kinds, err := readDirInRoot(t.root, t.rel, p.m.said)
-		return names, kinds, err == nil
+		names, listed, searched, err := readDirInRoot(t.root, t.rel, p.m.said)
+		if !searched {
+			return names, listed, nil, err == nil
+		}
+		return names, nil, listed, err == nil
 	case t.kind == dirFD:
 		if t.readDir == nil {
-			return nil, nil, true
+			return nil, nil, nil, true
 		}
 		names, err := away(p.m.clock, t.readDir)
 		if err != nil {
 			readFails(eIO, "readdir %s: %v", t.path, err)
 		}
-		return names, nil, true
+		return names, nil, nil, true
 	}
-	return nil, nil, false
+	return nil, nil, nil, false
 }
 
 // sysGetdirentries64 lists a directory under the home, a mount, or an allowed system directory.
@@ -4970,34 +4998,43 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			kind = listed.Kind
 		} else if next >= 2 {
 			t, ok := p.inListed(dir, child, name)
-			if !ok {
-				t, ok = p.resolveMeta(child)
-			}
-			if ok {
-				if t.root == nil {
-					known = true
-					ino = p.imageInode(child, t.inode)
+			listed, fast := dir.listedKind(p, name)
+			fast = fast && ok
+			if fast && !dirCheck {
+				kind, ino, known = listed.Kind, p.listedInode(child, listed.Ino), true
+			} else {
+				if !ok {
+					t, ok = p.resolveMeta(child)
 				}
-				switch {
-				case t.link != "" && t.linkInode != nil:
-					kind = syscall.DT_LNK
-					known = true
-					ino = p.imageInode(child, t.linkInode)
-				case t.root != nil:
-					var st syscall.Stat_t
-					if t.statRaw(false, &st) == nil {
+				if ok {
+					if t.root == nil {
 						known = true
-						ino = p.listedInode(child, st.Ino)
-						kind = byte(st.Mode >> 12) // DT_* are the file type bits of a mode
-						if p.m.fifos[hostFileOf(&st)] {
-							kind = syscall.DT_FIFO
-						}
-						if p.m.sockets[hostFileOf(&st)] != nil {
-							kind = syscall.DT_SOCK
-						}
+						ino = p.imageInode(child, t.inode)
 					}
-				case t.kind == cacheFD || t.kind == dataFD:
-					kind = byte(syscall.DT_REG)
+					switch {
+					case t.link != "" && t.linkInode != nil:
+						kind = syscall.DT_LNK
+						known = true
+						ino = p.imageInode(child, t.linkInode)
+					case t.root != nil:
+						var st syscall.Stat_t
+						if t.statRaw(false, &st) == nil {
+							known = true
+							ino = p.listedInode(child, st.Ino)
+							kind = byte(st.Mode >> 12) // DT_* are the file type bits of a mode
+							if p.m.fifos[hostFileOf(&st)] {
+								kind = syscall.DT_FIFO
+							}
+							if p.m.sockets[hostFileOf(&st)] != nil {
+								kind = syscall.DT_SOCK
+							}
+						}
+					case t.kind == cacheFD || t.kind == dataFD:
+						kind = byte(syscall.DT_REG)
+					}
+				}
+				if fast && known && (kind != listed.Kind || ino != p.listedInode(child, listed.Ino)) { // of a name still there
+					stopf("IPSWRUN_DIRCHECK: %s is of kind %d and number %d by its directory's host listing, and of kind %d and number %d looked at", child, listed.Kind, p.listedInode(child, listed.Ino), kind, ino)
 				}
 			}
 		}
