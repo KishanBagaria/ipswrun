@@ -230,7 +230,7 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		}
 		waits := false
 		for _, key := range pers.resources {
-			if _, exists := m.resourceValue(key); exists || k.publishedByKernel(key) {
+			if k.hasResource(key) {
 				continue
 			}
 			if !info.namedByCode[key] { // only a program publishes it, and none has
@@ -337,10 +337,7 @@ func (k *kextHost) startResourceDriver(class string) {
 		if pers.class != class || k.categories[pers.category] {
 			continue
 		}
-		if slices.ContainsFunc(pers.resources, func(key string) bool {
-			_, published := k.m.resourceValue(key)
-			return !published && !k.publishedByKernel(key)
-		}) {
+		if slices.ContainsFunc(pers.resources, func(key string) bool { return !k.hasResource(key) }) {
 			continue
 		}
 		if provider == 0 {
@@ -355,6 +352,17 @@ func (k *kextHost) startResourceDriver(class string) {
 			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
 		}
 	}
+}
+
+// hasResource says whether IOResources has the property: one a program published, one the kernel
+// publishes as it starts (kernelResources), or one the kernel's own code has published since, which
+// only a resource some code of the kernelcache names can be (see namedByCode).
+func (k *kextHost) hasResource(key string) bool {
+	if _, ok := k.m.resourceValue(key); ok {
+		return true
+	}
+	info := k.m.bundleInfo()
+	return info != nil && info.namedByCode[key] && k.publishedByKernel(key)
 }
 
 // publishedByKernel says whether the kernel's own code has given IOResources the property, on a

@@ -184,7 +184,7 @@ func devicesModelled(model string) bool {
 // startDeviceDrivers catalogues, once for each class, the drivers of the device tree's devices
 // that are a kind of class, and the drivers of the nodes above each.
 func (k *kextHost) startDeviceDrivers(class string) {
-	if class == "" || k.lookedFor[class] || !k.m.modelsDevices() {
+	if class == "" || k.lookedFor[class] || !k.bootsIOKit() || !k.m.modelsDevices() {
 		return
 	}
 	k.lookedFor[class] = true
