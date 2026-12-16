@@ -116,6 +116,14 @@ type hvfHost struct {
 	vcpuCreate                                    func(vcpu *uint64, exit **hvExit, config uintptr) int32
 	trapDebug                                     func(vcpu uint64, enable bool) int32
 	getVtimerOffset                               func(vcpu uint64, offset *uint64) int32
+	setVtimerOffset                               func(vcpu uint64, offset uint64) int32
+
+	// vtimerMu guards vtimerOffset, the first vCPU's virtual counter offset, which every later
+	// one is given: EL0 reads CNTVCT_EL0 directly, and a thread moved to another vCPU must not
+	// see it go back, as every core of a real machine reads the one system counter.
+	vtimerMu     sync.Mutex
+	vtimerKnown  bool
+	vtimerOffset uint64
 
 	ipaBitLen    int
 	maxVCPUCount int
@@ -171,6 +179,7 @@ func newVMHost() (vmHost, error) {
 		"hv_vcpu_create":                    &h.vcpuCreate,
 		"hv_vcpu_set_trap_debug_exceptions": &h.trapDebug,
 		"hv_vcpu_get_vtimer_offset":         &h.getVtimerOffset,
+		"hv_vcpu_set_vtimer_offset":         &h.setVtimerOffset,
 	} {
 		addr, err := purego.Dlsym(lib, name)
 		if err != nil {
@@ -275,7 +284,21 @@ func (h *hvfHost) newVCPU(_ int) (vmVCPUBackend, error) {
 	if r := h.trapDebug(v.vcpu, true); r != 0 {
 		return nil, hvFormatErr(r, "hv_vcpu_set_trap_debug_exceptions")
 	}
-	_ = h.getVtimerOffset(v.vcpu, &v.vtimerOffset)
+	h.vtimerMu.Lock()
+	if !h.vtimerKnown {
+		if r := h.getVtimerOffset(v.vcpu, &v.vtimerOffset); r != 0 {
+			h.vtimerMu.Unlock()
+			return nil, hvFormatErr(r, "hv_vcpu_get_vtimer_offset")
+		}
+		h.vtimerKnown, h.vtimerOffset = true, v.vtimerOffset
+	} else {
+		v.vtimerOffset = h.vtimerOffset
+		if r := h.setVtimerOffset(v.vcpu, v.vtimerOffset); r != 0 {
+			h.vtimerMu.Unlock()
+			return nil, hvFormatErr(r, "hv_vcpu_set_vtimer_offset")
+		}
+	}
+	h.vtimerMu.Unlock()
 	v.vtimerMask(true)
 	return v, nil
 }
