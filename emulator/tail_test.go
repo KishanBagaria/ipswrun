@@ -107,11 +107,34 @@ func TestDarwinPriority(t *testing.T) {
 		if x0, carry, _ := p.trap(getp, prioDarwinProcess, 999999); !carry || x0 != eSRCH {
 			t.Errorf("getpriority(PROCESS, missing) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		// Other Darwin kind (> 4) still stops
+		// PRIO_DARWIN_GPU, _GAME_MODE and _CARPLAY_MODE: a user without the entitlement is
+		// refused; setting the GPU of who 0 is EINVAL; root may ask, which stops.
+		for _, kind := range []uint64{prioDarwinGPU, prioDarwinGame, prioDarwinCarPlay} {
+			if x0, carry, _ := p.trap(getp, kind, 0); !carry || x0 != ePERM {
+				t.Errorf("getpriority(%d, 0) = carry:%v x0:%d, want EPERM", kind, carry, x0)
+			}
+			if x0, carry, _ := p.trap(setp, kind, launchdPID, 1); !carry || x0 != ePERM {
+				t.Errorf("setpriority(%d, launchd) = carry:%v x0:%d, want EPERM", kind, carry, x0)
+			}
+			if x0, carry, _ := p.trap(getp, kind, 999999); !carry || x0 != eSRCH {
+				t.Errorf("getpriority(%d, missing) = carry:%v x0:%d, want ESRCH", kind, carry, x0)
+			}
+		}
+		if x0, carry, _ := p.trap(setp, prioDarwinGPU, 0, 1); !carry || x0 != eINVAL {
+			t.Errorf("setpriority(GPU, 0) = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
 		p.survey = true
 		p.missing = nil
-		if x0, carry, _ := p.trap(getp, 5, 0); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("getpriority(5, 0) = carry:%v x0:%d missing=%d, want ENOSYS + missing", carry, x0, len(p.missing))
+		uid := p.uid
+		p.uid = 0
+		if x0, carry, _ := p.trap(getp, prioDarwinGame, 0); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("getpriority(GAME_MODE, 0) as root = carry:%v x0:%d missing=%d, want ENOSYS + missing", carry, x0, len(p.missing))
+		}
+		p.uid = uid
+		// A Darwin kind with no handler (past PRIO_DARWIN_CARPLAY_MODE, 8) still stops.
+		p.missing = nil
+		if x0, carry, _ := p.trap(getp, 9, 0); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("getpriority(9, 0) = carry:%v x0:%d missing=%d, want ENOSYS + missing", carry, x0, len(p.missing))
 		}
 	})
 }
@@ -332,10 +355,17 @@ func TestMemorystatusAndProcessPolicy(t *testing.T) {
 		if x0, carry, _ := p.trap(msNum, 8, launchdPID, 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
 			t.Errorf("entitled memorystatus 8 launchd = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
 		}
-		p.missing = nil
-		if x0, carry, _ := p.trap(msNum, 24, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("entitled memorystatus 24 = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		// Command 24 is EINVAL on a Mac, which freezes nothing, and stops on iOS.
+		if x0, carry, _ := p.trap(msNum, 24, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eINVAL {
+			t.Errorf("entitled memorystatus 24 (macOS) = carry:%v x0:%d, want EINVAL", carry, x0)
 		}
+		p.missing = nil
+		cache := p.cache
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		if x0, carry, _ := p.trap(msNum, 24, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("entitled memorystatus 24 (iOS) = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		}
+		p.cache = cache
 		p.survey = false
 
 		// process_policy dispatched via 7-arg syscall table

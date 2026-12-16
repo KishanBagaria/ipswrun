@@ -430,11 +430,13 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 			return 1
 		}
 		return 0
-	case (command == 18 || command == 19) && !(p.cache != nil && p.cache.Platform.Embedded()):
-		// MEMORYSTATUS_CMD_SET_PROCESS_IS_FREEZABLE (18) and _GET_ (19), which the source lets
-		// anyone ask: a Mac's kernel freezes no process (the source has them only under
-		// CONFIG_FREEZE) and says EINVAL, to root and to a user alike, of itself and of no
-		// process, as measured in a virtual machine (macOS 27.2).
+	case (command == 18 || command == 19 || command == 24) && !(p.cache != nil && p.cache.Platform.Embedded()):
+		// MEMORYSTATUS_CMD_SET_PROCESS_IS_FREEZABLE (18), _GET_ (19) and
+		// MEMORYSTATUS_CMD_GET_PROCESS_IS_FROZEN (24), which the source lets anyone ask
+		// (kern_memorystatus.c:9166): a Mac's kernel freezes no process (the source has them
+		// only under CONFIG_FREEZE) and says EINVAL, of itself, another, pid 0, launchd and no
+		// process, as measured of a user (tests/kernel/proc/darwinkinds.c) and, for 18 and 19,
+		// of root in a virtual machine (macOS 27.2).
 		return -eINVAL
 	case command == 28 && may && !(p.cache != nil && p.cache.Platform.Embedded()):
 		// MEMORYSTATUS_CMD_CONVERT_MEMLIMIT_MB, which runningboardd asks of each process it is

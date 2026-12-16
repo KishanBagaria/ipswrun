@@ -564,6 +564,7 @@ fsizemap	tests/kernel/files	macos,ios
 pathlimits	tests/kernel/files	macos,ios
 specialadvice	tests/kernel/files	macos,ios
 mempriority	tests/kernel/proc	macos,ios
+darwinkinds	tests/kernel/proc	macos
 tkm	tests/kernel/system	macos,ios
 wireledger	tests/kernel/system	macos,ios
 reuseledger	tests/kernel/system	macos,ios

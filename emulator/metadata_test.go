@@ -434,8 +434,9 @@ func TestPriority(t *testing.T) {
 		if got := p.result(t, "getpriority", 3, 0); got != 1 {
 			t.Errorf("PRIO_DARWIN_THREAD get: %d", got)
 		}
-		if _, _, stopped := p.trap(number(t, "setpriority"), 5, 0, 0); !strings.Contains(stopped, "Darwin kind") {
-			t.Errorf("PRIO_DARWIN_ROLE (5) stopped with %q", stopped)
+		// A Darwin kind with no handler (past PRIO_DARWIN_CARPLAY_MODE, 8) stops.
+		if _, _, stopped := p.trap(number(t, "setpriority"), 9, 0, 0); !strings.Contains(stopped, "Darwin kind") {
+			t.Errorf("Darwin kind 9 stopped with %q", stopped)
 		}
 	})
 }

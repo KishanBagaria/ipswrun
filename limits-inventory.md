@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 760 sites across 127 files |
-| Structured `// limit(...)` annotations | 287 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 761 sites across 127 files |
+| Structured `// limit(...)` annotations | 288 |
 | Source-comment epistemic caveats | 170 (74 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -80,7 +80,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 52 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -394,11 +394,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (51)</summary>
+<summary><code>emulator/bsd.go</code> (52)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.bsd` | `unimplemented` | syscall %d |
+| `Process.darwinMode` | `unimplemented` | getpriority or setpriority of PRIO_DARWIN_GPU, _GAME_MODE or _CARPLAY_MODE by root or the entitled |
 | `Process.darwinPriorityTarget` | `unimplemented` | PRIO_DARWIN_PROCESS of launchd as root |
 | `Process.darwinRole` | `unimplemented` | setpriority of the role of <kindUnknown> |
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
@@ -2130,6 +2131,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |

@@ -1,0 +1,20 @@
+5 another: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+7 another: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+8 another: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+5 itself by 0: get -1 Operation not permitted; set 0: -1 Invalid argument; set 1: -1 Invalid argument; set 99: -1 Invalid argument
+7 itself by 0: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+8 itself by 0: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+5 itself by its pid: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+7 itself by its pid: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+8 itself by its pid: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+5 launchd: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+7 launchd: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+8 launchd: get -1 Operation not permitted; set 0: -1 Operation not permitted; set 1: -1 Operation not permitted; set 99: -1 Operation not permitted
+memorystatus another: 18 -1 Invalid argument; 19 -1 Invalid argument; 24 -1 Invalid argument
+memorystatus itself: 18 -1 Invalid argument; 19 -1 Invalid argument; 24 -1 Invalid argument
+memorystatus pid 0: 18 -1 Invalid argument; 19 -1 Invalid argument; 24 -1 Invalid argument
+memorystatus launchd: 18 -1 Invalid argument; 19 -1 Invalid argument; 24 -1 Invalid argument
+5 one that is gone: get -1 No such process; set 0: -1 No such process; set 1: -1 No such process; set 99: -1 No such process
+7 one that is gone: get -1 No such process; set 0: -1 No such process; set 1: -1 No such process; set 99: -1 No such process
+8 one that is gone: get -1 No such process; set 0: -1 No such process; set 1: -1 No such process; set 99: -1 No such process
+memorystatus one that is gone: 18 -1 Invalid argument; 19 -1 Invalid argument; 24 -1 Invalid argument

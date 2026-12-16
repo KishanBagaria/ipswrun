@@ -2045,9 +2045,42 @@ func sysMemorystatusGetLevel(p *Process, a []uint64) int64 {
 const (
 	prioDarwinThread  = 3
 	prioDarwinProcess = 4
-	prioDarwinRole    = 6 // PRIO_DARWIN_ROLE (<sys/resource_private.h>)
+	prioDarwinGPU     = 5 // PRIO_DARWIN_GPU, PRIO_DARWIN_ROLE, PRIO_DARWIN_GAME_MODE and
+	prioDarwinRole    = 6 // PRIO_DARWIN_CARPLAY_MODE (<sys/resource_private.h>)
+	prioDarwinGame    = 7
+	prioDarwinCarPlay = 8
 	prioDarwinBG      = 0x1000
 )
+
+// darwinMode is PRIO_DARWIN_GPU (5), whether a process may use the GPU, and
+// PRIO_DARWIN_GAME_MODE (7) and PRIO_DARWIN_CARPLAY_MODE (8), whether it is in those modes, which
+// the program that manages processes sets of each it takes up, each behind an entitlement of its
+// own. As XNU bsd/kern/kern_resource.c orders them (getpriority:300, setpriority:574,
+// proc_set_gpurole:735 and after) and as measured of a user's program on macOS 27.2.1
+// (tests/kernel/proc/darwinkinds.c): setting the GPU of who 0 is EINVAL, before anything else; a
+// process that is not there is ESRCH; then one without the entitlement may set none (EPERM) and,
+// unless root, ask none (EPERM), of itself, another of its user or launchd alike. What the
+// entitled and root are told stops: the modes are the scheduler's and the GPU's, which are not here.
+func (p *Process) darwinMode(a []uint64, set bool) int64 {
+	which, who := a[0], uint32(a[1])
+	if set && which == prioDarwinGPU && who == 0 {
+		return -eINVAL
+	}
+	if who != 0 && who != launchdPID && p.m.process(who) == nil {
+		return -eSRCH
+	}
+	entitlement := map[uint64]string{
+		prioDarwinGPU:     "com.apple.private.set-gpu-role",
+		prioDarwinGame:    "com.apple.private.set-game-mode",
+		prioDarwinCarPlay: "com.apple.private.set-carplay-mode",
+	}[which]
+	if !p.hasEntitlementAny(entitlement) && (set || p.uid != 0) {
+		// limit(unmeasured): root without the entitlement is refused a set as the source has it; measured only of a user.
+		return -ePERM
+	}
+	p.unimplemented("getpriority or setpriority of PRIO_DARWIN_GPU, _GAME_MODE or _CARPLAY_MODE by root or the entitled", a)
+	return -eNOSYS
+}
 
 // darwinPriorityTarget resolves the target process for PRIO_DARWIN_PROCESS (which == 4),
 // returning (process, errno). Matches XNU bsd/kern/kern_resource.c:1199-1235 (including ruid
@@ -2089,7 +2122,7 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 // denies, as measured; the source asks the sandbox of a process that asks of another, and
 // which profile would refuse it is not known. The role of a
 // process whose kind is not known stops. What a role does to a process is the scheduler's,
-// which is not here. Other Darwin kinds (5, 7 and over) stop.
+// which is not here. Kinds 5, 7 and 8 are darwinMode's; other Darwin kinds stop.
 func (p *Process) darwinRole(a []uint64, set bool) int64 {
 	about := p
 	if who := uint32(a[1]); who != 0 && who != p.pid {
@@ -2205,6 +2238,8 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 	switch a[0] {
 	case prioDarwinRole:
 		return p.darwinRole(a, false)
+	case prioDarwinGPU, prioDarwinGame, prioDarwinCarPlay:
+		return p.darwinMode(a, false)
 	case prioDarwinThread:
 		if a[1] != 0 {
 			return -eINVAL
@@ -2242,6 +2277,8 @@ func sysSetpriority(p *Process, a []uint64) int64 {
 	switch a[0] {
 	case prioDarwinRole:
 		return p.darwinRole(a, true)
+	case prioDarwinGPU, prioDarwinGame, prioDarwinCarPlay:
+		return p.darwinMode(a, true)
 	case prioDarwinThread:
 		if a[1] != 0 {
 			return -eINVAL
