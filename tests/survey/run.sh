@@ -16,6 +16,8 @@
 #
 # Options:
 #   --device=PROD   Target device (default: Macmini9,1)
+#   --identity      Give the machine an identity and its device's kernel extensions
+#                   (VirtualMac2,1 is then as the VM of native.pl)
 #   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn
 #   --runner=PATH   Reuse a prebuilt ipswrun (already signed on macOS), relative to repo root or absolute
 #   --offline       Use only pages already in IPSWRUN_CACHE (defaults to the matrix cache)
@@ -26,12 +28,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-[ $# -ge 2 ] || { sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,26s/^# \{0,1\}//p' "$0"; exit 2; }
 mode=$1
 shift
 
 device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-timeout= limit=0 native= executable= offline=
+timeout= limit=0 native= executable= offline= identity=
 while [ $# -gt 1 ]; do
 	case $1 in
 	--device=*) device=${1#--device=} ;;
@@ -43,8 +45,9 @@ while [ $# -gt 1 ]; do
 	--timeout=*) timeout=${1#--timeout=} ;;
 	--limit=*) limit=${1#--limit=} ;;
 	--offline) offline=1 ;;
+	--identity) identity=1 ;;
 	--native) native=1 ;;
-	-h|--help) sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,26s/^# \{0,1\}//p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -75,6 +78,7 @@ fi
 ipsw_flags=(--cache "$cache" --timeout "$timeout")
 [ -z "$offline" ] || ipsw_flags+=(--offline)
 [ -z "$device" ] || ipsw_flags+=(--device "$device")
+[ -z "$identity" ] || ipsw_flags+=(--identity)
 [ -z "$backend" ] || ipsw_flags+=(--backend "$backend")
 
 summarize_missing() {

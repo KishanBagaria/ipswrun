@@ -135,6 +135,9 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 	if !k.inited[amfiBundle] {
 		return 0
 	}
+	if xml := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]; with == 0 && slot != 0 && xml != 0 {
+		return k.labelEntitlementsList(p, label, xml, k.u32(slot))
+	}
 	if with == 0 || slot == 0 {
 		if k.isIOS || p.entitlements != "" || len(p.entitlementsDER) != 0 {
 			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for", p.name)
@@ -156,6 +159,31 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 		stopKind(StopUnimplemented, "kext host: AMFI made no entitlements of %s's signature", p.name)
 	}
 	k.labels[label][k.u32(slot)] = obj // amfi_cslot_set
+	return obj
+}
+
+// labelEntitlementsList is labelEntitlements where AMFI has no class of its own for entitlements
+// (macOS 11): the slot then holds the dictionary that the kernel's OSUnserializeXML makes of the
+// signature's property list, and AMFI reads it in the label itself (getEntitlements(ucred): the
+// slots are after the label's flags).
+func (k *kextHost) labelEntitlementsList(p *Process, label, unserialize uint64, slot uint32) uint64 {
+	k.startAMFI(p)
+	if p.entitlements == "" {
+		if len(p.entitlementsDER) != 0 {
+			stopKind(StopUnimplemented, "kext host: AMFI is to have the entitlements of %s, whose signature has them only as DER", p.name)
+		}
+		return 0
+	}
+	text := append([]byte(p.entitlements), 0)
+	at := k.malloc(uint64(len(text)))
+	k.write(at, text)
+	obj := k.call(unserialize, at, uint64(len(text)), 0)
+	k.free(at)
+	if obj == 0 {
+		stopKind(StopUnimplemented, "kext host: the kernel made no dictionary of the entitlements of %s's signature", p.name)
+	}
+	k.labels[label][slot] = obj
+	k.write(label+8+8*uint64(slot), le64(obj))
 	return obj
 }
 

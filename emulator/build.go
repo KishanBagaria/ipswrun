@@ -102,7 +102,8 @@ type Run struct {
 	TraceFilter TraceConfig   // optional scoped or ring-buffered tracing (see trace.go)
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
 	// every one), that start the build's daemon or agent on the first message,
-	// from its launchd plist. Those of alwaysOnDemand are started so without being named.
+	// from its launchd plist. Those of alwaysOnDemand, and on macOS of macOnDemand and
+	// macIdentityOnDemand, are started so without being named.
 	OnDemand []string
 	Survey   bool // answer calls nothing implements with an error instead of stopping (see Config.Survey)
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
@@ -571,15 +572,20 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		return named, err
 	}
+	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+	if !cache.Platform.Embedded() {
+		patterns = append(patterns, macOnDemand...)
+		// Those whose own start asks the kernel for the chip's identity or for a device.
+		if run.Identity && devicesModelled(image.Device()) {
+			patterns = append(patterns, macIdentityOnDemand...)
+		}
+	}
 	// The daemons launchd listens at sockets for are those a pattern names by their label.
 	socketJobs := func() ([]SocketJob, error) {
-		if len(run.OnDemand) == 0 {
-			return nil, nil
-		}
 		all, err := socketed()
 		var named []SocketJob
 		for _, job := range all {
-			if slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+			if slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
 				named = append(named, job)
 			}
 		}
@@ -598,13 +604,6 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			}
 		}
 		return named, err
-	}
-	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
-	// CoreServices opens a Disk Arbitration session, and diskarbitrationd
-	// needs configd's dynamic store before it can serve that session.
-	if !cache.Platform.Embedded() {
-		patterns = append(patterns, "com.apple.CoreServices.coreservicesd",
-			"com.apple.DiskArbitration.diskarbitrationd", "com.apple.SystemConfiguration.configd")
 	}
 	// logd and its helper keep their trace stores under /private/var.
 	// The default temporary data volume works too.
@@ -2791,6 +2790,28 @@ var alwaysOnDemand = []string{
 	"com.apple.systemstatus",
 	"com.apple.systemstatus.publisher",
 	"com.apple.systemstatus.activityattribution",
+}
+
+// macOnDemand names those of macOS's beside them. CoreServices opens a Disk Arbitration session,
+// and diskarbitrationd needs configd's dynamic store before it can serve that session.
+var macOnDemand = []string{
+	"com.apple.CoreServices.coreservicesd",
+	"com.apple.DiskArbitration.diskarbitrationd",
+	"com.apple.SystemConfiguration.configd",
+	"org.cups.cupsd",
+}
+
+// macIdentityOnDemand names those that start only on a Mac with an identity and its devices.
+var macIdentityOnDemand = []string{
+	"com.apple.authd",
+	"com.apple.system.opendirectoryd.*", // users and groups
+	"com.apple.PowerManagement.control",
+	"com.apple.pasteboard.1",
+	"com.apple.ctkd.*",
+	"com.apple.mobile.keybagd*",
+	"com.apple.secinitd",
+	"com.apple.trustd*",
+	"com.apple.mDNSResponder*",
 }
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.
