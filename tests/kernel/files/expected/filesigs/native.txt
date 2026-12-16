@@ -1,0 +1,6 @@
+itself, 97: 0; covers the code limit to its hash page 1; CS_KILL 1
+dyld, 97: 0; covers the code limit to its hash page 1; CS_KILL 1
+a pipe, 97: -1 Bad file descriptor; CS_KILL 1
+a socket, 83: -1 Bad file descriptor; CS_KILL 1
+itself, 83: -1 Operation not permitted; CS_KILL 1
+dyld, 83: 0; covers the code limit to its hash page 1; CS_KILL 1

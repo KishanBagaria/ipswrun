@@ -1,0 +1,7 @@
+{
+  "build": "26C62",
+  "cache_uuid": "E5C038AD-820A-3CD0-B4AC-962803B1EDB0",
+  "exit_code": 0,
+  "output": "itself, 97: 0; covers the code limit to its hash page 1; CS_KILL 1\ndyld, 97: 0; covers the code limit to its hash page 1; CS_KILL 1\na pipe, 97: -1 Bad file descriptor; CS_KILL 1\na socket, 83: -1 Bad file descriptor; CS_KILL 1\nitself, 83: -1 Operation not permitted; CS_KILL 1\ndyld, 83: 0; covers the code limit to its hash page 1; CS_KILL 1\n",
+  "version": "27.3"
+}

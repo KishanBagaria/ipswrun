@@ -5211,8 +5211,8 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return fdFileFlags(f)
 	case 4: // F_SETFL
 		return p.setFileFlags(f, arg)
-	case 97: // F_ADDFILESIGS_RETURN: the signature covers the file up to the blob
-		p.write(arg, p.read(arg+8, 8))
+	case 83, 97: // F_ADDFILESIGS_FOR_DYLD_SIM, F_ADDFILESIGS_RETURN
+		return p.addFileSigs(f, cmd, arg, a)
 	case 105: // F_GETSIGSINFO: files of the build are platform binaries, the guest's own are not
 		_, isHost := f.(*hostFileFD)
 		p.write(arg+12, le32(uint32(truth(!isHost))))
