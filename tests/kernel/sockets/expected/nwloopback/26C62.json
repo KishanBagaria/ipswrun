@@ -1,0 +1,7 @@
+{
+  "build": "26C62",
+  "cache_uuid": "E5C038AD-820A-3CD0-B4AC-962803B1EDB0",
+  "exit_code": 0,
+  "output": "plain sockets: connect 0, told hello\nNSURLSession of 127.0.0.1: 200, told hello\n",
+  "version": "27.3"
+}

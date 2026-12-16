@@ -1,0 +1,2 @@
+plain sockets: connect 0, told hello
+NSURLSession of 127.0.0.1: 200, told hello

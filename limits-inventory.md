@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 761 sites across 127 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 765 sites across 128 files |
 | Structured `// limit(...)` annotations | 288 |
-| Source-comment epistemic caveats | 170 (74 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 171 (74 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -91,6 +91,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
+| [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -577,6 +578,18 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysChroot` | `unimplemented` | chroot as root |
 | `sysFcntl` | `unimplemented` | fcntl request %d |
 | `sysFcntl` | `unimplemented` | fcntl request 84 by a program that may handle dataless files |
+
+</details>
+
+<details>
+<summary><code>emulator/filesigs.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS of a signature longer than 40 MB |
+| `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS of a signature that does not parse |
+| `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS of what is not a regular file |
+| `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS_FOR_DYLD_SIM of a file a team signed |
 
 </details>
 
@@ -2408,7 +2421,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (65)</summary>
+<summary>Other unmeasured (66)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2432,6 +2445,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | What was not measured, of a request or of a kind of descriptor, stops. |
 | [`emulator/files.go`](emulator/files.go) | as a write where it is; by the source, not measured |
 | [`emulator/files.go`](emulator/files.go) | keeps says whether a process that is becoming another program keeps a descriptor of a file: its own locks on the file then stay, whatever else of it is closed for the new program, by the kernel's source (not measured). |
+| [`emulator/filesigs.go`](emulator/filesigs.go) | A signature that does not parse or is longer than 40 MB, one by a team and the signature of what is not a regular file stop, not measured. |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | linking is link and linkat, a second name given a file: the new name is told as a file made (0), with the mark of a file that has several names, and then the directory the file was in as changed (2), as measured as root in a virtual… |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | unmeasuredChanges are calls that change a file in ways that were not measured, or that were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy that shares its content, a rename that says how, attributes set… |
 | [`emulator/gated.go`](emulator/gated.go) | Flags above 4 were not measured and stop. |

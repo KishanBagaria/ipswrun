@@ -33,7 +33,8 @@ const (
 	necpClientActionSetSignedID            = 25
 	necpClientActionCopyUpdatedResultFinal = 26
 
-	necpClientParamRemoteAddr = 13
+	necpClientParamRemoteAddr     = 13
+	necpClientParamRemoteEndpoint = 201
 
 	necpClientResultClientID       = 1
 	necpClientResultPolicyResult   = 2
@@ -128,8 +129,15 @@ func appendNecpTLV(dst []byte, kind byte, val []byte) []byte {
 	return append(dst, val...)
 }
 
-// necpParamsAreLoopback reports whether the client's parameters name a loopback remote address.
+// necpParamsAreLoopback reports whether the client's parameters name a loopback remote address,
+// read as XNU necp_client_parse_parameters (bsd/net/necp_client.c:3150) reads them: the remote
+// address (NECP_CLIENT_PARAMETER_REMOTE_ADDRESS, 13) is a struct necp_policy_condition_addr, a
+// prefix byte and then the sockaddr, of 29 bytes or more; the remote endpoint
+// (NECP_CLIENT_PARAMETER_REMOTE_ENDPOINT, 201) a struct necp_client_endpoint, the sockaddr at
+// once, of 28 or more. A sockaddr counts only if its length is its family's; the last that counts
+// is the one kept, and parsing stops at a parameter that runs past the end.
 func necpParamsAreLoopback(params []byte) bool {
+	var remote []byte
 	for at := 0; at+5 <= len(params); {
 		kind := params[at]
 		size := int(le.Uint32(params[at+1:]))
@@ -138,21 +146,26 @@ func necpParamsAreLoopback(params []byte) bool {
 		}
 		val := params[at+5 : at+5+size]
 		at += 5 + size
-		if kind == necpClientParamRemoteAddr && len(val) >= 2 {
-			// struct necp_policy_condition_addr: uint8 prefix + sockaddr (or union)
-			// In NECP_CLIENT_PARAMETER_REMOTE_ADDRESS, XNU stores struct necp_client_endpoint
-			// (sockaddr starting at offset 0) or prefix+sockaddr; check sockaddr at offset 0.
-			fam := val[1]
-			if fam == 2 && len(val) >= 8 { // AF_INET
-				return val[4] == 127
-			}
-			if fam == 30 && len(val) >= 24 { // AF_INET6
-				ip := net.IP(val[8:24])
-				return ip.IsLoopback()
-			}
+		var sa []byte
+		switch {
+		case kind == necpClientParamRemoteAddr && len(val) >= 29:
+			sa = val[1:29]
+		case kind == necpClientParamRemoteEndpoint && len(val) >= 28:
+			sa = val[:28]
+		default:
+			continue
+		}
+		if sa[1] == domainInternet && sa[0] == 16 || sa[1] == domainSix && sa[0] == 28 {
+			remote = sa
 		}
 	}
-	return false
+	switch {
+	case remote == nil:
+		return false
+	case remote[1] == domainInternet:
+		return remote[4] == 127
+	}
+	return net.IP(remote[8:24]).IsLoopback()
 }
 
 func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {

@@ -45,3 +45,33 @@ func TestNecpSignedClientID(t *testing.T) {
 		}
 	})
 }
+
+// TestNecpParamsAreLoopback holds the remote address and endpoint parameters to the layouts XNU
+// necp_client_parse_parameters reads: a prefix byte before the sockaddr for 13, none for 201.
+func TestNecpParamsAreLoopback(t *testing.T) {
+	sin := func(a, b, c, d byte) []byte { return []byte{16, 2, 0x1f, 0x90, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0} }
+	sin6 := func(last byte) []byte {
+		b := make([]byte, 28)
+		b[0], b[1], b[23] = 28, 30, last
+		return b
+	}
+	pad := func(b []byte, n int) []byte { return append(b, make([]byte, n-len(b))...) }
+	for _, c := range []struct {
+		name   string
+		params []byte
+		want   bool
+	}{
+		{"address 127.0.0.1", appendNecpTLV(nil, 13, pad(append([]byte{0}, sin(127, 0, 0, 1)...), 29)), true},
+		{"address ::1", appendNecpTLV(nil, 13, append([]byte{128}, sin6(1)...)), true},
+		{"address without its prefix", appendNecpTLV(nil, 13, pad(sin(127, 0, 0, 1), 29)), false},
+		{"address too short", appendNecpTLV(nil, 13, append([]byte{0}, sin(127, 0, 0, 1)...)), false},
+		{"endpoint 127.0.0.1", appendNecpTLV(nil, 201, pad(sin(127, 0, 0, 1), 28)), true},
+		{"endpoint 10.0.0.1", appendNecpTLV(nil, 201, pad(sin(10, 0, 0, 1), 28)), false},
+		{"endpoint by name", appendNecpTLV(nil, 201, pad([]byte{0, 0, 0x1f, 0x90, 1}, 40)), false},
+		{"the last valid wins", appendNecpTLV(appendNecpTLV(nil, 201, pad(sin(127, 0, 0, 1), 28)), 13, pad(append([]byte{0}, sin(10, 0, 0, 1)...), 29)), false},
+	} {
+		if got := necpParamsAreLoopback(c.params); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
