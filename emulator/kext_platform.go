@@ -695,7 +695,7 @@ func (k *kextHost) canBootIOKit() bool {
 	if k.m == nil || k.m.device() == nil || k.stripped != nil || k.symByName["__Z17IODeviceTreeAllocPv"] == 0 {
 		return false
 	}
-	return k.m.modelsDevices() || k.m.cfg.Identity != nil && k.findROZones() != nil && k.bundleNames(amfiBundle, "__ZN14OSEntitlements16withEntitlementsEPKhm")
+	return k.m.modelsDevices() || k.m.cfg.Identity != nil && k.findROZones() != nil && k.bundleNames(amfiBundle, amfiWithEntitlements)
 }
 
 // bundleNames says whether a bundle of the kernelcache, loaded or not, has a symbol of the name.

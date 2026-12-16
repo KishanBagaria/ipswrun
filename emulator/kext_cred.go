@@ -23,6 +23,9 @@ type kextCred struct {
 
 const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
 
+// amfiWithEntitlements is how AMFI makes its class of entitlements, which macOS 11's has not.
+const amfiWithEntitlements = "__ZN14OSEntitlements16withEntitlementsEPKhm"
+
 func (k *kextHost) newCred(p *Process) uint64 {
 	off, labeled := k.credLabelOffset()
 	c := k.mallocZero(max(0x100, off+24)) // to the end of cr_audit
@@ -131,7 +134,7 @@ func (k *kextHost) amfiFor(p *Process) {
 // labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
 // process's signature, when AMFI is loaded.
 func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
-	with, slot := k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"], k.symByName["_amfi_mac_slot"]
+	with, slot := k.symByName[amfiWithEntitlements], k.symByName["_amfi_mac_slot"]
 	if !k.inited[amfiBundle] {
 		return 0
 	}
@@ -290,7 +293,7 @@ func (k *kextHost) unrefCred(at uint64) {
 			// The entitlements are made invalid before they are let go, as the kernel has
 			// AMFI do when the signature they were made of goes (OSEntitlementsBridge_invalidateEntitlements).
 			// The dictionary of an AMFI with no class for them (labelEntitlementsList) is only let go.
-			if c.entitlements != 0 && k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"] != 0 {
+			if c.entitlements != 0 && k.symByName[amfiWithEntitlements] != 0 {
 				invalidate := k.symByName["__ZN14OSEntitlements22invalidateEntitlementsEv"]
 				if invalidate == 0 {
 					stopKind(StopUnimplemented, "kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found")

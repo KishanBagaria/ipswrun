@@ -4954,7 +4954,7 @@ func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 // goes on to mac_label_get with AMFI's slot.
 func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
 	if fns := s.findStrFuncs(b, "AMFI: unable to validate entitlements: %u"); len(fns) == 1 {
-		s.k.registerSymbol("__ZN14OSEntitlements16withEntitlementsEPKhm", fns[0])
+		s.k.registerSymbol(amfiWithEntitlements, fns[0])
 	}
 	if fns := s.findStrFuncs(b, "%s called with NULL cred"); len(fns) == 1 {
 		s.k.registerSymbol("__Z17getOSEntitlementsP5ucred", fns[0])
