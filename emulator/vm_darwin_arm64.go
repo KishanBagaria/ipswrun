@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -19,6 +20,15 @@ const (
 	hvExitCanceled  = 0
 	hvExitException = 1
 	hvExitVTimer    = 2
+	hvExitUnknown   = 3
+
+	// hvUnknownRetries is how many exits of no reason (HV_EXIT_REASON_UNKNOWN) on end a vCPU
+	// running EL0 code has entered again, waiting 1, 2, 4 ... ms before each, before the run
+	// stops on one. The exit is the host's, not the guest's: no exception is taken and nothing
+	// of the guest is changed, so the instruction it left at runs again, as it would on a real
+	// machine that had not left it. They were seen under host memory pressure (the compressor
+	// full and swapping, several machines at once), each gone at the first entry again.
+	hvUnknownRetries = 8
 
 	hvSysCNTVCTL  = 0xdf19
 	hvSysCNTVCVAL = 0xdf1a
@@ -137,6 +147,7 @@ type hvfVCPU struct {
 	vtimerOffset uint64
 	deadline     uint64 // 0 when disarmed
 	scratch      uint64
+	unknowns     int // exits of no reason on end, entered again (see hvUnknownRetries)
 }
 
 func hvFormatErr(code int32, what string) error {
@@ -386,6 +397,14 @@ func (v *hvfVCPU) run(guest bool) (vmExit, error) {
 	r, _, _ := blockingCall(v.host.runFn, uintptr(v.vcpu), 0, 0)
 	if int32(r) != 0 {
 		return vmExit{}, hvFormatErr(int32(r), "hv_vcpu_run")
+	}
+	if v.exit.reason != hvExitUnknown {
+		v.unknowns = 0
+	} else if guest && v.unknowns < hvUnknownRetries && v.getReg(vmRegCPSR)&0xF == 0 {
+		v.unknowns++
+		vm.unknownExits.Add(1)
+		time.Sleep(time.Millisecond << (v.unknowns - 1))
+		return vmExit{kind: vmExitInterrupted}, nil // entered again where it left EL0
 	}
 	switch v.exit.reason {
 	case hvExitVTimer:

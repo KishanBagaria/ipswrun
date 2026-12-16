@@ -280,6 +280,7 @@ var vm struct {
 
 	exits, traps, switches, flushes atomic.Uint64
 	icacheFlushes                   atomic.Uint64 // entries that made the instruction cache new and kept the translations
+	unknownExits                    atomic.Uint64 // exits the hypervisor gave no reason for, entered again (hvUnknownRetries)
 }
 
 func vmCurrentVCPU() *vmVCPU {
@@ -2028,7 +2029,7 @@ func vmReport() {
 		ramMB := vm.next * vmPageSize >> 20
 		sharedKB := vm.sharedIPA.allocatedBytes() >> 10
 		vm.memMu.Unlock()
-		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d icache flushes, %d vcpus, %d MB RAM, %d KB shared IPA\n",
-			vm.exits.Load(), vm.traps.Load(), vm.switches.Load(), vm.flushes.Load(), vm.icacheFlushes.Load(), vm.vcpuCount.Load(), ramMB, sharedKB)
+		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d icache flushes, %d exits of no reason entered again, %d vcpus, %d MB RAM, %d KB shared IPA\n",
+			vm.exits.Load(), vm.traps.Load(), vm.switches.Load(), vm.flushes.Load(), vm.icacheFlushes.Load(), vm.unknownExits.Load(), vm.vcpuCount.Load(), ramMB, sharedKB)
 	}
 }
