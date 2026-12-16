@@ -129,6 +129,23 @@ func TestFindSPTMArgs(t *testing.T) {
 	}
 }
 
+// A kernel for many CPUs goes through the stacks in a loop, with an index (the M3 Max's of 27.2.1).
+func TestFindSPTMArgsLoop(t *testing.T) {
+	const init = 0x20000
+	at := txmCalls{init: init}
+	at.findSPTMArgs([]uint32{
+		adrp(22, 2),
+		ldrX(8, 22, 0xdd0), ldrX(8, 8, 0x30),
+		0xF8757913, // ldr x19, [x8, x21, lsl #3]
+		0x910083E1, // add x1, sp, #0x20
+		0xAA1303E0, // mov x0, x19
+		0x94000004, // bl .+16
+	})
+	if at.args != init+0x2000+0xdd0 || at.stacksOff != 0x30 || at.physical != init+6*4+16 {
+		t.Errorf("SPTMArgs %#x, its stacks at %#x, the physical address by %#x", at.args, at.stacksOff, at.physical)
+	}
+}
+
 // TXM's addresses are in the trampolines' span, past their pages: an address in the devices' window
 // is a device's register, and one in the kexts' shared memory the devices' memory.
 func TestTXMAddresses(t *testing.T) {

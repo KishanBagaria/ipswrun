@@ -187,3 +187,28 @@ func TestLckSpinInit(t *testing.T) {
 		}
 	})
 }
+
+// What a function calls is looked for past its bti c, which the kernels of a Mac from the M2 on
+// begin one with, and within the same number of instructions as in a kernel that has none.
+func TestBranchFindersAfterBTI(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		const bti, nop = 0xD503245F, 0xD503201F
+		at := k.mallocZero(0x100)
+		write := func(insns ...uint32) { k.write(at, le32(insns...)) }
+		write(nop, 0x14000040) // b .+0x100
+		plain := [3]uint64{k.tailBranchTarget(at, 2), k.firstBranchTarget(at, 2), k.tailBranchTarget(at, 1)}
+		write(bti, nop, 0x14000040)
+		after := [3]uint64{k.tailBranchTarget(at, 2), k.firstBranchTarget(at, 2), k.tailBranchTarget(at, 1)}
+		if plain != [3]uint64{at + 0x104, at + 0x104, 0} || after != [3]uint64{at + 0x108, at + 0x108, 0} {
+			t.Errorf("from %#x: %#x, after a bti c %#x", at, plain, after)
+		}
+		write(bti, nop, 0x94000010) // bl .+0x40
+		if to := k.firstBL(at, 2); to != at+0x48 {
+			t.Errorf("firstBL is %#x, want %#x", to, at+0x48)
+		}
+		if k.afterBTI(0) != 0 {
+			t.Error("a function that was not found has code")
+		}
+	})
+}

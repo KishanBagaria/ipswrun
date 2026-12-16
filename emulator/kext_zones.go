@@ -19,6 +19,10 @@ type kextROZones struct {
 	threadOff uint64 // where a thread keeps its read-only part (t_tro)
 	taskOff   uint64 // where that part keeps the thread's task (tro_task)
 	threadZID uint16 // the read-only zone of threads' parts
+	// tag is what the kernel sets of an address before it looks for it in the range: the bits of
+	// a memory tag, on a chip that has them, which are set in a kernel's address and are not in
+	// one of the host's.
+	tag uint64
 
 	start, end, next uint64 // the range, and its first page not yet given to a zone
 	meta             uint64 // the pages' metadata
@@ -62,6 +66,8 @@ func (k *kextHost) findROZones() *kextROZones {
 			continue
 		case w&0xFFC00000 == 0x91000000 && page[rn] != 0: // add x, x, #imm
 			addr[rd] = page[rn] + uint64(w>>10&0xFFF)
+		case w&0xFFFFFC00 == 0xB2480C00 && ro.rangeAt == 0: // orr x, x, #0xf00000000000000
+			ro.tag = 0xF << 56
 		case w&0xFFC00000 == 0xA9400000 && addr[rn] != 0 && ro.rangeAt == 0: // ldp x, x, [x]
 			ro.rangeAt = addr[rn]
 		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0: // ldr w, [page, #off]
@@ -126,7 +132,7 @@ func (k *kextHost) setupROZones() {
 	ro.end = ro.start + kextROSpan
 	ro.next = ro.start
 	ro.meta = k.mallocZero(kextROSpan / pageSize * 16)
-	k.write(ro.rangeAt, le64(ro.start, ro.end))
+	k.write(ro.rangeAt, le64(ro.start|ro.tag, ro.end|ro.tag))
 	// The metadata of the page at a is at base + (a >> 14) * 16 (zone_meta_from_addr).
 	k.write(ro.metaAt, le64(ro.meta-ro.start/pageSize*16))
 	k.ro = ro

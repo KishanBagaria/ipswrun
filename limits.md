@@ -165,7 +165,7 @@ Other sysctl differences:
 
 ## Platforms, backends and image formats
 
-- The response to `exclaves_ctl_trap` on `VirtualMac2,1` was checked against the macOS 27.2.1 kernelcache and XNU source. It has not been measured in a native VM. Chips that may have exclaves still stop the run.
+- The response to `exclaves_ctl_trap` on `VirtualMac2,1` was checked against the macOS 27.2.1 kernelcache and XNU source. It has not been measured in a native VM. Chips that may have exclaves still stop the run: a Mac with an M4 or M5 stops in `logd`, which is entitled to ask for them, as soon as something starts it.
 - **Apple silicon Hypervisor.framework:** Requires `com.apple.security.hypervisor` (`hypervisor.entitlements`).
 - **Linux arm64 `/dev/kvm`:** Unmeasured on non-Apple arm64 silicon (Graviton/Ampere/ARMv8.0–8.2 UNDEF fallbacks); Linux `/dev/null` and `/dev/zero` ignore `lseek` and return `EINVAL` for `ftruncate`/`fsync`.
 - **AMX coprocessor:** All 23 opcodes (`0`–`22`) trap out of EL0 (`emulator/amx.go`); on Apple silicon macOS with a known M1–M4 host `hw.cpufamily`, compatible compute ops run on host AMX hardware (`emulator/amx_host_darwin_arm64.go`), while unknown chips and Linux hosts fall back to Go emulation. Non-M4 guests use M3 AMX semantics (a superset of M1/M2).

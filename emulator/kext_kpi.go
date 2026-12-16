@@ -35,12 +35,22 @@ const (
 	ioMapReadOnly       = 0x00001000 // kIOMapReadOnly (IOMapTypes.h); 0x100 to 0xf00 say how it is cached
 )
 
+// afterBTI is where fn's own code begins: after its bti c, which the kernels of a Mac from the
+// M2 on and those of iOS begin a function with, if it has one.
+func (k *kextHost) afterBTI(fn uint64) uint64 {
+	if k.mapped[fn/pageSize] != 0 && k.mapped[(fn+3)/pageSize] != 0 && k.origWord(fn) == 0xD503245F {
+		return fn + 4
+	}
+	return fn
+}
+
 // firstBranchTarget scans up to maxInsns instructions starting at fn for the first direct
 // ARM64 B or BL target (ignoring branches back into the same function within ±0x100 bytes).
 func (k *kextHost) firstBranchTarget(fn uint64, maxInsns int) uint64 {
 	if fn == 0 {
 		return 0
 	}
+	fn = k.afterBTI(fn)
 	for i := range maxInsns {
 		pc := fn + uint64(i*4)
 		if _, ok := k.mapped[pc/pageSize]; !ok {
@@ -147,7 +157,7 @@ func (k *kextHost) installKPITraps() error {
 	}
 	// Populate gIOKitLockGroup (the global pointer loaded by IOLockAlloc's ADRP+LDR) BEFORE
 	// patching IOLockAlloc, so internal IOKit lock initializers see a valid lck_grp_t.
-	if ioLockAlloc := k.symByName["_IOLockAlloc"]; ioLockAlloc != 0 {
+	if ioLockAlloc := k.afterBTI(k.symByName["_IOLockAlloc"]); ioLockAlloc != 0 {
 		w0 := k.origWord(ioLockAlloc)
 		w1 := k.origWord(ioLockAlloc + 4)
 		if w0&0x9F000000 == 0x90000000 && w1&0xFFC00000 == 0xF9400000 { // ADRP + LDR X, [X, #imm*8]
@@ -347,7 +357,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive", "_IORWLockWrite"}, kpiLckRWLockExclusive)
 	// On macOS 12, LTO-specialized callers of lck_rw_lock(lock, LCK_RW_TYPE_SHARED/EXCLUSIVE)
 	// branch straight into the inner type targets inside _lck_rw_lock, bypassing its entry.
-	if rwFn := k.symByName["_lck_rw_lock"]; rwFn != 0 {
+	if rwFn := k.afterBTI(k.symByName["_lck_rw_lock"]); rwFn != 0 {
 		w0, w1, w2, w3, w4, w5 := k.origWord(rwFn), k.origWord(rwFn+4), k.origWord(rwFn+8), k.origWord(rwFn+12), k.origWord(rwFn+16), k.origWord(rwFn+20)
 		if w0 == 0x7100083F && w1&0xFF00001F == 0x54000000 && w2 == 0x7100043F && w3&0xFF00001F == 0x54000001 && w4>>26 == 0x05 && w5>>26 == 0x05 {
 			bTarget := func(pc uint64, w uint32) uint64 {
@@ -1929,6 +1939,7 @@ func (k *kextHost) firstBL(fn uint64, maxInsns int) uint64 {
 	if fn == 0 {
 		return 0
 	}
+	fn = k.afterBTI(fn)
 	for i := range maxInsns {
 		pc := fn + uint64(i*4)
 		if _, ok := k.mapped[pc/pageSize]; !ok {
@@ -1949,6 +1960,7 @@ func (k *kextHost) tailBranchTarget(fn uint64, maxInsns int) uint64 {
 	if fn == 0 {
 		return 0
 	}
+	fn = k.afterBTI(fn)
 	span := uint64(maxInsns * 4)
 	for i := range maxInsns {
 		pc := fn + uint64(i*4)

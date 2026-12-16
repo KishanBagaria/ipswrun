@@ -203,13 +203,7 @@ func (s *strippedIdx) mapped4(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+3)/pageSize] != 0
 }
 
-// afterBTI is where fn's own code begins: after its bti c, if it has one.
-func (s *strippedIdx) afterBTI(fn uint64) uint64 {
-	if s.mapped4(fn) && s.u32(fn) == 0xD503245F {
-		return fn + 4
-	}
-	return fn
-}
+func (s *strippedIdx) afterBTI(fn uint64) uint64 { return s.k.afterBTI(fn) }
 
 func (s *strippedIdx) mapped8(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+7)/pageSize] != 0

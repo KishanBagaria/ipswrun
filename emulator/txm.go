@@ -317,8 +317,9 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 func addX1SP(w uint32) bool { return w&0xFFC003FF == 0x910003E1 } // add x1, sp, #n
 
 // findSPTMArgs finds, in code_signing_init's code, the global SPTMArgs and where it has the list of
-// TXM's thread stacks (adrp xp; ldr xa, [xp, #SPTMArgs]; ldr xl, [xa, #stacks]; ldr xs, [xl]), and
-// what it asks for each stack's physical address (mov x0, xn and add x1, sp, #n, then bl).
+// TXM's thread stacks (adrp xp; ldr xa, [xp, #SPTMArgs]; ldr xl, [xa, #stacks]; and ldr xs, [xl],
+// or ldr xs, [xl, xi, lsl #3] in a kernel for too many CPUs to have the loop unrolled), and what
+// it asks for each stack's physical address (mov x0, xn and add x1, sp, #n, then bl).
 func (at *txmCalls) findSPTMArgs(code []uint32) {
 	movX0 := func(w uint32) bool { return w&0xFFE0FFFF == 0xAA0003E0 } // mov x0, xn
 	var page [32]uint64
@@ -332,6 +333,9 @@ func (at *txmCalls) findSPTMArgs(code []uint32) {
 			ra, rp, off, ok := decodeLDRU64(w)
 			rl, rn, list, ok2 := decodeLDRU64(code[i+1])
 			_, rm, first, ok3 := decodeLDRU64(code[i+2])
+			if code[i+2]&0xFFE0FC00 == 0xF8607800 { // ldr xt, [xn, xm, lsl #3]
+				rm, first, ok3 = code[i+2]>>5&0x1F, 0, true
+			}
 			if ok && ok2 && ok3 && page[rp] != 0 && rn == ra && rm == rl && first == 0 {
 				at.args, at.stacksOff = page[rp]+off, list
 			}

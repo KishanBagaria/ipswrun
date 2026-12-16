@@ -582,6 +582,17 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	if insn == 0xD4000002 {
 		return k.hvc()
 	}
+	if rd, v, ok := csscInsn(insn, func(n uint32) uint64 {
+		if n == 31 {
+			return 0
+		}
+		return k.uc.reg(xrID(n))
+	}); ok {
+		if rd != 31 {
+			k.uc.setReg(xrID(rd), v)
+		}
+		return true
+	}
 	// The GIC's CPU interface (MRS/MSR S3_0_C4_C6_0 and S3_0_C12_C8..C12_*).
 	if k.gic != nil && insn&0xFFD80000 == 0xD5180000 && k.gic.sysReg(insn, func() uint64 {
 		if rt == 31 {
@@ -626,6 +637,19 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 		return true
 	// MSR DAIFSet, #imm / MSR DAIFClr, #imm
 	case insn&0xFFFFF0DF == 0xD50340DF:
+		return true
+	// FEAT_MTE, which the kernel of a Mac with an M5 is compiled to use and the chip it runs on
+	// here may lack. Its memory is what the architecture calls untagged: a tag loaded is 0, and
+	// no access is checked, so that whether checks are overridden (TCO) changes nothing.
+	// limit(divergence): the kernel's memory has no tags on a Mac whose chip has them
+	// MSR TCO, #imm
+	case insn&0xFFFFF0FF == 0xD503409F:
+		return true
+	// LDG Xt, [Xn, #imm]: the tag is put in bits 56 to 59 of Xt, whose others stay
+	case insn&0xFFE00C00 == 0xD9600000:
+		if rt != 31 {
+			setRt(k.uc.reg(xrID(rt)) &^ (0xF << 56))
+		}
 		return true
 	// MRS Xt, MPIDR_EL1
 	case insn&0xFFFFFFE0 == 0xD53800A0:
