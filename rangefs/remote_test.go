@@ -3,6 +3,7 @@ package rangefs
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,14 @@ type origin struct {
 	// delay, when positive, pauses each GET before replying so concurrent requests overlap.
 	delay            time.Duration
 	inFlight, maxFly int // GETs being answered now, and the most there have been at once
+	// away is how long the server answers 503 from the moment it next breaks a body or, with
+	// awayNow, from its next request; turnedAway counts those answers.
+	away       time.Duration
+	awayNow    bool
+	awayUntil  time.Time
+	turnedAway int
+	// hang holds each of the next so many requests unanswered until its client gives up.
+	hang int
 }
 
 // set changes o's settings under its lock, as its handlers may be running.
@@ -76,6 +85,24 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(o.data)
 		return
 	}
+	o.mu.Lock()
+	if o.awayNow {
+		o.awayNow, o.awayUntil = false, time.Now().Add(o.away)
+	}
+	if time.Now().Before(o.awayUntil) {
+		o.turnedAway++
+		o.mu.Unlock()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if o.hang > 0 {
+		o.hang--
+		o.turnedAway++
+		o.mu.Unlock()
+		<-r.Context().Done()
+		return
+	}
+	o.mu.Unlock()
 	defer o.set(func() { o.inFlight-- })
 	o.mu.Lock()
 	o.inFlight++
@@ -91,6 +118,7 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if o.breaks > 0 && int64(o.breakAfter) < last+1-start {
 		o.breaks--
 		doBreak = true
+		o.awayUntil = time.Now().Add(o.away)
 	}
 	o.mu.Unlock()
 
@@ -199,6 +227,135 @@ func TestBrokenBodyResumesWhereItStopped(t *testing.T) {
 	if _, err := r.ReadAt(make([]byte, 1<<20), 2<<20); err == nil || len(o.ranges) != rangeRequests {
 		t.Fatalf("after %d requests: %v", len(o.ranges), err)
 	}
+}
+
+// A request that takes longer to fail than the whole budget is still made stalledRequests times.
+func TestSlowFailuresStillGetFourRequests(t *testing.T) {
+	o, url := serve(t, 4<<20)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalls(t, 50*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond)
+	r.client.Timeout = 150 * time.Millisecond
+	o.set(func() { o.hang = stalledRequests - 1 })
+	read(t, r, o, 1<<20, 4096)
+	if o.turned() != stalledRequests-1 {
+		t.Fatalf("%d requests were left hanging", o.turned())
+	}
+	o.set(func() { o.hang, o.turnedAway = 1000, 0 })
+	if _, err := r.ReadAt(make([]byte, 4096), 2<<20); err == nil || o.turned() != stalledRequests {
+		t.Fatalf("after %d requests: %v", o.turned(), err)
+	}
+}
+
+// stalls shortens the budget of a range that brings nothing, and collects its lines.
+func stalls(t *testing.T, budget, pause, longest time.Duration) *syncBuffer {
+	said := &syncBuffer{}
+	a, b, c, d := stallBudget, stallPause, stallPauseMax, stallLog
+	stallBudget, stallPause, stallPauseMax, stallLog = budget, pause, longest, said
+	t.Cleanup(func() { stallBudget, stallPause, stallPauseMax, stallLog = a, b, c, d })
+	return said
+}
+
+// syncBuffer is a bytes.Buffer that the reads of several workers may write to at once.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestOutageWithinTheBudgetIsWaitedOut(t *testing.T) {
+	o, url := serve(t, 4<<20)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := stalls(t, 10*time.Second, 50*time.Millisecond, 400*time.Millisecond)
+	read(t, r, o, 3<<20, 1<<19)
+	o.set(func() { o.breakAfter, o.breaks = 100000, 1 })
+	read(t, r, o, 2<<20, 1<<19) // a broken body is asked for again at once
+	if said.String() != "" {
+		t.Fatalf("a server that answers was waited for: %s", said)
+	}
+	// The body breaks after 100000 bytes and the server is away for 1.5 s: the requests made
+	// meanwhile bring nothing (pauses of 50, 100, 200 and then 400 ms), and the next carries on.
+	o.set(func() { o.ranges, o.breaks, o.away = nil, 1, 1500*time.Millisecond })
+	began := time.Now()
+	read(t, r, o, 1000, 1<<20)
+	if took := time.Since(began); took < 1500*time.Millisecond || took > 4*time.Second {
+		t.Fatalf("the read took %s", took)
+	}
+	want := [][2]int64{{1000, 1 << 20}, {101000, 1<<20 - 100000}}
+	var ranges [][2]int64
+	o.set(func() { ranges = slices.Clone(o.ranges) })
+	if fmt.Sprint(ranges) != fmt.Sprint(want) {
+		t.Fatalf("requested %v, want %v", ranges, want)
+	}
+	if lines := strings.Count(said.String(), "\n"); o.turned() < 5 || lines != o.turned() {
+		t.Fatalf("%d requests were turned away, %d lines were written: %s", o.turned(), lines, said)
+	}
+	if !strings.Contains(said.String(), "rangefs: no byte at 101000 for 0s (server answered 503 Service Unavailable): asking again in 50ms\n") {
+		t.Fatalf("the lines do not say where, for how long and why: %s", said)
+	}
+}
+
+func TestOutageBeyondTheBudgetEndsTheRead(t *testing.T) {
+	o, url := serve(t, 4<<20)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := stalls(t, 600*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond)
+	o.set(func() { o.awayNow, o.away = true, time.Hour })
+	began := time.Now()
+	_, err = r.ReadAt(make([]byte, 4096), 1<<20)
+	took := time.Since(began)
+	if err == nil || !strings.Contains(err.Error(), "range request failed at byte 1048576: server answered 503") {
+		t.Fatalf("the read ended with %v", err)
+	}
+	// Pauses of 50, 100, 200, 200 and 200 ms, and then the budget is spent.
+	if took < 600*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("the read gave up after %s", took)
+	}
+	if lines := strings.Count(said.String(), "\n"); lines != o.turned()-1 {
+		t.Fatalf("%d requests, %d lines: %s", o.turned(), lines, said)
+	}
+}
+
+// A pause between requests ends when the read is called off.
+func TestStallPauseIsCancellable(t *testing.T) {
+	o, url := serve(t, 4<<20)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalls(t, time.Hour, time.Hour, time.Hour)
+	o.set(func() { o.awayNow, o.away = true, time.Hour })
+	ctx, cancel := context.WithCancel(context.Background())
+	b := r.open(ctx, r.client, 1<<20, 1<<20+4096)
+	time.AfterFunc(100*time.Millisecond, cancel)
+	began := time.Now()
+	if _, err := b.Read(make([]byte, 4096)); !errors.Is(err, context.Canceled) || time.Since(began) > 5*time.Second {
+		t.Fatalf("a read called off in its pause: %v after %s", err, time.Since(began))
+	}
+}
+
+// turned is how many requests o turned away.
+func (o *origin) turned() (n int) {
+	o.set(func() { n = o.turnedAway })
+	return n
 }
 
 func TestWrongRangeIsRefused(t *testing.T) {
@@ -348,6 +505,7 @@ func TestOfflineHeadFallback(t *testing.T) {
 	}
 	defer r2.Close()
 	read(t, r2, o, 5000, 4096)
+	stalls(t, 300*time.Millisecond, 10*time.Millisecond, 100*time.Millisecond) // an outage is waited out first
 	if _, err := r2.ReadAt(make([]byte, 100), 100000); err == nil {
 		t.Fatal("uncached read succeeded while offline")
 	}

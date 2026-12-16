@@ -26,10 +26,21 @@ const (
 	parallelWorkers  = 6         // concurrent range requests per large ReadAt or streamed member
 	memBytes         = 64 << 20  // fetched data kept in memory when no disk cache is used
 
-	// A range is given up after this many requests in a row that brought nothing, or this many
-	// requests in all.
-	stalledRequests = 4
+	// A range is given up after this many requests in all, and never before this many in a row
+	// have brought nothing.
 	rangeRequests   = 32
+	stalledRequests = 4
+)
+
+// A request that brings no byte is made again after a pause that doubles from stallPause up to
+// stallPauseMax. The range is given up once stallBudget has passed since the first of them failed
+// and stalledRequests of them have been made: a network that is gone for some seconds does not
+// fail a guest's read. Every pause is one line on stallLog.
+var (
+	stallBudget             = 60 * time.Second
+	stallPause              = time.Second
+	stallPauseMax           = 8 * time.Second
+	stallLog      io.Writer = os.Stderr
 )
 
 // byteRange is a half-open remote byte interval [start, end).
@@ -525,8 +536,9 @@ type rangeBody struct {
 	off, end int64
 	body     io.ReadCloser
 	requests int
-	stalled  int
-	refused  error // an answer that was not the range asked for: final, never retried
+	stalled  int       // requests made since the last byte came
+	since    time.Time // when the first of them failed
+	refused  error     // an answer that was not the range asked for: final, never retried
 }
 
 func (r *rangeReader) open(ctx context.Context, client *http.Client, off, end int64) *rangeBody {
@@ -572,17 +584,8 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 		var n int
 		var err error
 		if b.body == nil {
-			if b.requests == rangeRequests || b.stalled == stalledRequests {
+			if b.requests == rangeRequests {
 				return 0, fmt.Errorf("range request abandoned at byte %d", b.off)
-			}
-			if b.stalled > 0 {
-				timer := time.NewTimer(time.Duration(b.stalled) * time.Second)
-				select {
-				case <-b.ctx.Done():
-					timer.Stop()
-					return 0, b.ctx.Err()
-				case <-timer.C:
-				}
 			}
 			b.requests++
 			b.stalled++
@@ -601,11 +604,31 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 			if cerr := b.ctx.Err(); cerr != nil {
 				return n, cerr
 			}
-			if b.off < b.end && b.refused == nil && (b.requests == rangeRequests || b.stalled == stalledRequests) {
-				if err == io.EOF {
-					err = io.ErrUnexpectedEOF
+			if b.off < b.end && b.refused == nil {
+				var waited time.Duration
+				if b.stalled == 1 {
+					b.since = time.Now()
+				} else if b.stalled > 1 {
+					waited = time.Since(b.since)
 				}
-				return n, fmt.Errorf("range request failed at byte %d: %w", b.off, err)
+				if b.requests == rangeRequests || b.stalled >= stalledRequests && waited >= stallBudget {
+					if err == io.EOF {
+						err = io.ErrUnexpectedEOF
+					}
+					return n, fmt.Errorf("range request failed at byte %d: %w", b.off, err)
+				}
+				if b.stalled > 0 { // a body that broke after bytes came is asked for again at once
+					pause := min(stallPause<<min(b.stalled-1, 10), stallPauseMax)
+					fmt.Fprintf(stallLog, "rangefs: no byte at %d for %s (%v): asking again in %s\n",
+						b.off, waited.Round(time.Second), err, pause)
+					timer := time.NewTimer(pause)
+					select {
+					case <-b.ctx.Done():
+						timer.Stop()
+						return n, b.ctx.Err()
+					case <-timer.C:
+					}
+				}
 			}
 		}
 		if n > 0 {
