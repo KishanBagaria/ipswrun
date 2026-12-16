@@ -1,0 +1,74 @@
+# The Mach services (all com.apple.) whose daemons and agents the login and the desktop need
+# started on demand, a pattern a line, for desktop.sh.
+# The window server, the display and input.
+windowserver*
+CARenderServer
+CoreDisplay.*
+VirtualDisplay
+iohideventsystem
+# The system's daemons.
+system.notification_center
+SystemConfiguration.configd
+CoreServices.coreservicesd
+DiskArbitration.diskarbitrationd
+PowerManagement.control
+FSEvents
+cfprefsd.*
+distributed_notifications*
+runningboard
+fonts
+FontObjectsServer
+iconservices
+iconservices.store
+storagekitd.dm
+cache_delete
+mobile.usermanagerd.xpc
+# Users, rights and keychains.
+system.opendirectoryd.*
+authd
+security.agent.login
+security.agent
+security.authhost
+securityd
+SecurityServer
+CodeSigningHelper
+trustd
+trustd.agent
+tccd
+tccd.system
+secinitd
+systemadministration.writeconfig
+ManagedClient.agent
+# The login.
+logind
+loginwindow
+# The user's session: Launch Services, the Dock, the menu bar, Finder, the wallpaper.
+coreservices.launchservicesd
+lsd.*
+coreservices.appleevents
+coreservices.sharedfilelistd.xpc
+coreservices.quarantine-resolver
+pasteboard.1
+dock.server
+Dock.agent
+window_proxies
+window_proxies.startup
+windowmanager.server
+WindowManager.agent
+appkit.restoration_storage
+tsm.uiserver
+ViewBridgeAuxiliary
+hiservices-xpcservice
+controlcenter
+MenuBarAgent
+SystemUIServer.agent
+Finder
+FileProvider
+AccessibilityUIServer
+universalaccessd*
+# Not usernotifications*: that names each agent's com.apple.usernotifications.delegate.<id>, and
+# starts them all (imagent, remindd, bluetoothd, heard...) at load, before anyone has logged in.
+usernotifications.listener
+systemstatus
+backlightd
+wallpaper*
