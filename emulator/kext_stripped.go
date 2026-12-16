@@ -1751,6 +1751,10 @@ func (s *strippedIdx) resolveCoreBoot() {
 		}
 	}
 
+	if fn := s.currentTask(kb); fn != 0 {
+		k.registerSymbol("_current_task", fn)
+	}
+
 	// 6. gRegistryRoot global address from IORegistryEntry::initialize().
 	if regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]; regInit != 0 {
 		var regs [32]uint64
@@ -1771,6 +1775,52 @@ func (s *strippedIdx) resolveCoreBoot() {
 			}
 		}
 	}
+}
+
+// currentTask is current_task: the one function that does nothing but go on with the running thread
+// (tpidr_el1) to get_threadtask, which loads the thread's read-only part, checks that the
+// part's first field names the thread, and returns another field of it.
+func (s *strippedIdx) currentTask(kb *strippedBundle) uint64 {
+	at := func(pc uint64) uint32 {
+		if off := pc - kb.textStart; pc >= kb.textStart && off+4 <= uint64(len(kb.code)) {
+			return le.Uint32(kb.code[off:])
+		}
+		return 0
+	}
+	var found uint64
+	for pc := kb.textStart; pc+8 <= kb.textStart+uint64(len(kb.code)); pc += 4 {
+		if at(pc) != 0xD538D080 || at(pc+4)>>26 != 5 { // mrs x0, tpidr_el1; b
+			continue
+		}
+		to := blTarget(pc+4, at(pc+4))
+		part, owner, field := uint32(32), false, false
+		for i := range uint64(48) {
+			w := at(to + i*4)
+			if w == 0 || isReturnInsn(w) {
+				break
+			}
+			if w&0xFFC00000 != 0xF9400000 { // ldr x
+				continue
+			}
+			rt, rn, off := w&0x1F, w>>5&0x1F, w>>10&0xFFF
+			switch {
+			case part == 32 && rn == 0:
+				part = rt
+			case part != 32 && rn == part && off == 0:
+				owner = true
+			case owner && rn == part && rt == 0:
+				field = true
+			}
+		}
+		if !field {
+			continue
+		}
+		if found != 0 {
+			return 0
+		}
+		found = pc
+	}
+	return found
 }
 
 func (s *strippedIdx) passesArg2Immediate(fn uint64, maxInsns int) bool {

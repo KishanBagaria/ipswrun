@@ -223,6 +223,13 @@ func (m *Image) DeviceTree() ([]byte, error) {
 	return m.firmware("DeviceTree", "device tree", maxDeviceTreeSize)
 }
 
+// TXM is the Trusted Execution Monitor Device boots with, where its kernel has one.
+func (m *Image) TXM() ([]byte, error) {
+	return m.firmware("Ap,TrustedExecutionMonitor", "trusted execution monitor", maxTXMSize)
+}
+
+const maxTXMSize = 16 << 20
+
 // ChipBoard is the chip and board the restore image's manifest names for Device: what the boot loader
 // puts in the device tree's /chosen as chip-id and board-id (on a Mac15,9, 0x6031 and 0x46, as its
 // manifest has). Zero for each is a manifest that names none, or several.

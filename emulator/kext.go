@@ -198,9 +198,12 @@ type kextHost struct {
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
 	matchHandler      uint64
-	interestHandler   uint64 // the handler they are registered with
-	amfiAsked         bool   // AMFI was loaded and started for the kernel's own asking (see amfiFor)
-	credLabelAt       uint64 // where in a credential its label is, as AMFI reads it
+	interestHandler   uint64   // the handler they are registered with
+	txm               *txmHost // the release's Trusted Execution Monitor, once loaded (txm.go)
+	txmErr            error    // why there is none, on a kernel that has one
+	codeSigningConfig uint32   // the policy the kernel made of what TXM said
+	amfiAsked         bool     // AMFI was loaded and started for the kernel's own asking (see amfiFor)
+	credLabelAt       uint64   // where in a credential its label is, as AMFI reads it
 	credLabelRead     bool
 	eventSources      []uint64 // the sources added to a work loop that it has to run
 	workToDo          bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
@@ -464,6 +467,19 @@ func (h kextHooks) interrupt(number uint32) {
 		k.trapPC = pc
 		k.trapErr = fmt.Sprintf("kext trapped/undefined instruction %#08x at %s", insn, k.describeAddr(pc))
 		k.uc.stop()
+	case 2: // SVC
+		// The call is the instruction before, on a CPU that has gone past it when it says so.
+		if at := pc - 4; k.txm.contains(at) && k.u32(at)&0xFFE0001F == 0xD4000001 {
+			k.trapKind, k.trapPC, k.trapNextPC = kextTrapInsn, at, pc
+			if k.txmCall(k.u32(at) >> 5 & 0xFFFF) {
+				k.trapKind = kextTrapReturn
+			}
+			k.uc.stop()
+			return
+		}
+		k.trapKind, k.trapPC = kextTrapFault, pc
+		k.trapErr = fmt.Sprintf("kext SVC at %s", k.describeAddr(pc))
+		k.uc.stop()
 	case 4: // EXCP_DATA_ABORT (Unicorn MMU translation/address-size fault, e.g. smr_hash 0x00ff_xxxx)
 		if k.stripTaggedBaseReg(pc, 0, false, 0) {
 			k.trapKind = kextTrapInsn
@@ -680,6 +696,12 @@ func (m *Machine) ensureKext(p *Process) *kextHost {
 	}
 	if p != nil {
 		p.note("  kext host initialized (%s, %d symbols, %d KPI hooks)", k.modeName(), len(k.symByName), len(k.traps))
+		switch {
+		case k.txm != nil && k.txmErr == nil:
+			p.note("  TXM started; the kernel's code signing policy is %#x", k.codeSigningConfig)
+		case k.txmErr != nil:
+			p.note("  no code signing policy: %v", k.txmErr)
+		}
 	}
 	return k
 }

@@ -125,6 +125,8 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiCurrentProc":                      kpiCurrentProc,
 	"kpiCurrentTask":                      kpiCurrentTask,
 	"kpiTXMConfiguration":                 kpiTXMConfiguration,
+	"kpiTXMEnter":                         kpiTXMEnter,
+	"kpiTXMPhysical":                      kpiTXMPhysical,
 	"kpiKernelSysctlByName":               kpiKernelSysctlByName,
 	"kpiCommpagePrivAddress":              kpiCommpagePrivAddress,
 	"kpiVnodeOpen":                        kpiVnodeOpen,
@@ -598,6 +600,8 @@ type kextHostSnap struct {
 	Labels            map[uint64]map[uint32]uint64
 	Interests         []snapKextInterest
 	CredLabelAt       uint64
+	TXM               *snapTXM
+	TXMErr            string
 	CredLabelRead     bool
 	MatchHandler      uint64
 	InterestHandler   uint64
@@ -703,6 +707,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		ResourcesWorkLoop:  k.resourcesWorkLoop,
 		RootNub:            k.rootNub,
 		CredLabelAt:        k.credLabelAt,
+		TXM:                k.txm.snap(),
+		TXMErr:             errText(k.txmErr),
 		CredLabelRead:      k.credLabelRead,
 		MatchHandler:       k.matchHandler,
 		InterestHandler:    k.interestHandler,
@@ -1089,6 +1095,8 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		labels:             map[uint64]map[uint32]uint64{},
 		interests:          map[uint64]*kextInterest{},
 		credLabelAt:        ks.CredLabelAt,
+		txm:                ks.TXM.host(),
+		txmErr:             errFromText(ks.TXMErr),
 		credLabelRead:      ks.CredLabelRead,
 		matchHandler:       ks.MatchHandler,
 		interestHandler:    ks.InterestHandler,

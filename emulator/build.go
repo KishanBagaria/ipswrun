@@ -794,6 +794,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Drivers:         run.Drivers,
 		Hooks:           run.Hooks,
 		DeviceTree:      image.DeviceTree,
+		TXM:             image.TXM,
 		ChipBoard:       image.ChipBoard,
 		KernelCache:     image.KernelCache,
 		KernelReading:   image.KernelReading,

@@ -7,6 +7,14 @@ import (
 	"github.com/blacktop/go-macho"
 )
 
+// sptmKernel is as much of a kernel as says it is for a machine with the page table monitor.
+func sptmKernel() *macho.File {
+	f, s := &macho.File{}, &macho.Segment{}
+	s.Name, s.Memsz = "__DATA_SPTM", pageSize
+	f.Loads = append(f.Loads, s)
+	return f
+}
+
 func TestKextCodeSigningMonitor(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)

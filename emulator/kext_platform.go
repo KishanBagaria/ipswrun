@@ -62,6 +62,72 @@ func (k *kextHost) dtGlobals(fn uint64, maxInsns int) []dtGlobal {
 	return out
 }
 
+// unnamedSecureDT is findSecureDT's for a kernel without names. IODeviceTreeAlloc is the function
+// that makes the IODeviceTree plane and looks up /chosen/memory-map, with SecureDTLookupEntry,
+// for its DeviceTree. The lookup asks whether there is a tree (DTInitialized, the first 32-bit
+// global it reads), starts at the root when it is given no node (a csel of x0 and DTRootNode), and
+// keeps within the tree (DTEnd, the one other global it reads by then).
+func (k *kextHost) unnamedSecureDT(kern *macho.File) (dt secureDT, alloc uint64, ok bool) {
+	planes, trees := k.functionsNaming(kern, "IODeviceTree", 8), k.functionsNaming(kern, "DeviceTree", 8)
+	for _, fn := range k.functionsNaming(kern, "/chosen/memory-map", 8) {
+		if slices.Contains(planes, fn) && slices.Contains(trees, fn) {
+			if alloc != 0 {
+				return secureDT{}, 0, false
+			}
+			alloc = fn
+		}
+	}
+	if alloc == 0 {
+		return secureDT{}, 0, false
+	}
+	var lookup, x1 uint64
+	code := k.body(alloc)
+	for i := 0; i+1 < len(code) && lookup == 0; i++ {
+		pc := alloc + uint64(i*4)
+		if rd, page, ok := decodeADRP(pc, code[i]); ok && rd == 1 {
+			if ad, an, imm, ok := decodeADDImm(code[i+1]); ok && ad == 1 && an == 1 {
+				x1 = page + imm
+			}
+		} else if code[i]>>26 == 0x25 {
+			if x1 != 0 && k.cstr(x1) == "/chosen/memory-map" {
+				lookup = blTarget(pc, code[i])
+			}
+			x1 = 0
+		}
+	}
+	if lookup == 0 {
+		return secureDT{}, 0, false
+	}
+	var page, global [32]uint64
+	for i, w := range k.body(lookup) {
+		pc := lookup + uint64(i*4)
+		rt, rn := w&0x1F, w>>5&0x1F
+		if rd, p, ok := decodeADRP(pc, w); ok {
+			page[rd], global[rd] = p, 0
+			continue
+		}
+		switch {
+		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0 && dt.initialized == 0: // ldr w
+			dt.initialized = page[rn] + uint64(w>>10&0xFFF)*4
+		case w&0xFFC00000 == 0xF9400000 && page[rn] != 0 && dt.initialized != 0: // ldr x
+			at := page[rn] + uint64(w>>10&0xFFF)*8
+			global[rt] = at
+			if dt.root != 0 && at != dt.root && dt.end == 0 {
+				dt.end = at
+			}
+		case w&0xFFE0FC00 == 0x9A800000 && w>>16&0x1F == 0 && global[rn] != 0 && dt.root == 0: // csel xd, xroot, x0, eq
+			if w>>12&0xF != 0 {
+				return secureDT{}, 0, false
+			}
+			dt.root = global[rn]
+		}
+		if dt.end != 0 {
+			return dt, alloc, true
+		}
+	}
+	return secureDT{}, 0, false
+}
+
 // findSecureDT finds the kernel's device-tree globals in its own functions: what
 // SecureDTInitEntryIterator reads first (DTInitialized, 32-bit, then DTRootNode), the other
 // 64-bit global SecureDTGetProperty bounds its walk by (DTEnd), and the 64-bit global
@@ -69,7 +135,24 @@ func (k *kextHost) dtGlobals(fn uint64, maxInsns int) []dtGlobal {
 func (k *kextHost) findSecureDT() (secureDT, bool) {
 	iter, getProp, alloc := k.symByName["_SecureDTInitEntryIterator"], k.symByName["_SecureDTGetProperty"], k.symByName["__Z17IODeviceTreeAllocPv"]
 	if iter == 0 || getProp == 0 || alloc == 0 {
-		return secureDT{}, false
+		// A kernel with no names, where SecureDTInit(NULL, 0) is left out (below), needs no more.
+		if k.stripped == nil || !kernelUsesSPTM(k.kernFile) {
+			return secureDT{}, false
+		}
+		dt, alloc, ok := k.unnamedSecureDT(k.kernFile)
+		if !ok {
+			return secureDT{}, false
+		}
+		k.registerSymbol("__Z17IODeviceTreeAllocPv", alloc)
+		// It makes gIODTResolvers with zalloc_permanent_type: zalloc_permanent(zone, size, 7).
+		code := k.body(alloc)
+		for i := 2; i < len(code); i++ {
+			if code[i]>>26 == 0x25 && code[i-1] == 0x528000E2 && code[i-2]&0xFFE0001F == 0x52800001 {
+				k.patchAddr(blTarget(alloc+uint64(i*4), code[i]), "_zalloc_permanent", kpiZallocPermanent)
+				break
+			}
+		}
+		return dt, true
 	}
 	var dt secureDT
 	iterGlobals := k.dtGlobals(iter, 32)

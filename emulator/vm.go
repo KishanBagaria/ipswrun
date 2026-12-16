@@ -106,6 +106,7 @@ const (
 	vmSysCNTKCTL
 	vmSysIDAA64ISAR0
 	vmSysIDAA64PFR0
+	vmSysIDAA64PFR1
 )
 
 type vmExitKind uint8
@@ -450,7 +451,7 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 	vm.hostPage = uint64(os.Getpagesize())
 
 	mmfr0 := c0.be.getSys(vmSysIDAA64MMFR0)
-	vm.idRegs = map[[2]uint32]uint64{{7, 0}: mmfr0, {6, 0}: c0.be.getSys(vmSysIDAA64ISAR0), {4, 0}: c0.be.getSys(vmSysIDAA64PFR0)}
+	vm.idRegs = map[[2]uint32]uint64{{7, 0}: mmfr0, {6, 0}: c0.be.getSys(vmSysIDAA64ISAR0), {4, 0}: c0.be.getSys(vmSysIDAA64PFR0), {4, 1}: c0.be.getSys(vmSysIDAA64PFR1)}
 	tcr, ipaLimit, gran16, ok := stage1Config(vm.host.ipaBits(), mmfr0, vmRAMBase, runtime.GOOS == "darwin")
 	if !ok {
 		return fmt.Errorf("virtualization: 4 KiB Stage-1 granule or %d-bit IPA space is unsupported", vm.host.ipaBits())

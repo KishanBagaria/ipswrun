@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 766 sites across 129 files |
-| Structured `// limit(...)` annotations | 292 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 771 sites across 130 files |
+| Structured `// limit(...)` annotations | 294 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -188,6 +188,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
+| [`emulator/txm.go`](emulator/txm.go) | 5 | stopKind |
 | [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -522,7 +523,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `kpiTXMConfiguration` | `stopKind` | kext code_signing_configuration needs the runtime policy of the code signing monitor |
+| `kpiTXMConfiguration` | `stopKind` | kext code_signing_configuration needs the runtime policy of the code signing monitor (%v) |
 
 </details>
 
@@ -1895,6 +1896,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/txm.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.startCodeSigning` | `stopKind` | kext host: TXM started and registered no table of calls for the kernel |
+| `kextHost.txmCall` | `stopKind` | kext host: TXM registers a second table of calls for the kernel |
+| `kextHost.txmCall` | `stopKind` | kext host: TXM's call %#x (svc %#x) of the page table monitor, with %#x, %#x, %#x, %#x |
+| `kpiTXMEnter` | `stopKind` | kext host: the kernel calls TXM, which has not started |
+| `kpiTXMPhysical` | `stopKind` | kext host: the kernel asks for the physical address of %#x, which is no page of TXM's |
+
+</details>
+
+<details>
 <summary><code>emulator/udp.go</code> (27)</summary>
 
 | Function | Kind | Message |
@@ -2088,6 +2102,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Kept work queue requests are served by the next turn's threads, not by the returning thread itself, and without the constrained and cooperative pools' admission checks. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
+| `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |
+| `diverge` | [`emulator/txm.go`](emulator/txm.go) | TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |

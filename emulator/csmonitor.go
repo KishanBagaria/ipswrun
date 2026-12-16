@@ -50,11 +50,12 @@ func (m *Machine) codeSigningMonitor() (uint32, bool) {
 	return le.Uint32(raw), true
 }
 
-// The two outputs are optional. The runtime policy depends on the
+// kpiTXMConfiguration stands in for code_signing_configuration where TXM could not be started
+// (k.txmErr). The two outputs are optional. The runtime policy depends on the
 // monitor's boot configuration and cannot be inferred from its type.
 func kpiTXMConfiguration(k *kextHost) {
 	if k.x(1) != 0 {
-		stopKind(StopUnimplemented, "kext code_signing_configuration needs the runtime policy of the code signing monitor\n%s", k.backtrace())
+		stopKind(StopUnimplemented, "kext code_signing_configuration needs the runtime policy of the code signing monitor (%v)\n%s", k.txmErr, k.backtrace())
 	}
 	if out := k.x(0); out != 0 {
 		// Only installed for a confirmed TXM kernel. Restored traps

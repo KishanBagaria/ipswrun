@@ -863,6 +863,7 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 	if k.stripped != nil {
 		k.stripped.initMACPolicies()
 	}
+	k.startCodeSigning(kern)
 
 	loadModule := func(sub *macho.File, name string, afterInit func()) error {
 		k.inited[name] = true

@@ -40,7 +40,8 @@ typedef enum {
     IPSWRUN_KVM_SYS_ID_AA64MMFR0_EL1,
     IPSWRUN_KVM_SYS_CNTKCTL_EL1,
     IPSWRUN_KVM_SYS_ID_AA64ISAR0_EL1,
-    IPSWRUN_KVM_SYS_ID_AA64PFR0_EL1
+    IPSWRUN_KVM_SYS_ID_AA64PFR0_EL1,
+    IPSWRUN_KVM_SYS_ID_AA64PFR1_EL1
 } ipswrun_kvm_sysreg;
 
 int ipswrun_kvm_setup_worker(int *kick_signal_out);

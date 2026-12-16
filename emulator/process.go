@@ -370,6 +370,8 @@ type Config struct {
 	// DeviceTree reads the device's flattened device tree, which is what the I/O Registry holds;
 	// with none, the registry is not there to ask. It is read when a guest first asks.
 	DeviceTree func() ([]byte, error)
+	// TXM reads the Trusted Execution Monitor the device boots with (txm.go); nil where there is none.
+	TXM func() ([]byte, error)
 	// ChipBoard is the chip and board the device tree's /chosen is given (chip-id and board-id),
 	// zero for one not known.
 	ChipBoard func() (chip, board uint32, err error)

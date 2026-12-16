@@ -4,9 +4,6 @@ package emulator
 
 func (k *kextHost) hookKernelFacts() {
 	k.sizeVnodes()
-	if kernelUsesSPTM(k.kernFile) {
-		k.patchSymbol("_code_signing_configuration", kpiTXMConfiguration)
-	}
 	k.patchSymbol("_kernel_sysctlbyname", kpiKernelSysctlByName)
 	k.patchSymbol("__get_commpage_priv_address", kpiCommpagePrivAddress)
 	k.patchSymbol("_vnode_open", kpiVnodeOpen)
