@@ -1403,8 +1403,8 @@ func (p *Process) registryBinWithoutBuffer(object kernelObject, id uint32, body 
 	if len(withBuffer) == 24 { // 2878 has nothing after the header, not even NDR, as MIG lays out a request of no arguments
 		withBuffer = append(withBuffer, ndr...)
 	}
-	withBuffer = append(withBuffer, make([]byte, 16)...) // buf 0, bufsize 0
-	le.PutUint32(withBuffer[4:], uint32(len(withBuffer)))                    // msgh_size
+	withBuffer = append(withBuffer, make([]byte, 16)...)  // buf 0, bufsize 0
+	le.PutUint32(withBuffer[4:], uint32(len(withBuffer))) // msgh_size
 	reply, ok := object.request(p, id+10, withBuffer)
 	if !ok || reply.none || reply.refused != 0 || !reply.complex {
 		return reply, ok // not known, or an error
