@@ -76,12 +76,7 @@ func migTaskSetSpecialPort(p *Process, body []byte) migReply {
 	default:
 		return migCode(kernInvalidArg)
 	}
-	if p.special == nil {
-		p.special = map[int32]specialPort{}
-	}
-	if p.special[which] = (specialPort{to}); which == 4 && name == bootstrapPort {
-		delete(p.special, which) // launchd's again, which is what it has when nothing was set
-	}
+	p.keepSpecial(which, to, name == bootstrapPort)
 	return migCode(0)
 }
 

@@ -241,8 +241,9 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 	var policy uint32
 	var kind uint32 // psa_apptype: the kind of process to start it as, if one is said
 	var actions []byte
+	var ports []portAction
 	if a[2] != 0 {
-		desc := p.read(a[2], 32)
+		desc := p.read(a[2], 48)
 		if size, attr := le.Uint64(desc), le.Uint64(desc[8:]); attr != 0 && size >= 2 {
 			flags = uint16(p.u32(attr))
 			if size >= 36 { // psa_pcontrol
@@ -260,6 +261,10 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 				p.unimplemented("posix_spawn with file actions laid out another way", a)
 				return -eINVAL
 			}
+		}
+		var errno int64
+		if ports, errno = p.readPortActions(le.Uint64(desc[32:]), le.Uint64(desc[40:]), a); errno != 0 {
+			return errno
 		}
 	}
 	// The kinds a job of launchd's is of and an app with no face, each measured to be started
@@ -309,7 +314,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 			if kind != 0 {
 				p.kind, p.kindUnknown = kind, ""
 			}
-			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, group, ownGroup, raising, policy); errno != 0 {
+			if errno := p.execWith(abs, cwd, image, argv, env, actions, ports, flags, sigdefault, sigmask, group, ownGroup, raising, policy); errno != 0 {
 				p.kind, p.kindUnknown = was, why
 				t.answer = &result{x0: uint64(-errno), carry: true}
 				t.wake()
@@ -326,7 +331,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		return -ePERM
 	}
 	p.m.deferred = append(p.m.deferred, func() {
-		child, errno := p.spawn(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, raising)
+		child, errno := p.spawn(abs, cwd, image, argv, env, actions, ports, flags, sigdefault, sigmask, raising)
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
@@ -351,7 +356,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 }
 
 // spawn makes the process, or returns the error it could not be started for.
-func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask uint32, raising *Owner) (*Process, int64) {
+func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actions []byte, ports []portAction, flags uint16, sigdefault, sigmask uint32, raising *Owner) (*Process, int64) {
 	if p.processLimitReached() {
 		return nil, -eAGAIN
 	}
@@ -370,6 +375,11 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	p.keepIgnored(child, sigdefault)
 	child.current.sigmask = sigmask
 	if errno := child.inherit(p, actions, flags&spawnCloexecDefault != 0); errno != 0 {
+		p.m.discard(child)
+		return nil, errno
+	}
+	p.startSpecial(child)
+	if errno := p.doPortActions(child, ports); errno != 0 {
 		p.m.discard(child)
 		return nil, errno
 	}
@@ -720,7 +730,7 @@ func sysExecve(p *Process, a []uint64) int64 {
 
 // exec puts a new process in the place of p in the machine.
 func (p *Process) exec(abs string, image []byte, argv, env []string, raising *Owner) int64 {
-	return p.execWith(abs, p.cwd, image, argv, env, nil, 0, 0, p.current.sigmask, 0, false, raising, 0)
+	return p.execWith(abs, p.cwd, image, argv, env, nil, nil, 0, 0, p.current.sigmask, 0, false, raising, 0)
 }
 
 // execInheritedCSFlags translates sticky CS_EXEC_SET_* flags from a parent/prior image into
@@ -750,7 +760,7 @@ func execInheritedCSFlags(from uint32) uint32 {
 
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
 // image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, pgroup, and setsid.
-func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask, group uint32, ownGroup bool, raising *Owner, policy uint32) int64 {
+func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, ports []portAction, flags uint16, sigdefault, sigmask, group uint32, ownGroup bool, raising *Owner, policy uint32) int64 {
 	closeAll, setPgroup, setSID := flags&spawnCloexecDefault != 0, flags&spawnSetPgroup != 0, flags&spawnSetSID != 0
 	p.quiesce(true)
 	m := p.m
@@ -794,6 +804,11 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 			m.discard(next)
 			return errno
 		}
+	}
+	p.startSpecial(next) // a new task, made from this one
+	if errno := p.doPortActions(next, ports); errno != 0 {
+		m.discard(next)
+		return errno
 	}
 	next.execIDs(flags, raising)
 	if err := next.load(argv, env); err != nil {
@@ -1315,8 +1330,9 @@ func (p *Process) fork() *Process {
 	child.parent, child.ppid, child.pgroup = p, p.pid, p.group()
 	child.lineage = m.descend(p.lineage, p.uuid)
 	child.cwd, child.brk = p.workingDirectory(), p.brk
-	child.special, child.restartable = maps.Clone(p.special), p.restartable // from the source: a copy has what the task had the kernel keep
-	if p.ring != nil {                                                      // its ring is the copy of the parent's, where the parent's is, as measured
+	p.startSpecial(child)
+	child.restartable = p.restartable // from the source: a copy has the stretches the task had the kernel keep
+	if p.ring != nil {                // its ring is the copy of the parent's, where the parent's is, as measured
 		ring := *p.ring
 		child.ring = &ring
 	}

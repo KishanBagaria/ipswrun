@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "with its parent's set to a port of the parent's: started; that port hears a message, the program's\na copy of it that becomes the program: that port hears a message, the program's\na copy of it that becomes the program by posix_spawn: that port hears a message, the program's\nwith another named for it: 0, started; the one named hears a message, the program's, the parent's nothing (0x10004003)\nwith a name that is no right named for it: Invalid argument\nwith none named for it: started\nwith a port of the parent's and none watched for its importance: 0, started; it hears a message, the program's\nwith a name that is no right watched: Invalid argument\nwith 128 watched: 0, started; with 129: 22, started\nthe debugger's port of a program started: a port; set to a port of its own: 0, and then a port\na program it starts: started; that port hears nothing (0x10004003)\na copy of it: that port hears nothing (0x10004003); and from the program it becomes, nothing (0x10004003)\nwith none of its own (0), a program started with that port named for the debugger's: 0, started; it hears nothing (0x10004003)\n",
+  "version": "27.2.1"
+}

@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 126 files |
-| Structured `// limit(...)` annotations | 285 |
-| Source-comment epistemic caveats | 168 (72 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 760 sites across 127 files |
+| Structured `// limit(...)` annotations | 286 |
+| Source-comment epistemic caveats | 170 (74 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -176,6 +176,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
+| [`emulator/spawnports.go`](emulator/spawnports.go) | 5 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
@@ -1729,6 +1730,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/spawnports.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.doPortActions` | `unimplemented` | posix_spawn naming a port of the kernel's or a dead one in a port action |
+| `Process.doPortActions` | `unimplemented` | posix_spawn naming a semaphore in a port action |
+| `Process.doPortActions` | `unimplemented` | posix_spawn setting a special port to MACH_PORT_DEAD |
+| `Process.readPortActions` | `unimplemented` | posix_spawn setting special port %d |
+| `Process.readPortActions` | `unimplemented` | posix_spawn with a port action of kind %d |
+
+</details>
+
+<details>
 <summary><code>emulator/syscalls_extra.go</code> (6)</summary>
 
 | Function | Kind | Message |
@@ -2036,6 +2050,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
+| `diverge` | [`emulator/spawnports.go`](emulator/spawnports.go) | Ports watched for a task's importance are checked and not kept: threads have no priorities here, and so a POSIX_SPAWN_SETEXEC with watched ports by a task that still has a boost from its own is not EINVAL, as the source has it. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest TCP delivers data and ACK wakeups synchronously. Native SIGIO can arrive later and coalesce differently. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest loopback completes both sides of the handshake synchronously. Native TCP_PEER_PID can briefly return EHOSTUNREACH before the server PCB is visible. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
@@ -2253,7 +2268,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (72)</summary>
+<summary>From XNU source (unmeasured) (74)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2311,7 +2326,9 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/spawn.go`](emulator/spawn.go) | From the source (exec_handle_sugid) and not measured: where one bit does raise, the other is taken too, though by itself it would change nothing. |
 | [`emulator/spawn.go`](emulator/spawn.go) | a script's bits are not taken: from the source (kern.sugid_scripts is 0) |
 | [`emulator/spawn.go`](emulator/spawn.go) | from the source and not measured: a program is found as any name is |
-| [`emulator/spawn.go`](emulator/spawn.go) | from the source: a copy has what the task had the kernel keep |
+| [`emulator/spawn.go`](emulator/spawn.go) | from the source: a copy has the stretches the task had the kernel keep |
+| [`emulator/spawnports.go`](emulator/spawnports.go) | doPortActions does to next what the port actions of p's start of it say, in their order, each name being one of p's: a special port is set to a right to send, to none, or back to launchd's; a name that is no right to send is EINVAL… |
+| [`emulator/spawnports.go`](emulator/spawnports.go) | readPortActions reads a start's port actions, `size` bytes at `at`, checked as XNU's posix_spawn and exec_handle_port_actions check them before they are done: a block that is smaller than one action, larger than a page or not the size its… |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | An iPhone's kernel is built without audit (ENOSYS, from the source). |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | From the source, not measured (to ask would be to set them): the flavours that set a coalition's name and its efficiency are of the kind that is ended together, which the first is not (EINVAL). |
 | [`emulator/sysvsem.go`](emulator/sysvsem.go) | from the source, not measured |
