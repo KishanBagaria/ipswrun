@@ -394,6 +394,12 @@ func (p *Process) kevents(q *kqueue, a []uint64) int64 {
 func (p *Process) change(q *kqueue, changes []kevent) {
 	for _, c := range changes {
 		p.note("  kevent on %#x: filter %d ident %#x flags %#x qos %#x fflags %#x data %#x", q.id, c.filter, c.ident, c.flags, c.qos, c.fflags, uint64(c.data))
+		if c.flags&evVanished != 0 && c.flags&(evAdd|dispatched) != evAdd|dispatched {
+			// To be told that what is watched goes is asked only as libdispatch adds a note, of
+			// any filter (xnu's kevent_register, and measured, tests/kernel/io/kqvanish.c).
+			q.refuse(c, eINVAL)
+			continue
+		}
 		switch c.filter {
 		case filterTimer:
 			p.changeTimer(q, c)

@@ -443,6 +443,7 @@ appdefault	tests/kernel/system	macos,ios
 kqlater	tests/kernel/io	macos,ios
 kqdefer	tests/kernel/io	macos,ios
 kqdefer2	tests/kernel/io	macos,ios
+kqvanish	tests/kernel/io	macos,ios
 ifmark	tests/kernel/sockets	macos
 ifmarkroot	tests/kernel/sockets	macos	--root
 defif	tests/kernel/sockets	macos

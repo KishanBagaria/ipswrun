@@ -253,6 +253,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 }
 
 func (p *Process) registerNote(q *userKqueue, c kevent) int64 {
+	if c.flags&evVanished != 0 && c.flags&(evAdd|dispatched) != evAdd|dispatched {
+		// To be told that what is watched goes is asked only as libdispatch adds a note, of any
+		// filter (xnu's kevent_register, and measured, tests/kernel/io/kqvanish.c).
+		return -eINVAL
+	}
 	if c.filter == filterMachport {
 		c.ident = uint64(uint32(c.ident)) // mach_port_name_t is 32-bit, as measured on macOS 27.2.1
 	}
@@ -296,7 +301,7 @@ func (p *Process) registerNote(q *userKqueue, c kevent) int64 {
 		}
 		// That it is to be told when what it watches goes (EV_VANISHED) is a request, not a flag
 		// its events carry (xnu's kevent_register, and measured, tests/kernel/io/kqlater.c).
-		vanish := c.flags&evVanished != 0 && c.flags&dispatched == dispatched
+		vanish := c.flags&evVanished != 0
 		c.flags &^= evVanished
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0, vanish: vanish}
 		if c.filter == filterMachport {

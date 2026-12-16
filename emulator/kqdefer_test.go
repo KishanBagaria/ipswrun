@@ -119,6 +119,10 @@ func TestWorkloopDeferredDelete(t *testing.T) {
 		if errno := answer(kevent{ident: 11, filter: filterUser, flags: evAdd | evDelete}); errno != 0 {
 			t.Fatalf("soft delete: %d", errno)
 		}
+		// EV_VANISHED other than as libdispatch adds a note is EINVAL.
+		if errno := answer(kevent{ident: 11, filter: filterUser, flags: evAdd | evVanished}); errno != eINVAL {
+			t.Fatalf("EV_VANISHED without EV_DISPATCH2: %d", errno)
+		}
 	})
 }
 
