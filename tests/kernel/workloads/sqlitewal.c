@@ -37,8 +37,11 @@ int main(int argc, char **argv) {
 	// The other process is started and not forked: in a copy of this one SQLite's log of what went
 	// wrong ended it by signal 11 in a third of the runs on a Mac (27.3).
 	pid_t child;
-	posix_spawn(&child, argv[0], NULL, NULL, (char *[]){argv[0], path, NULL}, environ);
-	waitpid(child, NULL, 0);
+	int spawned = posix_spawn(&child, argv[0], NULL, NULL, (char *[]){argv[0], path, NULL}, environ);
+	if (spawned)
+		printf("[posix_spawn: %s]\n", strerror(spawned));
+	else
+		waitpid(child, NULL, 0);
 	sqlite3_exec(a, "SELECT count(*) FROM t", count_cb, &n, NULL);
 	printf("after it the first counts %d", n);
 	int logged = -1, kept = -1;

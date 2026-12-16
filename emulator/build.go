@@ -578,24 +578,30 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		return named, err
 	}
-	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+	selected := slices.Clone(run.OnDemand)
 	if !cache.Platform.Embedded() {
-		patterns = append(patterns, macOnDemand...)
+		selected = append(selected, macOnDemand...)
 		// Those whose own start asks the kernel for the chip's identity or for a device.
 		if run.hasIdentity(snap) && devicesModelled(image.Device()) {
-			patterns = append(patterns, macIdentityOnDemand...)
+			selected = append(selected, macIdentityOnDemand...)
 		}
 	}
-	// The daemons launchd listens at sockets for are those a pattern names by their label.
+	patterns := append(slices.Clone(selected), alwaysOnDemand...)
+	// The daemons launchd listens at sockets for are those the run or a Mac's own names by their
+	// label. With none named the build's jobs are not read for them: those of iOS 15 have
+	// variants that were not measured.
 	socketJobs := func() ([]SocketJob, error) {
+		if len(selected) == 0 {
+			return nil, nil
+		}
 		all, err := socketed()
-		var named []SocketJob
+		var jobs []SocketJob
 		for _, job := range all {
-			if slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
-				named = append(named, job)
+			if slices.ContainsFunc(selected, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+				jobs = append(jobs, job)
 			}
 		}
-		return named, err
+		return jobs, err
 	}
 	// Select launch event jobs by label, independently of Mach service lookup.
 	matchJobs := func() ([]MatchJob, error) {

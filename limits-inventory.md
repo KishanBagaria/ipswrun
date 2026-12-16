@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
 | Structured `// limit(...)` annotations | 312 |
-| Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2440,7 +2440,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (19)</summary>
+<summary>Unmeasured on iOS (20)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2451,6 +2451,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/bsd.go`](emulator/bsd.go) | As measured on macOS 27.2.1; of iOS and its kin, whose kernel has the same code for it and whose programs' signatures give it the same way, not measured. |
 | [`emulator/bsd.go`](emulator/bsd.go) | NOT MEASURED: what a device answers, and of which processes, is not known; this is what containermanagerd needs of its clients to give them their containers. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Of iOS it was not measured, and is left out. |
+| [`emulator/build.go`](emulator/build.go) | The daemons launchd listens at sockets for are those the run or a Mac's own names by their label. With none named the build's jobs are not read for them: those of iOS 15 have variants that were not measured. |
 | [`emulator/build.go`](emulator/build.go) | The platform the process is spawned as, which the kernel asks of only for a program that is iOS's own (xnu's exec_mach_imgact, read and not measured): such a program is not started here (see below). |
 | [`emulator/data.go`](emulator/data.go) | What an iPhone keeps of the same was not measured, and it is given none. |
 | [`emulator/gated.go`](emulator/gated.go) | sysPidHibernate is pid_hibernate, which a Mac's kernel has not: the call that is no call (ENOSYS, and SIGSYS to the thread first), as measured. An iPhone's kernel has it, and what it says there was not measured. |
