@@ -853,7 +853,8 @@ func (f *cacheFile) pread(p *Process, off, n uint64) ([]byte, int64) {
 		return f.cache.Pread(int64(min(off, 1<<62)), int64(min(n, 1<<40)))
 	})
 	if err != nil {
-		stopf("read %s: %v", f.path, err)
+		p.readFailed(fmt.Sprintf("read %s: %v", f.path, err), "EIO")
+		return nil, -eIO
 	}
 	return data, 0
 }
@@ -1908,7 +1909,7 @@ func (p *Process) systemFile(path string) SystemFile {
 	}
 	f, err := away(p.m.clock, func() (SystemFile, error) { return p.system(path) })
 	if err != nil {
-		stopf("%v", err)
+		readFails(eIO, "%v", err)
 	}
 	return f
 }
@@ -4888,7 +4889,7 @@ func (p *Process) dirNames(t target) ([]string, map[string]listedEntry, bool) {
 		}
 		names, err := away(p.m.clock, t.readDir)
 		if err != nil {
-			stopf("readdir %s: %v", t.path, err)
+			readFails(eIO, "readdir %s: %v", t.path, err)
 		}
 		return names, nil, true
 	}

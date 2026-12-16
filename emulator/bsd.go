@@ -170,6 +170,15 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 	defer func() {
 		p.checkProt = prev
 		if r := recover(); r != nil {
+			if s, ok := r.(stop); ok && s.errno != 0 && onFault < 0 { // a system call's (see readfail.go)
+				told := "EIO"
+				if s.errno != eIO {
+					told = "errno " + strconv.FormatInt(s.errno, 10)
+				}
+				p.readFailed(s.message, told)
+				result = -s.errno
+				return
+			}
 			if _, ok := r.(fault); !ok {
 				panic(r)
 			}
@@ -431,13 +440,13 @@ func (p *Process) bsd(n int64) {
 		return
 	}
 	if changed != nil {
-		changed(r)
+		p.unlessReadFails(func() { changed(r) })
 	}
 	if r >= 0 && len(p.m.pathJobs) > 0 {
-		p.m.pathsNamed(base, args) // launchd sees a path it keeps a job alive by
+		p.unlessReadFails(func() { p.m.pathsNamed(base, args) }) // launchd sees a path it keeps a job alive by
 	}
 	if watched != nil {
-		watched(r)
+		p.unlessReadFails(func() { watched(r) })
 	}
 	if p.prefixRefused != 0 { // a path it was given is refused by the prefix it was given with (see resolveprefix.go)
 		if r >= 0 {

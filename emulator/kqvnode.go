@@ -461,9 +461,9 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 	saved := p.pathWalk
 	restore := func() { p.pathWalk = saved }
 	defer restore()
-	defer func() { // an argument that is nowhere is the call's to refuse
+	defer func() { // an argument that is nowhere, or a name that cannot be read, is the call's to refuse
 		if r := recover(); r != nil {
-			if _, is := r.(fault); !is {
+			if !callsOwn(r) {
 				panic(r)
 			}
 			after = nil

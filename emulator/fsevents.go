@@ -686,9 +686,9 @@ func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 // changing is a call about to be made while something watches the files' changes: what is
 // to be done once it has been.
 func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
-	defer func() { // an argument that is nowhere is the call's to refuse
+	defer func() { // an argument that is nowhere, or a name that cannot be read, is the call's to refuse
 		if r := recover(); r != nil {
-			if _, is := r.(fault); !is {
+			if !callsOwn(r) {
 				panic(r)
 			}
 			after = nil

@@ -127,7 +127,8 @@ func (p *Process) fileToRunAt(abs string, links int) ([]byte, int64) {
 		data, dir, err := away3(p.m.clock, func() ([]byte, bool, error) { return p.m.cfg.Program(abs) })
 		switch {
 		case err != nil:
-			stopf("read %s: %v", abs, err)
+			p.readFailed(fmt.Sprintf("read %s: %v", abs, err), "EIO")
+			return nil, -eIO
 		case dir:
 			return nil, -eACCES
 		case data == nil:

@@ -232,6 +232,10 @@ type (
 		call    string
 		where   string
 		proc    *Process
+
+		// errno, of a read of the release's files that failed (see readfail.go), is what the
+		// system call it was made in fails with; the run stops only if none was.
+		errno int64
 	}
 	fault struct{ message string }
 )
@@ -508,6 +512,7 @@ type Process struct {
 	stopped, stopTold, continued bool
 	stopSignal                   uint64
 	pastEnd                      bool                                 // the fault being taken is of a page past the end of a mapped file
+	pageFailed                   string                               // the fault being taken is of a page of a file that could not be read: why
 	controlt                     bool                                 // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
 	detached                     bool                                 // it had launchd move it to the background's session (see routineSession)
 	demanded                     bool                                 // launchd started this job from its plist
@@ -1315,21 +1320,46 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			a += pageSize
 			continue
 		}
-		b := a
-		for ; b < b1 && !p.isMapped(b); b += pageSize {
-			if source == namedPage || source == ownedPage {
-				r.shared.owner.fault(p, r.off+(b-r.start), writing)
+		b := b1
+		// What a file's pages hold is read before they are the process's: a read that fails
+		// leaves them out (see readfail.go).
+		var fileData []byte
+		if r.kind == fileRegion && r.file != nil {
+			for b = a; b < b1 && !p.isMapped(b); b += pageSize {
 			}
-			p.enterPage(b/pageSize, source)
-			if b/pageSize == addr/pageSize {
-				delete(p.along, b/pageSize)
+			o := r.off + (a - r.start)
+			var err error
+			fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
+			if page := addr &^ (pageSize - 1); err != nil && page >= a && page < b && b-a > pageSize {
+				// The pages read along with the one touched are left for faults of their own.
+				a, b, o = page, page+pageSize, r.off+(page-r.start)
+				fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
+			}
+			switch page := addr &^ (pageSize - 1); {
+			case err != nil && page >= a && page < b:
+				p.pageFailed = fmt.Sprintf("page in %s: %v", r.name, err)
+				return false
+			case err != nil: // only pages read along with the one touched
+				a = b
+				continue
+			}
+		}
+		c := a
+		for ; c < b && !p.isMapped(c); c += pageSize {
+			if source == namedPage || source == ownedPage {
+				r.shared.owner.fault(p, r.off+(c-r.start), writing)
+			}
+			p.enterPage(c/pageSize, source)
+			if c/pageSize == addr/pageSize {
+				delete(p.along, c/pageSize)
 			} else {
 				if p.along == nil {
 					p.along = map[uint64]struct{}{}
 				}
-				p.along[b/pageSize] = struct{}{}
+				p.along[c/pageSize] = struct{}{}
 			}
 		}
+		b = c
 		prot := p.pageProt(a/pageSize, r.prot())
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
@@ -1352,12 +1382,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			data = p.cachePages(a, b-a)
 		case fileRegion:
 			if o := r.off + (a - r.start); r.file != nil {
-				read = true
-				var err error
-				data, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
-				if err != nil {
-					stopf("page in %s: %v", r.name, err)
-				}
+				read, data = true, fileData
 			} else if o < uint64(len(r.data)) {
 				data = r.data[o:min(o+(b-a), uint64(len(r.data)))]
 			}
@@ -1386,8 +1411,13 @@ func (p *Process) unmapped(addr uint64, size int, writing bool) (ok bool) {
 			p.fault = fmt.Sprintf("access past the end of a mapped file %#x size %d", addr, size)
 			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
 		}
+		if why := p.pageFailed; why != "" { // a page that could not be read: SIGBUS (see readfail.go)
+			p.fault = fmt.Sprintf("%s at %#x size %d", why, addr, size)
+			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
+			p.readFailed(why, "SIGBUS")
+		}
 	}
-	p.pastEnd = false
+	p.pastEnd, p.pageFailed = false, ""
 	return ok
 }
 
@@ -1466,6 +1496,11 @@ func (p *Process) ensureProt(addr, n uint64, writing bool) {
 			}
 		}
 		if !p.isMapped(a) && !p.faultPage(a, writing) {
+			if why := p.pageFailed; why != "" { // EFAULT (see readfail.go)
+				p.pageFailed, p.pastEnd = "", false
+				p.readFailed(why, "EFAULT")
+				panic(fault{fmt.Sprintf("kernel access to guest memory %#x: %s", a, why)})
+			}
 			panic(fault{fmt.Sprintf("kernel access to unmapped guest memory %#x", a)})
 		}
 	}

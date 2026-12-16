@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 766 sites across 129 files |
 | Structured `// limit(...)` annotations | 291 |
-| Source-comment epistemic caveats | 171 (74 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2297,7 +2297,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (74)</summary>
+<summary>From XNU source (unmeasured) (75)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2345,6 +2345,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/procs.go`](emulator/procs.go) | From the source and not as it has it here: a process that has become another program is the newest on a Mac, and of those that have ended the last to end comes first; here each keeps the place it began in. |
 | [`emulator/procs.go`](emulator/procs.go) | One of the system's own that may read every task (ps and top, which are root's by their files' modes): from the source (task_for_pid_posix_check, and the policy for a port to read by), a Mac's own answer to them not being one that can be… |
 | [`emulator/procs.go`](emulator/procs.go) | Root on a Mac whose protection is off is given any process's, launchd's too; with it on that is for the system's own that may read every task, as spindump may, and is so here from the source, as of a port to read by (see sysTaskReadForPID). |
+| [`emulator/readfail.go`](emulator/readfail.go) | That is from the source and was not measured. |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | migVMInherit is mach_vm_inherit (4803): minherit by its Mach name. From the source and not measured: what it refuses is said as an argument that is none. |
 | [`emulator/reclaim.go`](emulator/reclaim.go) | In the order of the source: lengths of none, or more entries than the most, are KERN_INVALID_ARGUMENT; an iPhone's kernel has it turned off (from the source: not measured); more than 128 MB is KERN_NO_SPACE; a second ring is refused. On… |
 | [`emulator/semaphores.go`](emulator/semaphores.go) | A signal that is caught breaks the wait off (EINTR), whatever its handler says of calls being made again: measured of one that does not say so, and from the source of one that does. |

@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 
@@ -168,6 +169,20 @@ func (p *Process) share(addr, size uint64) *span {
 		maxProt &= r.maxProt()
 		at = r.end
 	}
+	// What of a file is to be shared is read first: a read that fails leaves the memory as it
+	// was, not shared (see readfail.go).
+	read := map[uint64][]byte{}
+	for a := start; a < start+size; a += pageSize {
+		if r := p.findRegion(a); r.kind == fileRegion && r.file != nil && !p.isMapped(a) {
+			o := r.off + (a - r.start)
+			data, err := away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(pageSize)) })
+			if err != nil {
+				p.readFailed(fmt.Sprintf("page in %s: %v", r.name, err), "not shared")
+				return nil
+			}
+			read[a] = data
+		}
+	}
 	s := p.m.newShared(size)
 	if s == nil {
 		return nil
@@ -195,11 +210,7 @@ func (p *Process) share(addr, size uint64) *span {
 				p.uc.memMapHost(a, s.data, offBase+(a-r.start), pageSize, r.prot())
 			} else if r.kind == fileRegion {
 				if o := r.off + (a - r.start); r.file != nil {
-					data, err := away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(pageSize)) })
-					if err != nil {
-						stopf("page in %s: %v", r.name, err)
-					}
-					copy(dst, data)
+					copy(dst, read[a])
 				} else if o < uint64(len(r.data)) {
 					copy(dst, r.data[o:min(o+pageSize, uint64(len(r.data)))])
 				}
