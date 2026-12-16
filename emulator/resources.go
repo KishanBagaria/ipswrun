@@ -539,7 +539,7 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 	}
 	// Where the kernelcache has no names, many of the kernel's functions are known by how IOSurface
 	// calls them (resolveIOSurfaceBundle), so it is loaded first. Every device loads it as it boots.
-	if k.stripped != nil && depth == 0 && id != namingBundle {
+	if k.isIOS && depth == 0 && id != namingBundle {
 		if err := k.loadBundle(namingBundle, depth+1); err != nil {
 			return fmt.Errorf("load %s for the kernel's names: %w", namingBundle, err)
 		}

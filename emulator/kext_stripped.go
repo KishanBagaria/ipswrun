@@ -203,6 +203,14 @@ func (s *strippedIdx) mapped4(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+3)/pageSize] != 0
 }
 
+// afterBTI is where fn's own code begins: after its bti c, if it has one.
+func (s *strippedIdx) afterBTI(fn uint64) uint64 {
+	if s.mapped4(fn) && s.u32(fn) == 0xD503245F {
+		return fn + 4
+	}
+	return fn
+}
+
 func (s *strippedIdx) mapped8(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+7)/pageSize] != 0
 }
@@ -1903,6 +1911,9 @@ func (s *strippedIdx) procUniqueIDKernproc(fn uint64) uint64 {
 			rt, at := s.loadsGlobal(pc)
 			if at == 0 {
 				continue
+			}
+			if !s.mapped4(pc + 8) {
+				return 0
 			}
 			if cmp := s.u32(pc + 8); cmp != 0xEB00001F|rt<<5 && cmp != 0xEB00001F|rt<<16 { // cmp with x0
 				return 0
@@ -4956,9 +4967,13 @@ func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
 	if fns := s.findStrFuncs(b, "%s called with NULL cred"); len(fns) == 1 {
 		s.k.registerSymbol("__Z17getOSEntitlementsP5ucred", fns[0])
 		for _, call := range s.scanFuncBLs(fns[0], 24) {
-			rd, page, adrp := decodeADRP(call.dst+4, s.u32(call.dst+4)) // after its bti c
-			load := s.u32(call.dst + 8)
-			_, tail, get := decodeBranch(call.dst+12, s.u32(call.dst+12))
+			at := s.afterBTI(call.dst)
+			if !s.mapped4(at) || !s.mapped4(at+8) {
+				continue
+			}
+			rd, page, adrp := decodeADRP(at, s.u32(at))
+			load := s.u32(at + 4)
+			_, tail, get := decodeBranch(at+8, s.u32(at+8))
 			if get = s.followStub(get); !adrp || !tail || load&0xFFC003FF != 0xB9400001|rd<<5 || !s.inKernelText(get) { // ldr w1
 				continue
 			}
@@ -4977,8 +4992,9 @@ func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
 func (s *strippedIdx) resolveROZoneCalls() {
 	found := map[string][]uint64{}
 	for _, fn := range s.kernB.funcs {
-		for i := uint64(4); i <= 56 && s.mapped4(fn+i+8); i += 4 {
-			w := s.u32(fn + i)
+		base := s.afterBTI(fn)
+		for i := uint64(4); i <= 56 && s.mapped4(base+i+8); i += 4 {
+			w := s.u32(base + i)
 			if w == 0xD503237F || isReturnInsn(w) {
 				break
 			}
@@ -4995,10 +5011,10 @@ func (s *strippedIdx) resolveROZoneCalls() {
 				continue
 			}
 			rd := w & 0x1F
-			if s.u32(fn+i+4)&0xFFFFFFE0 != 0xF9400400|rd<<5 { // ldr x, [x, #8]
+			if s.u32(base+i+4)&0xFFFFFFE0 != 0xF9400400|rd<<5 { // ldr x, [x, #8]
 				break
 			}
-			if bl, _, _ := decodeBranch(fn+i+8, s.u32(fn+i+8)); rd == 0 && bl {
+			if bl, _, _ := decodeBranch(base+i+8, s.u32(base+i+8)); rd == 0 && bl {
 				found["_zalloc_ro"] = append(found["_zalloc_ro"], fn)
 			} else if calls := s.scanFuncBLs(fn, 30); rd != 0 && len(calls) > 0 {
 				found["_zfree_ro"] = append(found["_zfree_ro"], fn)

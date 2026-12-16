@@ -24,6 +24,13 @@ func checkSymbols(t *testing.T, k *kextHost, want map[string]uint64) {
 }
 
 func TestStrippedROZoneCalls(t *testing.T) {
+	for _, bti := range []bool{false, true} {
+		testStrippedROZoneCalls(t, bti)
+	}
+}
+
+// testStrippedROZoneCalls has each function begin with a bti c before its pacibsp where bti.
+func testStrippedROZoneCalls(t *testing.T, bti bool) {
 	k := newTestKextHost(t, newProcess(t))
 	onMain(func() {
 		const (
@@ -44,9 +51,16 @@ func TestStrippedROZoneCalls(t *testing.T) {
 		// pacibsp; nop (3); cmn x2, #1; mov w4, #8; bl zalloc_ro_mut; ret
 		k.write(set, le32(0xD503237F, 0xD503201F, 0xD503201F, 0xD503201F, 0xB100045F, 0x52800104, blTo(set+24, mut), 0xD65F03C0))
 		k.write(other, le32(0xD503237F, 0x9BA92020, 0xF9400401, blTo(other+12, ext), 0xD65F03C0))
-		strippedTestIdx(k, page, alloc, free, set, other).resolveROZoneCalls()
+		start := func(fn uint64) uint64 { return fn }
+		if bti {
+			start = func(fn uint64) uint64 { return fn - 4 }
+			for _, fn := range []uint64{alloc, free, set, other} {
+				k.write(fn-4, le32(0xD503245F))
+			}
+		}
+		strippedTestIdx(k, page, start(alloc), start(free), start(set), start(other)).resolveROZoneCalls()
 		checkSymbols(t, k, map[string]uint64{
-			"_zalloc_ro": alloc, "_zfree_ro": free, "_zalloc_ro_clear": clear, "_zalloc_ro_mut": mut, "_mac_label_set": set,
+			"_zalloc_ro": start(alloc), "_zfree_ro": start(free), "_zalloc_ro_clear": clear, "_zalloc_ro_mut": mut, "_mac_label_set": start(set),
 		})
 	})
 }
@@ -112,6 +126,57 @@ func TestStrippedProcCalls(t *testing.T) {
 	})
 }
 
+// A load of a global in the last two instructions of the code is not taken for proc_uniqueid's,
+// whose next instruction compares it.
+func TestStrippedProcUniqueIDAtEnd(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		const page = kextImageBase + 0x80000
+		k.mapZero(page, pageSize, protAll)
+		fn := uint64(page + pageSize - 8)
+		k.write(fn, le32(0x90000008, 0xF9440108)) // adrp x8; ldr x8, [x8, #0x800]
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("the code's end stopped the search: %v", r)
+			}
+		}()
+		if got := strippedTestIdx(k, page, fn).procUniqueIDKernproc(fn); got != 0 {
+			t.Errorf("kernproc = %#x, want none", got)
+		}
+	})
+}
+
+// getOSEntitlements calls amfi_cslot_get, which loads AMFI's slot and goes on to mac_label_get,
+// with or without a bti c first.
+func TestStrippedAMFIBundle(t *testing.T) {
+	for _, bti := range []bool{false, true} {
+		k := newTestKextHost(t, newProcess(t))
+		onMain(func() {
+			const (
+				page  = kextImageBase + 0x80000
+				get   = page + 0x100
+				cslot = page + 0x200
+				label = page + 0x300
+			)
+			k.mapZero(page, pageSize, protAll)
+			// pacibsp; adr x0, its message; bl amfi_cslot_get; ret
+			k.write(get, le32(0xD503237F, 0x10000000, blTo(get+8, cslot), 0xD65F03C0))
+			at := uint64(cslot)
+			if bti {
+				k.write(at, le32(0xD503245F))
+				at += 4
+			}
+			// adrp x8; ldr w1, [x8, #0x800]; b mac_label_get
+			k.write(at, le32(0x90000008, 0xB9480101, 0x14000000|uint32(label-(at+8))/4))
+			k.write(label, le32(0xD65F03C0))
+			s := strippedTestIdx(k, page, get, cslot, label)
+			s.kernB.strXrefs = map[string][]uint64{"%s called with NULL cred": {get + 4}}
+			s.resolveAMFIBundle(s.kernB)
+			checkSymbols(t, k, map[string]uint64{"_amfi_mac_slot": page + 0x800, "_mac_label_get": label})
+		})
+	}
+}
+
 func TestStrippedSMRHashInit(t *testing.T) {
 	// pacibsp; nop; subs x8, x1, #1; clz x8, x8; ret, after a function that counts another's bits
 	code := le32(0xD503237F, 0xF1000448, 0xDAC01108, 0xD65F03C0, 0xD503237F, 0xD503201F, 0xF1000428, 0xDAC01108, 0xD65F03C0)
@@ -122,5 +187,21 @@ func TestStrippedSMRHashInit(t *testing.T) {
 	kb.code = append(code, code[16:]...)
 	if got := smrHashInit(kb); got != 0 {
 		t.Errorf("one of two functions of the same shape was taken for smr_hash_init: %#x", got)
+	}
+}
+
+// A kernel without names in which AMFI's calls were not found stops when entitlements are asked
+// for, also once it is restored from a snapshot, which keeps no index of it.
+func TestStrippedLabelEntitlementsUnfound(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	k.isIOS, k.inited[amfiBundle] = true, true
+	var caught any
+	onMain(func() {
+		defer func() { caught = recover() }()
+		k.labelEntitlements(p, 0)
+	})
+	if st, ok := caught.(stop); !ok || st.kind != StopUnimplemented {
+		t.Errorf("got %v, want a stop", caught)
 	}
 }
