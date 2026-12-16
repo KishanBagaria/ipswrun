@@ -161,6 +161,7 @@ Other sysctl differences:
   - On a fresh volume, `fileindexerd` still waits for Setup Assistant after [first-unlock and setup notifications](tests/survey/fileindexer.py) arrive through `notifyd`. Keybag unlock and indexing remain unverified.
   - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null/fallbacks.
   - **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; it runs only on `VirtualMac2,1` ([the I/O Registry](#the-io-registry)).
+  - **`keybagd`:** On `VirtualMac2,1` with `--identity` it is ended by signal 11 in libdispatch as it starts, so it is not started by default, as a Mac does at boot; a run that asks for `com.apple.mobile.keybagd.xpc` must name it (`--on-demand`).
 - **Spotlight (macOS 27.2.1):** With metadata services enabled, `mds` gets a bootstrap port for `_spotlight` but cannot find `com.apple.metadata.mdbulkimport` there. On `Macmini9,1`, Disk Arbitration finds no media for root, Data or Preboot. With FSKit and CoreServices active, `mdutil -s /` still reports an unknown indexing state after five seconds and `mdfind` misses TextEdit. Wildcard activation stopped at a mount update.
 
 ## Platforms, backends and image formats

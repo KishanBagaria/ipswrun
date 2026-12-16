@@ -2820,7 +2820,7 @@ var macIdentityOnDemand = []string{
 	"com.apple.PowerManagement.control",
 	"com.apple.pasteboard.1",
 	"com.apple.ctkd.*",
-	"com.apple.mobile.keybagd*",
+	"com.apple.mobile.keybagd.UserManager.xpc", // usermanagerd
 	"com.apple.secinitd",
 	"com.apple.trustd*",
 	"com.apple.mDNSResponder*",
