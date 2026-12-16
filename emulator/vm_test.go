@@ -393,3 +393,47 @@ func TestNativeSysRegTrapRoutesToInterrupt(t *testing.T) {
 		t.Fatalf("x0 = %#x, want 0x12345678", got)
 	}
 }
+
+// TestNativeProtectForgetsOnlyWhatChanged checks that a change of protection has the space's
+// translations forgotten only if a page's protection changed, and the instruction cache made
+// new only for a page made executable.
+func TestNativeProtectForgetsOnlyWhatChanged(t *testing.T) {
+	requireNative(t)
+	e, err := newVMEngine(testVMHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
+	ve := e.(*vmEngine)
+	ve.memMap(codeAddr, 2*pageSize, protRead|protWrite)
+	step := func(what string, prot uint32, wantTLB, wantICache bool) {
+		t.Helper()
+		tlb, ic := ve.tlbGen.Load(), ve.icacheGen.Load()
+		ve.memProtect(codeAddr, 2*pageSize, prot)
+		if got := ve.tlbGen.Load() != tlb; got != wantTLB {
+			t.Errorf("%s: translations forgotten %v, want %v", what, got, wantTLB)
+		}
+		if got := ve.icacheGen.Load() != ic; got != wantICache {
+			t.Errorf("%s: instruction cache made new %v, want %v", what, got, wantICache)
+		}
+	}
+	step("same protection", protRead|protWrite, false, false)
+	step("read-only", protRead, true, false)
+	step("made executable", protRead|4, true, true)
+	step("executable again", protRead|4, false, false)
+	step("executable and writable", protAll, true, false)
+	// One page of two changes: both are set, and the space forgets.
+	ve.memProtect(codeAddr, pageSize, protRead)
+	step("one page made executable", protRead|4, true, true)
+
+	// Code run after the change sees what the page holds.
+	ve.memProtect(codeAddr, pageSize, protAll)
+	ve.memWrite(codeAddr, le32(0xD2800540, 0xD503201F)) // mov x0, #42; nop
+	ve.memProtect(codeAddr, pageSize, protRead|4)
+	if err := ve.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := ve.reg(regX0); got != 42 {
+		t.Fatalf("x0 = %d, want 42", got)
+	}
+}

@@ -1510,28 +1510,43 @@ func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, pro
 	}
 }
 
+// memProtect sets the protection of mapped pages. Only a page whose protection changes has a
+// translation the TLB could hold stale, so only then are the space's translations forgotten (and
+// its other vCPUs made to leave it); and only a page made executable has the instruction cache
+// made new for it. Code written into a page that stayed executable was made new when written
+// (memWrite), or is the guest's to make new, as on a real machine.
 func (e *vmEngine) memProtect(addr, size uint64, prot uint32) {
 	first, count := vmPages(addr, size, "mem_protect")
 	e.memMu.Lock()
+	changed, madeExec := false, false
 	for vpn := first; vpn < first+count; vpn++ {
 		pg := e.pages[vpn]
 		if pg == nil {
 			e.memMu.Unlock()
 			stopf("virtualization mem_protect %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
 		}
+		if pg.prot == prot {
+			continue // a writable one is its own already: pointLocked allows no other
+		}
 		if prot&2 != 0 {
 			e.ownLocked(vpn, pg) // made writable: its own, before it can be written
 		}
+		if prot&4 != 0 && pg.prot&4 == 0 {
+			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+			madeExec = true
+		}
 		pg.prot = prot
 		e.pointLocked(vpn, pg)
-		if prot&4 != 0 {
-			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
-		}
+		changed = true
 	}
-	e.tlbGen.Add(1)
-	if prot&4 != 0 {
+	if madeExec {
 		e.icacheGen.Add(1)
 	}
+	if !changed {
+		e.memMu.Unlock()
+		return
+	}
+	e.tlbGen.Add(1)
 	e.memMu.Unlock()
 	vmQuiesceSpace(e, vmCurrentVCPU(), false)
 }

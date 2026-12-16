@@ -1146,7 +1146,9 @@ func (p *Process) protect(start, end uint64, prot uint32) bool {
 		p.uc.memProtect(a, b-a, effective)
 		a = b
 	}
-	p.uc.forgetTranslations()
+	if !p.uc.nativeMMU() {
+		p.uc.forgetTranslations() // a native engine's memProtect forgets what it changed
+	}
 	return true
 }
 
