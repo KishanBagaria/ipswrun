@@ -184,12 +184,15 @@ func (mf *mappedFile) store(moves bool) {
 		if bytes.Equal(data[at:end], mf.shadow[at:end]) {
 			continue
 		}
-		if n, err := syscall.Pwrite(mf.host, data[at:end], int64(at)); err != nil || n != end-at {
+		// The page is read once, into the shadow, and the file written from that: other vCPUs
+		// run guest code while this runs, and a store between a write from the memory and a
+		// copy after it would reach the shadow and never the file.
+		copy(mf.shadow[at:end], data[at:end])
+		if n, err := syscall.Pwrite(mf.host, mf.shadow[at:end], int64(at)); err != nil || n != end-at {
 			stopf("a mapped file could not be written: %d of %d bytes, %v", n, end-at, err)
 		}
 		wrote = true
 		mf.unsynced[at/pageSize] = true
-		copy(mf.shadow[at:end], data[at:end])
 	}
 }
 
