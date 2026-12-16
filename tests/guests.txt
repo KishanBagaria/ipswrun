@@ -300,6 +300,7 @@ interest	tests/kernel/mach	macos,ios
 matchinitial	tests/kernel/mach	macos,ios
 matchnotify	tests/kernel/mach	macos,ios	--root -- --isolated-guest
 matchdriver	tests/kernel/mach	macos	--device VirtualMac2,1 --identity --root -- --isolated-guest
+matchall	tests/kernel/mach	macos	--device VirtualMac2,1 --identity
 mapother	tests/kernel/mach	macos,ios
 registry	tests/kernel/mach	macos,ios
 driverlookup	tests/kernel/mach	macos,ios

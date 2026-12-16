@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
-| Structured `// limit(...)` annotations | 312 |
+| Structured `// limit(...)` annotations | 313 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -2067,6 +2067,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
+| `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a search of every service (IOProviderClass IOService, as WindowServer's for HIDServiceSupport) starts no device's driver and finds only the drivers started so far, where a real Mac has started every device's driver at boot |
 | `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | the drivers of a real device's hardware (its interrupt controller, power manager and Secure Enclave among them) do not start, and a kext that waits for one waits as if it were still to come. |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | IOKit is brought up by stand-ins, with no platform expert, on a real device run without --identity, in a kernel whose read-only zones or whose AMFI's OSEntitlements::withEntitlements are not found (macOS before 15.6), and in one without names (iOS). |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
