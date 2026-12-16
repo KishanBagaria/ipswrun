@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "one that waits for a lock word: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a mutex: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a read-write lock, to write: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a read-write lock, to read: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a thread to end: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for work: state 3, flags 0x1; at length state 3, flags 0x1\n",
+  "version": "11.0.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "one that waits for a lock word: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a mutex: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a read-write lock, to write: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a read-write lock, to read: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for a thread to end: state 3, flags 0x1; at length state 3, flags 0x1\none that waits for work: state 3, flags 0x1; at length state 3, flags 0x1\n",
+  "version": "26.0"
+}
