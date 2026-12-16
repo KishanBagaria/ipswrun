@@ -166,8 +166,7 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 		return dt, true
 	}
 	var dt secureDT
-	iterGlobals := k.dtGlobals(iter, 32)
-	for _, g := range iterGlobals {
+	for _, g := range k.dtGlobals(iter, 32) {
 		switch {
 		case !g.wide && dt.initialized == 0:
 			dt.initialized = g.addr

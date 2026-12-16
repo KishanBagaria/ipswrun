@@ -76,12 +76,8 @@ func (m *Machine) handNVRAM(device *ioEntry) {
 		setProperty(&chosen.loaded, "nvram-bank-count", le32(nv.count))
 	}
 	if len(nv.partitions) == 0 {
-		for _, p := range []ioProperty{{name: "nvram-current-bank", value: le32(nv.current)}, {name: "nvram-raw", value: le32(1)}} {
-			setProperty(&chosen.loaded, p.name, p.value)
-			if ok {
-				setProperty(&chosen.properties, p.name, p.value)
-			}
-		}
+		chosen.setBootProperty("nvram-current-bank", le32(nv.current), ok)
+		chosen.setBootProperty("nvram-raw", le32(1), ok)
 		setProperty(&chosen.loaded, "nvram-proxy-data", nv.freshFlashBank())
 		return
 	}
@@ -122,6 +118,15 @@ func setProperty(properties *[]ioProperty, name string, value []byte) {
 		}
 	}
 	*properties = append(*properties, ioProperty{name: name, value: value})
+}
+
+// setBootProperty gives e a property as the boot loader does: the kernel is told it, and a guest
+// sees it only where it was measured.
+func (e *ioEntry) setBootProperty(name string, value []byte, measured bool) {
+	setProperty(&e.loaded, name, value)
+	if measured {
+		setProperty(&e.properties, name, value)
+	}
 }
 
 // nvramBankGeneration is a bank's generation, if it begins with Apple's header, whole.

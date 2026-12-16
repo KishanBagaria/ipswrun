@@ -454,7 +454,7 @@ var bootProcessor = map[string]int{"Mac15,9": 4}
 // limit(unmeasured): a device not in bootProcessor is taken to start on its first processor, which only the kernel is told.
 func (m *Machine) markBootProcessor(device *ioEntry) {
 	cpus := device.child("cpus")
-	if cpus == nil || len(cpus.children) == 0 {
+	if cpus == nil {
 		return
 	}
 	for _, cpu := range cpus.children {
@@ -466,11 +466,7 @@ func (m *Machine) markBootProcessor(device *ioEntry) {
 	if index >= len(cpus.children) {
 		return
 	}
-	cpu := cpus.children[index]
-	setProperty(&cpu.loaded, "state", []byte("running\x00"))
-	if measured {
-		setProperty(&cpu.properties, "state", []byte("running\x00"))
-	}
+	cpus.children[index].setBootProperty("state", []byte("running\x00"), measured)
 }
 
 // device is the entry the device tree hangs from: the device itself. Nil with no registry.
@@ -1162,15 +1158,6 @@ func (p *Process) setNVRAMProperties(e *ioEntry, val any, isDict bool) migReply 
 		}
 		return ioReturnNotFound
 	}
-	setProp := func(name string, raw []byte) {
-		for i := range e.properties {
-			if e.properties[i].name == name {
-				e.properties[i].value = raw
-				return
-			}
-		}
-		e.properties = append(e.properties, ioProperty{name: name, value: raw})
-	}
 	for _, k := range keys {
 		v := dict[k]
 		switch k {
@@ -1211,7 +1198,7 @@ func (p *Process) setNVRAMProperties(e *ioEntry, val any, isDict bool) migReply 
 				}
 				continue
 			}
-			setProp(k, raw)
+			setProperty(&e.properties, k, raw)
 		}
 	}
 	return migData(le32(0))

@@ -102,20 +102,16 @@ func (k *kextHost) startCodeSigning(kern *macho.File) {
 	// What SPTM hands the kernel (sptm_bootstrap_args_xnu_t), of which only the list of TXM's
 	// stacks is made.
 	args := k.mallocZero(pageSize)
-	for off := uint64(0); off < pageSize; off += 8 {
-		k.write(args+off, le64(txmUnset+off<<16))
-	}
+	k.write(args, unsetFields(pageSize, txmUnset, 8<<16))
 	k.write(args+at.stacksOff, le64(k.txm.stacks))
 	if off, ok := k.sptmArgsField(kern, "txm.no.binname.in.macho", at.args); ok {
 		k.write(args+off, le64(k.debugHeader()))
 	}
 	// What a Mac's power management publishes hibernation by: the first byte of SPTM's record of it.
 	// limit(unmeasured): every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3.
-	if off, ok := k.sptmArgsField(kern, "Hibernation", at.args); ok && !k.isIOS {
+	if off, ok := k.sptmArgsField(kern, "Hibernation", at.args); !k.isIOS && ok {
 		record := k.mallocZero(pageSize)
-		for at := uint64(0); at < pageSize; at += 8 {
-			k.write(record+at, le64(txmUnset+off<<16+at))
-		}
+		k.write(record, unsetFields(pageSize, txmUnset+off<<16, 8))
 		k.write(record, le64(1))
 		k.write(args+off, le64(record))
 	}
@@ -127,6 +123,16 @@ func (k *kextHost) startCodeSigning(kern *macho.File) {
 	k.call(at.configuration, 0, config)
 	k.codeSigningConfig = k.u32(config)
 	k.free(config)
+}
+
+// unsetFields is size bytes of fields whose meaning is not known, each pointing at txmUnset: the
+// first at base, and each next step further.
+func unsetFields(size, base, step uint64) []byte {
+	words := make([]uint64, size/8)
+	for i := range words {
+		words[i] = base + uint64(i)*step
+	}
+	return le64(words...)
 }
 
 // sptmArgsField is where SPTMArgs has the field that the kernel's function naming str loads
@@ -438,9 +444,7 @@ func (k *kextHost) loadTXM(raw []byte) error {
 		k.write(t.stacks+i*8, le64(at))
 		k.write(t.frame(at)+2, []byte{stackType})
 	}
-	for off := uint64(0); off < 0x200; off += 8 {
-		k.write(args+off, le64(txmUnset+off<<16))
-	}
+	k.write(args, unsetFields(0x200, txmUnset, 8<<16))
 	k.write(args, le64(stack))                                       // the boot stack
 	k.write(args+0x08, le32(txmThreadStacks, k.maxASIDs()))          // how many thread stacks, and address spaces
 	k.write(args+0x10, le64(dt, uint64(len(tree))))                  // the device tree
