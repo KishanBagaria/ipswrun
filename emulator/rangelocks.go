@@ -6,8 +6,6 @@ import (
 	"slices"
 	"syscall"
 	"time"
-
-	"github.com/blacktop/go-macho"
 )
 
 // Locks on parts of a file (fcntl): an open file's (F_OFD_SETLK and its kin, which SQLite takes
@@ -597,7 +595,7 @@ func (p *Process) checkLibrary(f fd, arg uint64) int64 {
 	const unsigned = "Trying to load an unsigned library"
 	raw := p.read(arg, 24) // where it begins, room for a message, and the message
 	start, room, message := le.Uint64(raw), le.Uint64(raw[8:]), le.Uint64(raw[16:])
-	if image, err := macho.NewFile(io.NewSectionReader(descriptorReader{p, f}, int64(start), 1<<62)); err != nil || image.CodeSignature() == nil {
+	if image, err := machoHeaders(io.NewSectionReader(descriptorReader{p, f}, int64(start), 1<<62)); err != nil || image.CodeSignature() == nil {
 		if message != 0 && room > 0 {
 			p.write(message, str(unsigned[:min(uint64(len(unsigned)), room-1)]))
 		}

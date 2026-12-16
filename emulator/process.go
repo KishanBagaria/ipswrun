@@ -1834,7 +1834,7 @@ func lowestSegment(f *macho.File) uint64 {
 // loadMachO maps a Mach-O's segments the way the kernel does. base, if not zero, is where its
 // lowest segment goes. It returns the slide and the LC_UNIXTHREAD entry point, if any.
 func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.File, slide, entry uint64) {
-	f, err := macho.NewFile(bytes.NewReader(data))
+	f, err := machoHeaders(bytes.NewReader(data))
 	if err != nil {
 		stopf("%s: %v", name, err)
 	}

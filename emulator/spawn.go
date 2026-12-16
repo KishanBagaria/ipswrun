@@ -166,7 +166,7 @@ func (p *Process) program(path string, argv []string) ([]byte, string, []string,
 		path = words[0]
 	}
 	if _, err := macho.NewFatFile(bytes.NewReader(image)); err != nil {
-		if _, err := macho.NewFile(bytes.NewReader(image)); err != nil {
+		if _, err := machoHeaders(bytes.NewReader(image)); err != nil {
 			return nil, "", nil, -eNOEXEC
 		}
 	}

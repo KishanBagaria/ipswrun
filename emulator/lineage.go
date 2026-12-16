@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"io"
 	"slices"
 
 	"github.com/blacktop/go-macho"
@@ -38,6 +39,14 @@ func (l lineage) uniqueInfo() []byte {
 	return slices.Concat(l.uuid[:], le64(l.unique, l.parentUnique), le32(l.version, l.parentVersion), make([]byte, 16))
 }
 
+// machoHeaders is a Mach-O's load commands without its symbol tables, which the kernel never
+// reads to start a program (xnu's mach_loader.c has no case for LC_SYMTAB or LC_DYSYMTAB) and
+// which are most of what parsing a large one takes. Whatever needs symbols (thread dumps) parses
+// the whole file.
+func machoHeaders(r io.ReaderAt) (*macho.File, error) {
+	return macho.NewFile(r, macho.FileConfig{LoadExcluding: []types.LoadCmd{types.LC_SYMTAB, types.LC_DYSYMTAB}})
+}
+
 // uuidOf is the UUID a program's file has for itself, of the part of it that runs here; zeros
 // for one that has none.
 func uuidOf(program []byte) (uuid [16]byte, err error) {
@@ -45,7 +54,7 @@ func uuidOf(program []byte) (uuid [16]byte, err error) {
 	if err != nil {
 		return uuid, err
 	}
-	f, err := macho.NewFile(bytes.NewReader(exe))
+	f, err := machoHeaders(bytes.NewReader(exe))
 	if err != nil {
 		return uuid, err
 	}
@@ -82,7 +91,7 @@ func platformOf(program []byte) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	f, err := macho.NewFile(bytes.NewReader(exe))
+	f, err := machoHeaders(bytes.NewReader(exe))
 	if err != nil {
 		return 0, err
 	}
