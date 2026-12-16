@@ -78,24 +78,7 @@ func beneathStat(r *os.Root, name string, follow bool, st *syscall.Stat_t) error
 			return nil
 		}
 	}
-	var (
-		fi  fs.FileInfo
-		err error
-	)
-	if follow {
-		fi, err = r.Stat(name)
-	} else {
-		fi, err = r.Lstat(name)
-	}
-	if err != nil {
-		return err
-	}
-	raw, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return syscall.EINVAL
-	}
-	*st = *raw
-	return nil
+	return rootStat(r, name, follow, st)
 }
 
 // unix.Stat_t is syscall.Stat_t, field for field.
@@ -117,10 +100,7 @@ func beneathStatInfo(r *os.Root, name string) (fs.FileInfo, error) {
 
 func beneathInfo(r *os.Root, name string, follow bool) (fs.FileInfo, error) {
 	if _, ok := beneathDir(r, name); !ok {
-		if follow {
-			return r.Stat(name)
-		}
-		return r.Lstat(name)
+		return rootInfo(r, name, follow)
 	}
 	info := &hostInfo{name: path.Base(name)}
 	if err := beneathStat(r, name, follow, &info.st); err != nil {
@@ -141,12 +121,7 @@ func beneathOpenHost(r *os.Root, name string, flags int, perm uint32) (int, erro
 			return h, nil
 		}
 	}
-	f, err := r.OpenFile(name, flags, fs.FileMode(perm))
-	if err != nil {
-		return -1, err
-	}
-	defer f.Close()
-	return unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	return rootOpenHost(r, name, flags, perm)
 }
 
 // beneathOpenFile and beneathOpen are os.Root's OpenFile and Open.
@@ -216,21 +191,6 @@ func ignoringEINTR(f func() error) error {
 	}
 }
 
-// hostPerm is the mode os.Root gives the host for a FileMode (syscallMode in package os).
-func hostPerm(m fs.FileMode) uint32 {
-	o := uint32(m.Perm())
-	if m&fs.ModeSetuid != 0 {
-		o |= syscall.S_ISUID
-	}
-	if m&fs.ModeSetgid != 0 {
-		o |= syscall.S_ISGID
-	}
-	if m&fs.ModeSticky != 0 {
-		o |= syscall.S_ISVTX
-	}
-	return o
-}
-
 // hostInfo is what os.Root's Lstat or Stat says of a host file, from its struct stat
 // (fillFileStatFromSys in package os).
 type hostInfo struct {
@@ -245,7 +205,7 @@ func (h *hostInfo) IsDir() bool        { return h.Mode().IsDir() }
 func (h *hostInfo) Sys() any           { return &h.st }
 
 func (h *hostInfo) Mode() fs.FileMode {
-	m := fs.FileMode(h.st.Mode & 0o777)
+	m := fileMode(uint64(h.st.Mode))
 	switch h.st.Mode & syscall.S_IFMT {
 	case syscall.S_IFBLK, syscall.S_IFWHT:
 		m |= fs.ModeDevice
@@ -259,15 +219,6 @@ func (h *hostInfo) Mode() fs.FileMode {
 		m |= fs.ModeSymlink
 	case syscall.S_IFSOCK:
 		m |= fs.ModeSocket
-	}
-	if h.st.Mode&syscall.S_ISGID != 0 {
-		m |= fs.ModeSetgid
-	}
-	if h.st.Mode&syscall.S_ISUID != 0 {
-		m |= fs.ModeSetuid
-	}
-	if h.st.Mode&syscall.S_ISVTX != 0 {
-		m |= fs.ModeSticky
 	}
 	return m
 }

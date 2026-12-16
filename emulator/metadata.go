@@ -500,6 +500,22 @@ func fileMode(mode uint64) os.FileMode {
 	return m
 }
 
+// hostPerm is the mode os.Root gives the host for a FileMode (syscallMode in package os):
+// fileMode the other way.
+func hostPerm(m os.FileMode) uint32 {
+	o := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		o |= syscall.S_ISUID
+	}
+	if m&os.ModeSetgid != 0 {
+		o |= syscall.S_ISGID
+	}
+	if m&os.ModeSticky != 0 {
+		o |= syscall.S_ISVTX
+	}
+	return o
+}
+
 func sysChmod(p *Process, a []uint64) int64 {
 	t, _, errno := p.changeable(p.cstr(a[0]), true)
 	if errno != 0 {
@@ -515,15 +531,7 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 	if err := t.statRaw(follow, &st); err != nil {
 		return hostErrno(err)
 	}
-	bits := uint32(mode.Perm())
-	for _, b := range []struct {
-		is   os.FileMode
-		bits uint32
-	}{{os.ModeSetuid, 0o4000}, {os.ModeSetgid, 0o2000}, {os.ModeSticky, 0o1000}} {
-		if mode&b.is != 0 {
-			bits |= b.bits
-		}
-	}
+	bits := hostPerm(mode)
 	if st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 		// The link itself, of a caller that does not follow one: its mode is kept here and
 		// the host's link left as it is, since the host follows a link by its name whatever
