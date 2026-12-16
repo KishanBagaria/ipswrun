@@ -479,6 +479,7 @@ type Process struct {
 
 	regions                                     []*region // sorted by start
 	mapped                                      map[uint64]pageSource
+	endResident                                 uint64 // its resident size as its memory was given back, once it ended (see ended.go)
 	dirs                                        taskDirectories
 	internalPages, externalPages, reusablePages pageLedger
 	footprint                                   physicalMemory

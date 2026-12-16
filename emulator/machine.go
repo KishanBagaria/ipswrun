@@ -91,6 +91,7 @@ type Machine struct {
 	systemBootstrap *port
 	askedOfUser     map[string]bool
 	replaced        []*Process // processes that are no longer among procs, to be closed with them
+	finished        []*Process // processes ended or replaced whose memory is yet to be given back (see ended.go)
 	deferred        []func()   // what a system call left to be done between stretches of emulation (see spawn.go)
 	login           *Process   // the user's login, while the run's first program waits for it (login.go)
 	loginVerb       string
@@ -942,6 +943,7 @@ func (m *Machine) exit(p *Process, how string) {
 	p.leaveSession()
 	m.orphanedStops(p)
 	m.settleMapped()
+	m.endedMemory(p)
 	if parent := p.parent; parent != nil && !parent.exited { // told before it is given the child to wait for
 		told := pendingSignal{sig: sigChild, code: codeChildExited, status: int32(p.exitCode), pid: p.pid, uid: p.uid}
 		if p.endSignal != 0 {
@@ -1054,6 +1056,7 @@ func (m *Machine) schedule() bool {
 		main = m.procs[0]
 	}
 	for {
+		m.giveBackEnded()
 		m.hostEvents() // what the host has brought meanwhile
 		if m.stopTriggered() {
 			return false

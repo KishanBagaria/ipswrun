@@ -879,9 +879,10 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	if m.running == p {
 		m.running = next
 	}
-	// Its engine is closed with the machine's others, at the end: closing one while others run
-	// takes memory of theirs with it.
+	// Its memory is given back once no vCPU runs a thread of it (see ended.go), and its engine,
+	// then empty, is closed with the machine's others at the end.
 	m.replaced = append(m.replaced, p)
+	m.endedMemory(p)
 	return 0
 }
 

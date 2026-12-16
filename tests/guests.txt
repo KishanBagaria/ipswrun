@@ -324,6 +324,7 @@ spawnports	tests/kernel/proc	macos,ios
 spawnnano	tests/kernel/proc	macos,ios
 abortpayload	tests/kernel/proc	macos,ios
 terminatepayload	tests/kernel/proc	macos,ios
+spawnmany	tests/kernel/proc	macos,ios
 sqlitewal	tests/kernel/workloads	macos,ios
 accelerate	tests/kernel/workloads	macos,ios
 stacktop	tests/kernel/proc	macos,ios

@@ -385,6 +385,7 @@ func (m *Machine) mcRunLimitLocked() time.Time {
 // expired thread deadlines, and last-thread process exits. Caller holds m.mu.
 func (m *Machine) mcMaintenanceLocked() (until time.Time, live, stuck bool) {
 	m.mcMaintNeeded = false
+	m.giveBackEnded()
 	for {
 		m.hostEvents()
 		m.runDeferred()

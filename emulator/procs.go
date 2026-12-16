@@ -968,6 +968,9 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 	}
 	u := about.used()
 	rsize := uint64(len(about.mapped)) * pageSize
+	if about.endResident != 0 {
+		rsize = about.endResident // a zombie's, as it ended
+	}
 	full := make([]byte, rusageInfoSizes[6])
 	copy(full[0:16], about.uuid[:])
 	le.PutUint64(full[16:], durationTicks(u.user))
