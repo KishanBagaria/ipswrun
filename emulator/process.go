@@ -687,6 +687,8 @@ type Process struct {
 
 	// dumpSymbols are the symbols of the images the host loaded, once a thread dump has read them.
 	dumpSymbols map[string]*machoSymbols
+
+	bootTold uint64 // kern.boottime in microseconds, as the process's commpage says it (see tellBoot)
 }
 
 // unknownMIG is a Mach message nothing handles, and the return address of its sender.
@@ -1619,12 +1621,13 @@ func (p *Process) setupCommpage() {
 			// anywhere, before zero included), no time asleep, no approximate time.
 			clear(page[0x88:0x90]) // TIMEBASE_OFFSET
 			clear(page[0x98:0xB0]) // CONT_TIMEBASE, BOOTTIME_USEC, CONT_HW_TIMEBASE
-			le.PutUint64(page[0xA0:], uint64(p.m.clock.reportedBoot().UnixMicro()))
-			clear(page[0xC0:0xD0])                   // APPROX_TIME and whether it is supported
-			page[0x90] = 0                           // USER_TIMEBASE_NONE: mach_absolute_time is a trap, not the counter
-			page[0x91] = 0                           // nor does the counter keep mach_continuous_time
-			page[0x10C] = 0                          // no TPRO: dyld falls back to mprotect
-			if flag := p.m.diagnostic; flag != nil { // as the machine's diagnosticd last set it
+			p.bootTold = uint64(p.m.clock.bootTime().UnixMicro())
+			le.PutUint64(page[commPageBoottime-commPage:], p.bootTold) // see tellBoot
+			clear(page[0xC0:0xD0])                                     // APPROX_TIME and whether it is supported
+			page[0x90] = 0                                             // USER_TIMEBASE_NONE: mach_absolute_time is a trap, not the counter
+			page[0x91] = 0                                             // nor does the counter keep mach_continuous_time
+			page[0x10C] = 0                                            // no TPRO: dyld falls back to mprotect
+			if flag := p.m.diagnostic; flag != nil {                   // as the machine's diagnosticd last set it
 				le.PutUint32(page[commPageDiagnostic:], *flag)
 			} else {
 				// XNU initializes atm_diagnostic_config to 0 at boot (osfmk/atm/atm.c);
@@ -2015,6 +2018,21 @@ func (p *Process) step() bool {
 }
 
 // ---- traps ----
+
+// commPageBoottime is the commpage's _COMM_PAGE_BOOTTIME_USEC: kern.boottime, in microseconds.
+const commPageBoottime = commPage + 0xA0
+
+// tellBoot has the process's commpage say boot, kern.boottime as gettimeofday read it, if it
+// says another. libc reads it before and after gettimeofday and again if it changed, and its
+// CLOCK_MONOTONIC is the difference (measured on macOS 27.2.1: clock_gettime and
+// _mach_boottime_usec), so a boot time told with the time of day it goes with makes it the
+// time since boot to the microsecond; between calls of gettimeofday the page may be behind.
+func (p *Process) tellBoot(boot time.Time) {
+	if usec := uint64(boot.UnixMicro()); usec != p.bootTold { // the calls of a process are taken one at a time
+		p.bootTold = usec
+		p.uc.memWrite(commPageBoottime, le64(usec))
+	}
+}
 
 func (p *Process) interrupt(number uint32) {
 	p.stir()

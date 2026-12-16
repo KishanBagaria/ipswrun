@@ -71,7 +71,7 @@ func TestClockStandsStillWhileAway(t *testing.T) {
 
 // A page that takes the host a while to fetch takes the guests no time: not on the clocks they
 // time by, and not from a wait that another thread is in. It is on the time of day, which is the
-// host's.
+// host's to the second.
 func TestFetchTakesNoGuestTime(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() { // not the test's goroutine: what cannot go on returns, and does not call Fatalf
@@ -79,10 +79,12 @@ func TestFetchTakesNoGuestTime(t *testing.T) {
 		const delay, patience = 500 * time.Millisecond, 200 * time.Millisecond
 		slow := &slowFile{delay: delay}
 		addr := mapSlow(t, p, slow)
-		clocks := func() (wall time.Time, ticks, absolute uint64) {
+		clocks := func() (wall time.Time, ticks, absolute uint64, monotonic time.Duration) {
 			p.trap(number(t, "gettimeofday"), out, 0, out+16)
 			ticks, _, _ = p.trap(-3) // mach_absolute_time
-			return time.Unix(int64(p.u64(out)), int64(p.u64(out+8))*1000), p.u64(out + 16), ticks
+			wall = time.Unix(int64(p.u64(out)), int64(p.u64(out+8))*1000)
+			// libc's CLOCK_MONOTONIC: the time of day less the commpage's boot time.
+			return wall, p.u64(out + 16), ticks, time.Duration(wall.UnixMicro()-int64(p.u64(commPageBoottime))) * time.Microsecond
 		}
 
 		// The main thread waits for a semaphore, for less time than the fetch will take.
@@ -100,13 +102,13 @@ func TestFetchTakesNoGuestTime(t *testing.T) {
 		}
 
 		// The other touches the page, as a system call given its address does.
-		wall, ticks, absolute := clocks()
+		wall, ticks, absolute, monotonic := clocks()
 		started := time.Now()
 		if got := p.read(addr, 1); got[0] != 0x5A || slow.reads != 1 || time.Since(started) < delay {
 			t.Errorf("read %#x after %d reads and %v", got[0], slow.reads, time.Since(started))
 			return
 		}
-		wallAfter, ticksAfter, absoluteAfter := clocks()
+		wallAfter, ticksAfter, absoluteAfter, monotonicAfter := clocks()
 		still := func(what string, passed time.Duration) {
 			if passed < 0 || passed >= delay/2 {
 				t.Errorf("%v passed by %s over a fetch of %v", passed, what, delay)
@@ -116,9 +118,14 @@ func TestFetchTakesNoGuestTime(t *testing.T) {
 		still("mach_absolute_time", tickDuration(int64(absoluteAfter-absolute)))
 		continuous, _, _ := p.trap(-4) // mach_continuous_time
 		still("mach_continuous_time", tickDuration(int64(continuous-absolute)))
-		// The time of day goes on by it, as the host's does.
-		if passed := wallAfter.Sub(wall); passed < delay*9/10 || passed > 2*delay {
-			t.Errorf("gettimeofday went on %v over a fetch of %v, want the fetch's time", passed, delay)
+		still("CLOCK_MONOTONIC", monotonicAfter-monotonic)
+		// The time of day is the host's, to the second, and kern.boottime moves on with it in
+		// whole seconds.
+		if behind := time.Since(wallAfter); wallAfter.Before(wall) || behind < 0 || behind > time.Second+delay/2 {
+			t.Errorf("gettimeofday is %v behind the host's time after a fetch of %v", behind, delay)
+		}
+		if moved := p.m.clock.bootTime().Sub(p.m.clock.reportedBoot()); moved%time.Second != 0 || moved > 2*delay {
+			t.Errorf("kern.boottime moved %v over a fetch of %v", moved, delay)
 		}
 
 		// The wait is not over: its time has passed for the host only.
@@ -212,6 +219,27 @@ func TestBridgeTime(t *testing.T) {
 	} {
 		if got := c.b.convert(c.local); got != c.want {
 			t.Errorf("%+v at %d = %d, want %d", c.b, c.local, got, c.want)
+		}
+	}
+}
+
+// What the host was away moves the time of day and kern.boottime on together, in whole
+// seconds: their difference, libc's CLOCK_MONOTONIC, is the machine's time since boot.
+func TestWallStepsWithBoottime(t *testing.T) {
+	c := &clock{boot: time.Now().Add(-time.Hour)}
+	for _, lost := range []time.Duration{0, 400 * time.Millisecond, 1300 * time.Millisecond, 5 * time.Second} {
+		c.mu.Lock()
+		c.lost = lost
+		c.mu.Unlock()
+		wall, boot, ticks := c.wallBootTicks()
+		if since := wall.Sub(boot); (since - tickDuration(int64(ticks)) - c.boot.Sub(c.reportedBoot())).Abs() > time.Microsecond {
+			t.Errorf("lost %v: the time of day less kern.boottime is %v, Mach time %v", lost, since, tickDuration(int64(ticks)))
+		}
+		if behind := time.Since(wall); behind < 0 || behind >= time.Second+10*time.Millisecond {
+			t.Errorf("lost %v: the time of day is %v behind the host's", lost, behind)
+		}
+		if moved := boot.Sub(c.reportedBoot()); moved != lost.Truncate(time.Second) {
+			t.Errorf("lost %v: kern.boottime moved %v", lost, moved)
 		}
 	}
 }

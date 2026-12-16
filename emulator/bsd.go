@@ -2386,7 +2386,8 @@ func sysSetrlimit(p *Process, a []uint64) int64 {
 }
 
 func sysGettimeofday(p *Process, a []uint64) int64 {
-	now, ticks := p.m.clock.wallAndTicks()
+	now, boot, ticks := p.m.clock.wallBootTicks()
+	p.tellBoot(boot)
 	if a[0] != 0 {
 		p.write(a[0], le64(uint64(now.Unix()), uint64(now.Nanosecond()/1000)))
 	}
@@ -4387,8 +4388,9 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 	}
 	if name == "kern.boottime" {
 		// When the machine came up, as a struct timeval: a little after the guests' time since
-		// boot (mach_absolute_time) began to count, as on a Mac (see reportedBoot).
-		boot := p.m.clock.reportedBoot()
+		// boot (mach_absolute_time) began to count, as on a Mac (see reportedBoot), and moved
+		// on as the time of day was (see clock).
+		boot := p.m.clock.bootTime()
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
 	}
 	if name == "kern.monotonicclock_usecs" || name == "kern.monotonicclock" {

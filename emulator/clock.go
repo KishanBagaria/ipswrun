@@ -15,12 +15,13 @@ import (
 // A time of the machine's is a time.Time like the host's, and only ever compared with another of
 // the machine's: now, not time.Now, is what a deadline is made from and held against.
 //
-// The time of day the guests are told is not the machine's but the host's (see wall): a Mac's
-// does not fall behind for what the Mac does. What the host was away moves it on from Mach
-// time, as a step of network time does a Mac's. mach_continuous_time is Mach time: it is not a
-// sleep, which on a Mac would move mach_continuous_time on as well (osfmk/kern/clock.c,
-// clock_wakeup_calendar_hwclock), as CLOCK_MONOTONIC, which is it, is what most programs time
-// what they wait for by.
+// The time of day the guests are told is not the machine's but the host's to the second (see
+// wall): a Mac's does not fall behind for what the Mac does. What the host was away moves it on
+// from Mach time as a step of the calendar does a Mac's, which moves kern.boottime on with it
+// (osfmk/kern/clock.c, clock_set_calendar_microtime): the time of day less the boot time stays
+// the time since boot. libc's CLOCK_MONOTONIC is that difference, gettimeofday less the
+// commpage's BOOTTIME_USEC, and what most programs time what they wait for by, so a fetch takes
+// them no time either. It is not a sleep, which would move mach_continuous_time on as well.
 //
 // Mach time is the same clock in the ticks of an Apple silicon Mac: 24 MHz, which
 // mach_timebase_info reports as 125/3 ns a tick and newer system libraries take for granted. It
@@ -53,36 +54,41 @@ func (c *clock) now() time.Time {
 }
 
 func (c *clock) nowLocked() time.Time {
-	return c.wallLocked().Add(-c.lost)
+	t := c.stopped
+	if t.IsZero() {
+		t = time.Now()
+	}
+	return t.Add(c.warped - c.lost)
 }
 
-// wall is the time of day the guests are told: the host's, and as far ahead as the clock was
-// warped. While the host is away it stands where the host left, as the machine's time does, and
-// it has caught up by the time it is back: it never goes back.
+// stepped is how far the time of day and kern.boottime have been moved on from the machine's
+// time: what the host was away, in whole seconds, as kern.boottime is told here (see
+// reportedBoot). Moved by every fetch, by microseconds, kern.boottime would not read the same
+// twice in a row; this way it moves once a second of the host's work, and the time of day is
+// never more than a second behind the host's.
+func (c *clock) stepped() time.Duration { return c.lost.Truncate(time.Second) }
+
+// wall is the time of day the guests are told: the host's, less the part of a second of what the
+// host was away that is yet to move it (see stepped), and as far ahead as the clock was warped.
+// While the host is away it stands still, as the machine's time does, and it never goes back.
 //
-// limit(divergence): the time of day steps ahead of Mach time and mach_continuous_time by what the host was away, with no calendar-change notification for it
+// limit(divergence): the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it
 func (c *clock) wall() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.wallLocked()
 }
 
-func (c *clock) wallLocked() time.Time {
-	t := c.stopped
-	if t.IsZero() {
-		t = time.Now()
-	}
-	return t.Add(c.warped)
-}
+func (c *clock) wallLocked() time.Time { return c.nowLocked().Add(c.stepped()) }
 
 // fromWall is the machine's time at which the guests' time of day says t, as what the host was
 // away so far stands. What the host is away from now on moves the time of day and not the
 // machine's: what is due by the time of day comes late by at most that, as a Mac's wall-clock
-// timer does across a sleep, and never early.
+// timer does across a step of its clock, and never early.
 func (c *clock) fromWall(t time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return t.Add(-c.lost)
+	return t.Add(-c.stepped())
 }
 
 // toWall is the time of day the guests are told at the machine's time t, as what the host was
@@ -90,23 +96,24 @@ func (c *clock) fromWall(t time.Time) time.Time {
 func (c *clock) toWall(t time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return t.Add(c.lost)
+	return t.Add(c.stepped())
 }
 
 // wallAndNow is the time of day and the machine's time at one instant.
 func (c *clock) wallAndNow() (time.Time, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	wall := c.wallLocked()
-	return wall, wall.Add(-c.lost)
+	now := c.nowLocked()
+	return now.Add(c.stepped()), now
 }
 
-// wallAndTicks is the time of day and Mach time at one instant, as gettimeofday tells both.
-func (c *clock) wallAndTicks() (time.Time, uint64) {
+// wallBootTicks is the time of day, kern.boottime and Mach time at one instant, as gettimeofday
+// tells them.
+func (c *clock) wallBootTicks() (wall, boot time.Time, ticks uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	wall := c.wallLocked()
-	return wall, durationTicks(wall.Add(-c.lost).Sub(c.boot))
+	now := c.nowLocked()
+	return now.Add(c.stepped()), c.reportedBoot().Add(c.stepped()), durationTicks(now.Sub(c.boot))
 }
 
 // advanceTo warps the virtual clock forward to target when target is in the future.
@@ -141,10 +148,19 @@ func away[T any](c *clock, fetch func() (T, error)) (T, error) {
 	return fetch()
 }
 
-// reportedBoot is when the machine says it came up (kern.boottime): a Mac's kernel says a time
-// some seconds after its counter began, those it took to come up. Here it is a whole second
-// one to two after the counter's start, so that no host clock's adjustment puts it before the
-// start: the guests' time since boot is never more than the counter has counted.
+// bootTime is kern.boottime now: reportedBoot, moved on by what the host was away as the time
+// of day is (see clock).
+func (c *clock) bootTime() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reportedBoot().Add(c.stepped())
+}
+
+// reportedBoot is when the machine says it came up, before the time of day was moved on by
+// anything: a Mac's kernel says a time some seconds after its counter began, those it took to
+// come up. Here it is a whole second one to two after the counter's start, so that no host
+// clock's adjustment puts it before the start: the guests' time since boot is never more than
+// the counter has counted.
 func (c *clock) reportedBoot() time.Time { return c.boot.Add(2 * time.Second).Truncate(time.Second) }
 
 // ticks is the guests' mach_absolute_time now.
