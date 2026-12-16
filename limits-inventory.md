@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 126 files |
-| Structured `// limit(...)` annotations | 284 |
-| Source-comment epistemic caveats | 167 (71 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 285 |
+| Source-comment epistemic caveats | 168 (72 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2000,6 +2000,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | Redacted Mach zone statistics omit dynamic zones, unmodeled kernel objects, and ports held solely by kernel subsystems. The order is independent of kernel startup order. |
 | `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | mach_memory_info reports the task ledger's page tables and the machine's managed and wired totals. Other allocation sites and boot counters are absent. |
 | `diverge` | [`emulator/iokit.go`](emulator/iokit.go) | Matching caps the expanded tree at 32 levels and one in-band message of values. |
+| `diverge` | [`emulator/kevent.go`](emulator/kevent.go) | on a workloop or the work queue's kqueue, a user event without EV_CLEAR is told once per trigger, where xnu's filt_user goes on telling it until it is cleared (from the source, not measured). |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the kernel's count of vnodes (desiredvnodes, which APFS sizes its tables by) is made of all the machine's memory, not of the memory less what the kernel's own start takes (a VirtualMac2,1 with 8 GB says kern.maxvnodes is 129791; here the kernel has 132096), and is not set on iOS, whose kernels' most is not known. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the page of the machine's facts a kext reads at the kernel's own address for it is a copy of a program's, taken when a kext first asks: what changes in it after that (the diagnostic flags) it does not see. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
@@ -2252,7 +2253,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (71)</summary>
+<summary>From XNU source (unmeasured) (72)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2279,6 +2280,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | The kexts here run on the host's threads, which the kernel's scheduler does not have and so has put in no thread group; and no performance controller registers on a virtual Mac (macOS 27.2: no kext of its 127 is one), where the kernel… |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | Taken through a set, the port goes to the back of the set's line, as for a receive: the kernel's filter receives by the same routine (from the source, filt_machportprocess; not measured of a kevent). |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | from the source (soo_kqfilter; see peerPID) |
+| [`emulator/kqvnode.go`](emulator/kqvnode.go) | What it had waiting is taken off the queue and told again once it is enabled (xnu's knote_disable, from the source and not measured). |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | From the source, not measured: EOPNOTSUPP of a socket that itself listens. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | closed by another thread meanwhile: from the source, not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |

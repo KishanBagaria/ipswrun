@@ -343,7 +343,17 @@ func (p *Process) changeVnode(q *kqueue, c kevent) {
 		case c.flags&evEnable != 0:
 			s.event.flags &^= evDisable
 		case c.flags&evDisable != 0:
+			// What it had waiting is taken off the queue and told again once it is enabled
+			// (xnu's knote_disable, from the source and not measured).
 			s.event.flags |= evDisable
+			if s.watch != nil {
+				for _, e := range q.ready {
+					if e.filter == key.filter && e.ident == key.ident && e.udata == key.udata {
+						s.watch.got |= e.fflags
+					}
+				}
+			}
+			q.unready(key.filter, key.ident, key.udata, false)
 		}
 	}
 }

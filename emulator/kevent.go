@@ -25,6 +25,12 @@ type kevent struct {
 	data           int64
 	ext            [4]uint64
 	pipeGeneration uint64 // private EV_CLEAR state for workqueue pipe watches
+
+	// Private state of a note a kqueue of the work queue's or a workloop's keeps as the event that
+	// registered it (users, timers, ports, processes): it is disabled while its flags have
+	// EV_DISABLE.
+	deferred bool   // it is kept, disabled, only until it is enabled (see takenAwayLater)
+	pending  uint32 // what happened while it was disabled, told once it is enabled: a trigger, a timer's firing, a process's notes
 }
 
 const (
@@ -205,7 +211,69 @@ func takenAwayLater(note, change kevent, disabled bool) bool {
 // lastEvent is the event a note kept by takenAwayLater gives as it goes.
 func lastEvent(note kevent) kevent {
 	note.flags, note.fflags, note.data = evDelete|evOneshot|dispatched, 0, 0
+	note.deferred, note.pending = false, 0
 	return note
+}
+
+// handedOut is what becomes of a note kept as the event that registered it once an event of it
+// is given out, as xnu's knote_process has it: one that happens once goes (false), or, of
+// libdispatch's kind, is kept disabled until it is enabled (see takenAwayLater); one with
+// EV_DISPATCH is disabled.
+func handedOut(note *kevent) bool {
+	switch {
+	case note.flags&evOneshot != 0 && note.flags&dispatched == dispatched:
+		note.flags |= evDisable
+		note.deferred = true
+	case note.flags&evOneshot != 0:
+		return false
+	case note.flags&evDispatch != 0:
+		note.flags |= evDisable
+	}
+	return true
+}
+
+// refuse answers a change with an error: the change as it was asked, with EV_ERROR and the error.
+func (q *kqueue) refuse(c kevent, errno int64) {
+	c.flags, c.data = c.flags|evError, errno
+	q.errors = append(q.errors, c)
+}
+
+// queued reports whether an event of a note is ready and not yet handed out; of a filter whose
+// notes are known by their ident alone (anyUdata), of any udata.
+func (q *kqueue) queued(filter int16, ident, udata uint64, anyUdata bool) bool {
+	return slices.ContainsFunc(q.ready, func(e kevent) bool {
+		return e.filter == filter && e.ident == ident && (anyUdata || e.udata == udata)
+	})
+}
+
+// unready takes a note's events that are ready and not yet handed out off the queue, as xnu's
+// knote_dequeue does when a note is taken away (knote_drop) or disabled: what a note's event
+// names (its udata) a process may free once the note is gone, as libdispatch frees a cancelled
+// source's. It reports whether there were any.
+func (q *kqueue) unready(filter int16, ident, udata uint64, anyUdata bool) bool {
+	n := len(q.ready)
+	q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+		return e.filter == filter && e.ident == ident && (anyUdata || e.udata == udata)
+	})
+	return len(q.ready) != n
+}
+
+// absent answers a change to a note that is not there and that the change does not add (xnu's
+// kevent_register): ENOENT, unless on a workloop the change both adds and takes it away, which
+// is a delete that does not mind. A note that happened once and went as its event was made
+// ready is still there for a delete until the event is handed out, as a Mac's kernel drops it
+// only then: the delete takes the event, and is answered 0. Of a filter whose notes are known by
+// their ident alone (anyUdata), an event of any udata is the note's.
+func (q *kqueue) absent(c kevent, anyUdata bool) {
+	queued := q.queued(c.filter, c.ident, c.udata, anyUdata)
+	switch {
+	case queued && c.flags&evDelete != 0:
+		q.unready(c.filter, c.ident, c.udata, anyUdata)
+	case queued:
+	case c.flags&(evAdd|evDelete) == evAdd|evDelete && q.id != 0:
+	default:
+		q.refuse(c, eNOENT)
+	}
 }
 
 // vanishedEvent is the event a note gives that asked to be told when what it watches is gone
@@ -332,16 +400,7 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 		case filterWorkloop:
 			p.changeWorkloop(q, c)
 		case filterUser:
-			registered, ok := q.users[c.ident]
-			switch {
-			case c.flags&evDelete != 0:
-				delete(q.users, c.ident)
-			case c.flags&evAdd != 0:
-				q.users[c.ident], registered, ok = c, c, true
-			}
-			if ok && c.fflags&noteTrigger != 0 {
-				q.ready = append(q.ready, registered)
-			}
+			p.changeUser(q, c)
 		case filterSignal:
 			p.changeSignal(q, c)
 		case filterMachport:
@@ -389,17 +448,96 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 	}
 }
 
+// changeUser changes a note of an event the program makes happen itself (EVFILT_USER). A trigger
+// that comes while it is disabled is told once it is enabled.
+//
+// limit(diverge): on a workloop or the work queue's kqueue, a user event without EV_CLEAR is told once per trigger, where xnu's filt_user goes on telling it until it is cleared (from the source, not measured).
+func (p *Process) changeUser(q *kqueue, c kevent) {
+	w, ok := q.users[c.ident]
+	switch {
+	case ok && c.flags&evDelete != 0 && takenAwayLater(w, c, w.flags&evDisable != 0 && !q.queued(filterUser, c.ident, 0, true)):
+		w.deferred = true
+		q.users[c.ident] = w
+		q.refuse(c, eINPROGRESS)
+		return
+	case ok && c.flags&evDelete != 0:
+		delete(q.users, c.ident)
+		q.unready(filterUser, c.ident, 0, true)
+		return
+	case !ok && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
+		q.absent(c, true)
+		return
+	case w.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(w))
+			delete(q.users, c.ident)
+		}
+		return
+	case !ok:
+		w = c
+	case c.flags&evAdd != 0:
+		pending := w.pending
+		if c.flags&(evEnable|evDisable) == 0 {
+			c.flags |= w.flags & evDisable
+		}
+		w = c
+		w.pending = pending
+	}
+	switch {
+	case c.flags&evEnable != 0:
+		w.flags &^= evDisable
+	case c.flags&evDisable != 0:
+		w.flags |= evDisable
+	}
+	if c.flags&evDisable != 0 && q.unready(filterUser, c.ident, 0, true) {
+		w.pending |= noteTrigger // to be told again once enabled (xnu's knote_disable)
+	}
+	if c.fflags&noteTrigger != 0 {
+		w.pending |= noteTrigger
+	}
+	if w.flags&evDisable == 0 && w.pending != 0 && !q.queued(filterUser, c.ident, 0, true) {
+		event := w
+		event.pending = 0
+		q.ready = append(q.ready, event)
+		w.pending = 0
+		if !handedOut(&w) {
+			delete(q.users, c.ident)
+			return
+		}
+	}
+	q.users[c.ident] = w
+}
+
+// changeTimer changes a timer's note. One that is disabled when it is due fires once it is
+// enabled.
 func (p *Process) changeTimer(q *kqueue, c kevent) {
 	t := q.timers[c.ident]
 	switch {
-	case c.flags&evDelete != 0:
+	case t != nil && c.flags&evDelete != 0 && takenAwayLater(t.event, c, t.event.flags&evDisable != 0 && !q.queued(filterTimer, c.ident, 0, true)):
+		t.event.deferred = true
+		q.refuse(c, eINPROGRESS)
+	case t != nil && c.flags&evDelete != 0:
 		delete(q.timers, c.ident)
-	case c.flags&evAdd != 0:
-		q.timers[c.ident] = &timer{event: c, deadline: p.timerDeadline(c), armed: c.flags&evDisable == 0}
-	case t != nil && c.flags&evEnable != 0:
-		t.armed = true
-	case t != nil && c.flags&evDisable != 0:
-		t.armed = false
+		q.unready(filterTimer, c.ident, 0, true)
+	case t == nil && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
+		q.absent(c, true)
+	case t != nil && t.event.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(t.event))
+			delete(q.timers, c.ident)
+		}
+	case t == nil || c.flags&evAdd != 0:
+		if t != nil && c.flags&(evEnable|evDisable) == 0 {
+			c.flags |= t.event.flags & evDisable
+		}
+		q.timers[c.ident] = &timer{event: c, deadline: p.timerDeadline(c), armed: true}
+	case c.flags&evEnable != 0:
+		t.event.flags &^= evDisable
+	case c.flags&evDisable != 0:
+		t.event.flags |= evDisable
+		if q.unready(filterTimer, c.ident, 0, true) {
+			t.event.pending = 1 // it fired, which is told once it is enabled (xnu's knote_disable)
+		}
 	}
 }
 
@@ -542,6 +680,8 @@ func (p *Process) changeSignal(q *kqueue, c kevent) {
 		refused := c
 		refused.flags, refused.data = c.flags|evError, eINPROGRESS
 		q.errors = append(q.errors, refused)
+	case s == nil && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
+		q.absent(c, false)
 	case c.flags&evDelete != 0:
 		delete(q.signals, key)
 		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
@@ -679,26 +819,7 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		}()
 	}
 	for _, q := range queues {
-		for ident, t := range q.timers {
-			if !t.armed {
-				continue
-			}
-			if t.deadline.After(now) {
-				next = earlier(next, t.deadline)
-				continue
-			}
-			fired := t.event
-			fired.data = 1 // how many times it fired
-			q.ready = append(q.ready, fired)
-			switch {
-			case t.event.flags&evOneshot != 0:
-				delete(q.timers, ident)
-			case t.event.fflags&noteAbsolute != 0:
-				t.armed = false
-			default:
-				t.deadline = p.timerDeadline(t.event)
-			}
-		}
+		next = earlier(next, p.kqueueTimers(q, now))
 		p.watched(q)
 		p.watchedPipes(q)
 		next = earlier(next, p.watchedKQs(q, now))
@@ -735,6 +856,38 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 				}
 				q.buckets[bucket] = t
 			}
+		}
+	}
+	return next
+}
+
+// kqueueTimers makes an event of every timer of a kqueue that is due, and reports when the next
+// is (zero: none is armed). One that came due while it was disabled fires once it is enabled.
+func (p *Process) kqueueTimers(q *kqueue, now time.Time) (next time.Time) {
+	var due []uint64
+	for ident, t := range q.timers {
+		switch {
+		case t.event.flags&evDisable != 0:
+		case t.event.pending != 0: // its event was taken back as it was disabled
+			due = append(due, ident)
+		case !t.armed:
+		case t.deadline.After(now):
+			next = earlier(next, t.deadline)
+		default:
+			due = append(due, ident)
+		}
+	}
+	for _, ident := range due {
+		t := q.timers[ident]
+		fired := t.event
+		fired.data, fired.pending = 1, 0 // how many times it fired
+		q.ready = append(q.ready, fired)
+		if t.event.pending == 0 {
+			t.armed, t.deadline = t.event.fflags&noteAbsolute == 0, p.timerDeadline(t.event)
+		}
+		t.event.pending = 0
+		if !handedOut(&t.event) {
+			delete(q.timers, ident)
 		}
 	}
 	return next

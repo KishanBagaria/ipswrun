@@ -1085,18 +1085,78 @@ const (
 // it even of a child that has not been waited for.
 func (p *Process) changeProc(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
+	w, ok := q.procs[key]
 	switch {
-	case c.flags&evDelete != 0:
+	case ok && c.flags&evDelete != 0 && takenAwayLater(w, c, w.flags&evDisable != 0 && !q.queued(filterProc, c.ident, c.udata, false)):
+		w.deferred = true
+		q.procs[key] = w
+		q.refuse(c, eINPROGRESS)
+	case ok && c.flags&evDelete != 0:
 		delete(q.procs, key)
-	case c.flags&evAdd == 0:
-	case p.m.process(uint32(c.ident)) == nil:
-		refused := c
-		refused.flags, refused.data = c.flags|evError, eSRCH // as it was asked, with the error
-		q.errors = append(q.errors, refused)
-	case c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0:
+		q.unready(filterProc, c.ident, c.udata, false)
+	case !ok && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
+		q.absent(c, false)
+	case w.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(w))
+			delete(q.procs, key)
+		}
+	case !ok && p.m.process(uint32(c.ident)) == nil:
+		q.refuse(c, eSRCH)
+	case c.flags&evAdd != 0 && c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0:
 		p.unimplemented(fmt.Sprintf("a kqueue watching a process for unmeasured notes (%#x)", c.fflags), nil)
-	default:
+	case !ok:
 		q.procs[key] = c
+	default:
+		// What it is told of, and whether it is disabled; what happened while it was disabled
+		// is told once it is enabled (xnu's filt_procevent keeps it on the note).
+		if c.flags&evAdd != 0 {
+			w.fflags = c.fflags
+		}
+		switch {
+		case c.flags&evEnable != 0:
+			w.flags &^= evDisable
+		case c.flags&evDisable != 0:
+			w.flags |= evDisable
+			for _, e := range q.ready {
+				if e.filter == filterProc && e.ident == c.ident && e.udata == c.udata {
+					w.pending |= e.fflags
+					if e.fflags&noteExit != 0 {
+						w.data = e.data
+					}
+				}
+			}
+			q.unready(filterProc, c.ident, c.udata, false)
+		}
+		q.procs[key] = w
+		if w.flags&evDisable == 0 && w.pending != 0 {
+			pending := w.pending
+			w.pending = 0
+			q.tellProc(key, w, pending, w.data)
+		}
+	}
+}
+
+// tellProc tells a kqueue's watch of a process what happened to it, with its exit status: now,
+// or, while the watch is disabled, once it is enabled (xnu's filt_procevent keeps the notes, and
+// the status, on the knote).
+func (q *kqueue) tellProc(key watchKey, w kevent, fflags uint32, data int64) {
+	if w.flags&evDisable != 0 {
+		w.pending |= fflags
+		if fflags&noteExit != 0 {
+			w.data = data // the watch's own data is nothing to a process's watch
+		}
+		q.procs[key] = w
+		return
+	}
+	event := w
+	event.flags = w.flags&^evEnable | evClear
+	event.fflags, event.data, event.pending = fflags, data, 0
+	q.ready = append(q.ready, event)
+	if handedOut(&w) {
+		q.procs[key] = w
+	} else {
+		delete(q.procs, key)
 	}
 }
 
@@ -1110,7 +1170,8 @@ func (m *Machine) watched(pid uint32, tell func(q *kqueue, key watchKey, w keven
 		for _, id := range slices.Sorted(maps.Keys(p.kqueues)) {
 			q := p.kqueues[id]
 			for _, key := range slices.SortedFunc(maps.Keys(q.procs), func(a, b watchKey) int { return cmp.Compare(a.udata, b.udata) }) {
-				if key.ident == uint64(pid) {
+				// One whose process ended is told nothing more, of another given its pid.
+				if key.ident == uint64(pid) && q.procs[key].flags&evEOF == 0 {
 					tell(q, key, q.procs[key])
 					p.stir()
 				}
@@ -1146,22 +1207,23 @@ func (m *Machine) notifyUserProc(pid uint32, bit uint32) {
 	}
 }
 
-// exitWatched tells every kqueue that watches a process for NOTE_EXIT that it has ended, and
-// removes all dead-PID workqueue watches so entries do not leak.
+// exitWatched tells every kqueue that watches a process for NOTE_EXIT that it has ended. Its
+// watches stay until they are taken away, or have told it, as a Mac's kernel keeps them.
 func (m *Machine) exitWatched(ended *Process) {
 	m.watched(ended.pid, func(q *kqueue, key watchKey, w kevent) {
-		delete(q.procs, key)
+		// The watch is kept, to be taken away, and happens once more at most (xnu's
+		// filt_procevent marks it EV_EOF and EV_ONESHOT).
+		w.flags |= evEOF | evOneshot
+		q.procs[key] = w
 		if w.fflags&noteExit == 0 {
 			return
 		}
-		event := w
-		event.flags = w.flags&^evEnable | evEOF | evOneshot | evClear
-		event.fflags, event.data = noteExit, 0
+		fflags, data := uint32(noteExit), int64(0)
 		if w.fflags&noteExitStatus != 0 {
-			event.fflags |= noteExitStatus
-			event.data = int64(ended.status())
+			fflags |= noteExitStatus
+			data = int64(ended.status())
 		}
-		q.ready = append(q.ready, event)
+		q.tellProc(key, w, fflags, data)
 	})
 	for _, p := range m.procs {
 		if !p.exited {
@@ -1174,10 +1236,7 @@ func (m *Machine) exitWatched(ended *Process) {
 func (m *Machine) forkWatched(pid uint32) {
 	m.watched(pid, func(q *kqueue, key watchKey, w kevent) {
 		if w.fflags&noteFork != 0 {
-			event := w
-			event.flags = w.flags&^evEnable | evClear
-			event.fflags, event.data = noteFork, 0
-			q.ready = append(q.ready, event)
+			q.tellProc(key, w, noteFork, 0)
 		}
 	})
 	m.notifyUserProc(pid, noteFork)
@@ -1188,10 +1247,7 @@ func (m *Machine) forkWatched(pid uint32) {
 func (m *Machine) execWatched(pid uint32) {
 	m.watched(pid, func(q *kqueue, key watchKey, w kevent) {
 		if w.fflags&noteExec != 0 {
-			event := w
-			event.flags = w.flags&^evEnable | evClear
-			event.fflags, event.data = noteExec, 0
-			q.ready = append(q.ready, event)
+			q.tellProc(key, w, noteExec, 0)
 		}
 	})
 	m.notifyUserProc(pid, noteExec)

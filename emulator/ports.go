@@ -1292,9 +1292,22 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 		})
 	}
 	switch {
-	case c.flags&evDelete != 0:
+	case ok && c.flags&evDelete != 0 && takenAwayLater(w, c, w.flags&evDisable != 0 && !q.queued(filterMachport, c.ident, c.udata, false)):
+		// Its event is in a thread's hands, or it was disabled: it stays until enabled (as
+		// measured, tests/kernel/io/kqdefer.c).
+		w.deferred = true
+		q.ports[key] = w
+		q.refuse(c, eINPROGRESS)
+	case ok && c.flags&evDelete != 0:
 		delete(q.ports, key)
 		dropReady()
+	case !ok && (c.flags&evDelete != 0 || c.flags&evAdd == 0):
+		q.absent(c, false)
+	case w.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(w))
+			delete(q.ports, key)
+		}
 	case c.flags&evAdd != 0:
 		q.ports[key] = c
 		if c.flags&evDisable != 0 {
@@ -1352,12 +1365,10 @@ func (p *Process) watched(q *kqueue) {
 			event.fflags, event.ext = rcvTooLarge, [4]uint64{p.eventData, uint64(len(from.queue[0].data))}
 		}
 		q.ready = append(q.ready, event)
-		switch {
-		case w.flags&evOneshot != 0:
-			delete(q.ports, key)
-		case w.flags&evDispatch != 0:
-			w.flags |= evDisable
+		if handedOut(&w) {
 			q.ports[key] = w
+		} else {
+			delete(q.ports, key)
 		}
 	}
 }

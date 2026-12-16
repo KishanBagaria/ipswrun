@@ -253,12 +253,15 @@ type snapKevent struct {
 	Data           int64
 	Ext            [4]uint64
 	PipeGeneration uint64
+	Deferred       bool
+	Pending        uint32
 }
 
 func toSnapKevent(k kevent) snapKevent {
 	return snapKevent{
 		Ident: k.ident, Filter: k.filter, Flags: k.flags, Qos: k.qos, Udata: k.udata,
 		Fflags: k.fflags, Xflags: k.xflags, Data: k.data, Ext: k.ext, PipeGeneration: k.pipeGeneration,
+		Deferred: k.deferred, Pending: k.pending,
 	}
 }
 
@@ -266,6 +269,7 @@ func fromSnapKevent(k snapKevent) kevent {
 	return kevent{
 		ident: k.Ident, filter: k.Filter, flags: k.Flags, qos: k.Qos, udata: k.Udata,
 		fflags: k.Fflags, xflags: k.Xflags, data: k.Data, ext: k.Ext, pipeGeneration: k.PipeGeneration,
+		deferred: k.Deferred, pending: k.Pending,
 	}
 }
 

@@ -1,0 +1,24 @@
+an event of the program's own (EVFILT_USER):
+  handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; enabled: 0, 1 had; taken away and enabled: No such file or directory; taken away again: No such file or directory
+  handed out, then taken away with the flags libdispatch gives: added 0, 1 had; taken away: Operation now in progress; and enabled: 0
+  handed out, then taken away and enabled together: added 0, 1 had; 0; taken away again: No such file or directory
+  happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  disabled by the program, never happened, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  with EV_DISPATCH alone, handed out, then taken away: added 0, 1 had; taken away: 0
+  with EV_UDATA_SPECIFIC alone, handed out, then taken away: added 0, 1 had; taken away: 0
+  once only, handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; taken away and enabled: 0; taken away again: No such file or directory
+  once only, handed out, then enabled: added 0, 1 had; enabled: 0, 1 had; taken away and enabled: No such file or directory
+  once only, happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  with EV_ONESHOT alone, handed out, then taken away: added 0, 1 had; taken away: No such file or directory
+a port with a message (EVFILT_MACHPORT):
+  handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; enabled: 0, 1 had; taken away and enabled: No such file or directory; taken away again: No such file or directory
+  handed out, then taken away with the flags libdispatch gives: added 0, 1 had; taken away: Operation now in progress; and enabled: 0
+  handed out, then taken away and enabled together: added 0, 1 had; 0; taken away again: No such file or directory
+  happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  disabled by the program, never happened, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  with EV_DISPATCH alone, handed out, then taken away: added 0, 1 had; taken away: 0
+  with EV_UDATA_SPECIFIC alone, handed out, then taken away: added 0, 1 had; taken away: 0
+  once only, handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; taken away and enabled: 0; taken away again: No such file or directory
+  once only, handed out, then enabled: added 0, 1 had; enabled: 0, 1 had; taken away and enabled: No such file or directory
+  once only, happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  with EV_ONESHOT alone, handed out, then taken away: added 0, 1 had; taken away: No such file or directory

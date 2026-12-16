@@ -1,0 +1,39 @@
+a timer of a thousandth of a second (EVFILT_TIMER):
+  handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; taken away and enabled: 0; taken away again: No such file or directory
+  handed out, then enabled: added 0, 1 had; enabled: 0, 1 had; taken away: Operation now in progress; and enabled: 0
+  happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  disabled by the program, never happened, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  once only, handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; and enabled: 0
+a signal (EVFILT_SIGNAL):
+  handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; taken away and enabled: 0; taken away again: No such file or directory
+  handed out, then enabled: added 0, 1 had; enabled: 0, 1 had; taken away: Operation now in progress; and enabled: 0
+  happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  disabled by the program, never happened, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  once only, handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; and enabled: 0
+another process's end (EVFILT_PROC):
+  handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; it happens again: 0 had; taken away and enabled: 0; taken away again: No such file or directory
+  handed out, then enabled: added 0, 1 had; enabled: 0, 1 had; taken away: No such file or directory; and enabled: No such file or directory
+  happened and not yet handed out, then taken away: added 0; taken away: 0; 0 had
+  disabled by the program, never happened, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  once only, handed out, then taken away: added 0, 1 had; taken away: Operation now in progress; and enabled: 0
+on a workloop:
+an event of the program's own (EVFILT_USER):
+  registered disabled, then taken away: added 0; taken away: Operation now in progress; taken away and enabled: 0; taken away again: No such file or directory
+  disabled after, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  enabled, then taken away: added 0; taken away: 0; taken away again: No such file or directory
+a timer of a minute (EVFILT_TIMER):
+  registered disabled, then taken away: added 0; taken away: Operation now in progress; taken away and enabled: 0; taken away again: No such file or directory
+  disabled after, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  enabled, then taken away: added 0; taken away: 0; taken away again: No such file or directory
+a signal (EVFILT_SIGNAL):
+  registered disabled, then taken away: added 0; taken away: Operation now in progress; taken away and enabled: 0; taken away again: No such file or directory
+  disabled after, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  enabled, then taken away: added 0; taken away: 0; taken away again: No such file or directory
+another process's end (EVFILT_PROC):
+  registered disabled, then taken away: added 0; taken away: Operation now in progress; taken away and enabled: 0; taken away again: No such file or directory
+  disabled after, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  enabled, then taken away: added 0; taken away: 0; taken away again: No such file or directory
+a port (EVFILT_MACHPORT):
+  registered disabled, then taken away: added 0; taken away: Operation now in progress; taken away and enabled: 0; taken away again: No such file or directory
+  disabled after, then taken away: added 0; disabled 0; taken away: Operation now in progress; and enabled: 0
+  enabled, then taken away: added 0; taken away: 0; taken away again: No such file or directory
