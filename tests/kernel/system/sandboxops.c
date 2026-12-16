@@ -13,6 +13,8 @@ int main(void) {
 		"mach-task-special-port-get", "mach-task-special-port-set", "mach-task-exception-port-set", "mach-host-special-port-get",
 		"process-info-dirtycontrol", "process-info-setcontrol", "process-info-rusage", "process-info-listpids",
 		"process-info-codesignature", "device-microphone",
+		// opendirectoryd asks one of who changes a user's record; the others are not.
+		"opendirectory-user-modify", "opendirectory-user-read", "opendirectory-group-modify",
 		// Any name that begins "forbidden-" is taken, whatever follows.
 		"forbidden-remote-device-admin", "forbidden-tcc-manage", "forbidden-nonsense", "forbidden-", "forbidden-a b",
 		"forbidden-file-read-data", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x"};

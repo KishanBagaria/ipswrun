@@ -2667,14 +2667,16 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return 0
 	case "Quarantine 84":
 		return p.quarantineSelf(a)
-	case "EndpointSecurity 25", "EndpointSecurity 26", "EndpointSecurity 42":
+	case "EndpointSecurity 25", "EndpointSecurity 26", "EndpointSecurity 31", "EndpointSecurity 36", "EndpointSecurity 37", "EndpointSecurity 42":
 		// A daemon telling the EndpointSecurity extension of who asks for a right and of what was
 		// decided (ess_notify_authorization_petition and _judgement, as authd does), for the
 		// clients that subscribed to hear of it. With none, as here, a Mac's kernel reads nothing
 		// of what it is given and answers 0 to anyone: as measured of a user and of root, of
 		// what the library sends, of nothing, of nowhere and of zeros
-		// (tests/kernel/system/essnotify.c, macOS 27.2). Call 42, which tccd makes, was measured
-		// the same of nothing, of nowhere and of zeros; what it tells of was not found.
+		// (tests/kernel/system/essnotify.c, macOS 27.2). Calls 31, 36 and 37, which opendirectoryd
+		// makes as it changes a user's record and password, and 42, which tccd makes, were
+		// measured the same of nothing, of nowhere and of zeros (macOS 27.3); what they tell of
+		// was not found.
 		if p.cache.Platform.Embedded() {
 			break
 		}
@@ -2852,7 +2854,8 @@ func (p *Process) quarantineSelf(a []uint64) int64 {
 }
 
 // sandboxOperations are names the sandbox was measured to have an operation for, on macOS
-// 27.2.1, and sandboxNotOperations names it was measured to have none for.
+// 27.2.1 (the opendirectory- names on 27.3), and sandboxNotOperations names it was measured to
+// have none for.
 var (
 	sandboxOperations = []string{"file-read-data", "mach-lookup", "network-outbound", "system-socket",
 		"process-fork", "process-exec*", "process-info*", "process-info-pidinfo", "signal", "sysctl-read", "sysctl-write",
@@ -2862,8 +2865,9 @@ var (
 		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "device-camera", "default",
 		"mach*", "mach-task*", "mach-task-name", "mach-task-read", "mach-task-inspect", "mach-task-special-port-get",
 		"mach-task-special-port-set", "mach-task-exception-port-set", "process-info-dirtycontrol", "process-info-setcontrol",
-		"process-info-rusage", "process-info-listpids", "process-info-codesignature", "device-microphone"}
-	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
+		"process-info-rusage", "process-info-listpids", "process-info-codesignature", "device-microphone",
+		"opendirectory-user-modify"}
+	sandboxNotOperations = []string{"no-such-operation", "opendirectory-user-read", "opendirectory-group-modify", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
 )
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
