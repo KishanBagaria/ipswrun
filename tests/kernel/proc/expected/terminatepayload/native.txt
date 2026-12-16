@@ -1,0 +1,4 @@
+another: 0; it ended by signal 9
+one that is gone: -1 No such process
+process 0: -1 Invalid argument
+one that ends itself: it ended by signal 9

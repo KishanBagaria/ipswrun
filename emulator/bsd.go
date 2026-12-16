@@ -3052,16 +3052,28 @@ func (p *Process) reason(addr uint64) string {
 	return p.cstr(addr)
 }
 
+// sysAbortWithPayload is abort_with_payload(namespace, code, payload, size, reason, flags), by
+// which dyld ends a program that needs a symbol it cannot find, and libsystem one that has seen a
+// crash. As the kernel's source has it (abort_with_payload_internal), the process is sent SIGABRT,
+// to the calling thread if it does not block it (psignal_try_thread), and the call returns 0; the
+// libraries unblock SIGABRT before they ask, and end the process with terminate_with_payload of
+// itself if it is still there after. As measured (tests/kernel/proc/abortpayload.c).
 func sysAbortWithPayload(p *Process, a []uint64) int64 {
-	stopf("abort_with_payload ns=%d code=%#x: %s", a[0], a[1], p.reason(a[4]))
+	p.endReason, p.endSignalWith = fmt.Sprintf("abort_with_payload namespace %d code %#x: %s", a[0], a[1], p.reason(a[4])), sigAbort
+	p.note("  %s", p.endReason)
+	s := pendingSignal{sig: sigAbort, status: sigAbort, pid: p.pid, uid: p.uid}
+	if t := p.current; s.takes(t) {
+		s.to = t
+	}
+	p.sendSignal(s)
 	return 0
 }
 
 // sysTerminateWithPayload is terminate_with_payload(pid, namespace, code, payload, size, reason,
 // flags), from the kernel's source (terminate_with_payload_internal): a pid that is not positive
 // is EINVAL, one that is no process ESRCH, one the caller may not kill EPERM, and the process is
-// sent SIGKILL with the reason. A process that ends itself so has crashed, which stops the run
-// with what it said.
+// sent SIGKILL with the reason: the calling thread, if it is the caller itself (measured:
+// tests/kernel/proc/terminatepayload.c).
 //
 // limit(diverge): the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL
 func sysTerminateWithPayload(p *Process, a []uint64) int64 {
@@ -3070,7 +3082,10 @@ func sysTerminateWithPayload(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	if uint32(pid) == p.pid {
-		stopf("terminate_with_payload: %s", p.reason(a[5]))
+		p.endReason, p.endSignalWith = fmt.Sprintf("terminate_with_payload namespace %d code %#x: %s", a[1], a[2], p.reason(a[5])), sigKill
+		p.note("  %s", p.endReason)
+		p.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: p.pid, uid: p.uid})
+		return 0
 	}
 	target := p.m.process(uint32(pid))
 	if target == nil {

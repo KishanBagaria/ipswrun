@@ -535,6 +535,8 @@ type Process struct {
 	pending                      []pendingSignal // the signals no thread has taken yet
 	guestFault                   *pendingSignal  // the fault the thread that has the CPU just made, on its way out of the hook
 	crash                        string          // of a process a fault ended: what it was, and where
+	endReason                    string          // why it said it ends (abort_with_payload, terminate_with_payload of itself)
+	endSignalWith                int             // the signal it was sent with endReason, which it is the crash of if it ends it
 	itimer                       intervalTimer   // the timer that sends it SIGALRM, if it set one
 	fault                        string
 	faultKind                    StopKind // of the stop that set fault, carried out of the hook it happened in

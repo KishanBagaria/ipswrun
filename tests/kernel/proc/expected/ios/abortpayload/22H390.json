@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "plain: ended by signal 6, core 0; a handler ran: no\nhandled: exited 40; a handler ran: yes\nhandled by one that returns: ended by signal 9, core 0; a handler ran: yes\nblocked: ended by signal 6, core 0; a handler ran: no\nignored: ended by signal 9, core 0; a handler ran: no\nfrom a thread: ended by signal 6, core 0; a handler ran: no\nthe parent goes on\n",
+  "version": "18.7.12"
+}

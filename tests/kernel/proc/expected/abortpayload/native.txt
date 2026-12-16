@@ -1,0 +1,7 @@
+plain: ended by signal 6, core 0; a handler ran: no
+handled: exited 40; a handler ran: yes
+handled by one that returns: ended by signal 9, core 0; a handler ran: yes
+blocked: ended by signal 6, core 0; a handler ran: no
+ignored: ended by signal 9, core 0; a handler ran: no
+from a thread: ended by signal 6, core 0; a handler ran: no
+the parent goes on

@@ -1,0 +1,7 @@
+{
+  "build": "18H17",
+  "cache_uuid": "3C01FCEA-4C63-3553-8C06-31731FDB76A7",
+  "exit_code": 0,
+  "output": "another: 0; it ended by signal 9\none that is gone: -1 No such process\nprocess 0: -1 Invalid argument\none that ends itself: it ended by signal 9\n",
+  "version": "14.8"
+}

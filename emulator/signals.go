@@ -1173,6 +1173,9 @@ func (p *Process) endBySignal(sig int) {
 	// group still includes this process until it is reaped (nice.c).
 	p.nice = min(p.nice, 0)
 	p.endSignal = sig
+	if p.crash == "" && p.endReason != "" && sig == p.endSignalWith {
+		p.crash = p.endReason // what it said as it ended itself (abort_with_payload, terminate_with_payload)
+	}
 	p.kickOtherVCPUs()
 	if p == p.m.running && p.m.stepping {
 		p.exited = true // as exit does: the machine sees to the rest when the call returns

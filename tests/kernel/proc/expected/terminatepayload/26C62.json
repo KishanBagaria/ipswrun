@@ -1,0 +1,7 @@
+{
+  "build": "26C62",
+  "cache_uuid": "E5C038AD-820A-3CD0-B4AC-962803B1EDB0",
+  "exit_code": 0,
+  "output": "another: 0; it ended by signal 9\none that is gone: -1 No such process\nprocess 0: -1 Invalid argument\none that ends itself: it ended by signal 9\n",
+  "version": "27.3"
+}
