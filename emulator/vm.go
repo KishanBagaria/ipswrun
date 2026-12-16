@@ -1039,14 +1039,36 @@ func (e *vmEngine) bindContext(ctxID uintptr) *vmContext {
 	return ctx
 }
 
-func (e *vmEngine) reg(id int) (v uint64) {
-	ctx := e.curCtx
+// ctxHere says whether ctx's registers may be used on the calling thread without onCtx: they
+// are in memory, or on the vCPU the caller runs on. reg and setReg check it first, so that what
+// a system call's handler reads and writes takes no closure, which would be on the heap.
+func ctxHere(ctx *vmContext) bool {
+	c := ctx.vcpu.Load()
+	return c == nil || c == vmCurrentVCPU()
+}
+
+func (e *vmEngine) reg(id int) uint64 {
+	return ctxReg(e.curCtx, id)
+}
+
+func (e *vmEngine) setReg(id int, v uint64) {
+	ctxSetReg(e.curCtx, id, v)
+}
+
+func ctxReg(ctx *vmContext, id int) uint64 {
+	if ctxHere(ctx) {
+		return ctx.st.reg(id, ctx.get)
+	}
+	var v uint64
 	onCtx(ctx, func() { v = ctx.st.reg(id, ctx.get) })
 	return v
 }
 
-func (e *vmEngine) setReg(id int, v uint64) {
-	ctx := e.curCtx
+func ctxSetReg(ctx *vmContext, id int, v uint64) {
+	if ctxHere(ctx) {
+		ctx.st.setReg(id, v, ctx.set)
+		return
+	}
 	onCtx(ctx, func() { ctx.st.setReg(id, v, ctx.set) })
 }
 
@@ -1113,15 +1135,12 @@ func (e *vmEngine) freeContext(context uintptr) {
 	}
 }
 
-func (e *vmEngine) contextReg(context uintptr, id int) (v uint64) {
-	ctx := e.contexts[context]
-	onCtx(ctx, func() { v = ctx.st.reg(id, ctx.get) })
-	return v
+func (e *vmEngine) contextReg(context uintptr, id int) uint64 {
+	return ctxReg(e.contexts[context], id)
 }
 
 func (e *vmEngine) setContextReg(context uintptr, id int, v uint64) {
-	ctx := e.contexts[context]
-	onCtx(ctx, func() { ctx.st.setReg(id, v, ctx.set) })
+	ctxSetReg(e.contexts[context], id, v)
 }
 
 func (e *vmEngine) contextRegBytes(context uintptr, id int, v []byte) {
