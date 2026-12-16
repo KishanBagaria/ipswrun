@@ -42,6 +42,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiReturnNotWaiting":                 kpiReturnNotWaiting,
 	"kpiReturnMinusOne":                   kpiReturnMinusOne,
 	"kpiLockNoop":                         kpiLockNoop,
+	"kpiLckSpinInit":                      kpiLckSpinInit,
 	"kpiIdentityArg0":                     kpiIdentityArg0,
 	"kpiOSMallocTagalloc":                 kpiOSMallocTagalloc,
 	"kpiOSMallocTagfree":                  kpiOSMallocTagfree,

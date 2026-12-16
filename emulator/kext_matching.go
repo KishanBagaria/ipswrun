@@ -173,8 +173,11 @@ func kpiLookUpInterruptController(k *kextHost) {
 // modelsDevices says whether the devices of the machine's tree are modelled, for their drivers to
 // start on: a virtual Mac's are (avp.go).
 // limit(diverge): the drivers of a real device's hardware (its interrupt controller, power manager and Secure Enclave among them) do not start, and a kext that waits for one waits as if it were still to come.
-func (m *Machine) modelsDevices() bool {
-	_, ok := avpGICAt[m.cfg.OS["model"]]
+func (m *Machine) modelsDevices() bool { return devicesModelled(m.cfg.OS["model"]) }
+
+// devicesModelled says whether the devices of a model's tree are modelled (modelsDevices).
+func devicesModelled(model string) bool {
+	_, ok := avpGICAt[model]
 	return ok
 }
 
@@ -248,7 +251,7 @@ func (k *kextHost) startDriversOver(class string, depth int) bool {
 // the phandle of its node, in eight hexadecimal digits.
 func (k *kextHost) startInterruptController(name string) {
 	hex, ok := strings.CutPrefix(name, "IOInterruptController")
-	if !ok || len(hex) != 8 || k.lookedFor[name] {
+	if !ok || len(hex) != 8 || k.lookedFor[name] || !k.m.modelsDevices() {
 		return
 	}
 	k.lookedFor[name] = true

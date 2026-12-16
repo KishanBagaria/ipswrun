@@ -2,7 +2,10 @@ package emulator
 
 import (
 	"bytes"
+	"errors"
 	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 // A header's addresses are slid once, however often the page it is on is mapped anew.
@@ -88,4 +91,99 @@ func TestMarkBootProcessor(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A Mac's user logs in where its keystore runs whole, on a Mac whose devices are modelled, and
+// not on one whose NVRAM alone is known.
+func TestLogsIn(t *testing.T) {
+	for _, test := range []struct {
+		model    string
+		platform dyldcache.Platform
+		logsIn   bool
+	}{{"VirtualMac2,1", dyldcache.MacOS, true}, {"Mac15,9", dyldcache.MacOS, false}, {"Macmini9,1", dyldcache.MacOS, false}, {"VirtualMac2,1", dyldcache.IOS, false}} {
+		if got := LogsIn(test.model, test.platform); got != test.logsIn {
+			t.Errorf("%s (%d): logs in %v", test.model, test.platform, got)
+		}
+	}
+}
+
+// An SPTM that cannot be read is left out of its debug header, and the TXM that started stays.
+func TestDebugHeaderUnreadSPTM(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	saved := k.m.cfg.SPTM
+	t.Cleanup(func() { k.m.cfg.SPTM = saved })
+	k.m.cfg.SPTM = func() ([]byte, error) { return nil, errors.New("encrypted") }
+	k.txm = &txmHost{lo: txmImageBase}
+	onMain(func() {
+		header := k.debugHeader()
+		if sptm, txm := k.u64(header+debugHeaderSPTM), k.u64(header+debugHeaderTXM); sptm != txmUnset || txm != txmImageBase {
+			t.Errorf("SPTM at %#x, TXM at %#x", sptm, txm)
+		}
+	})
+	if k.txmErr != nil || k.sptmErr == nil {
+		t.Errorf("TXM's error %v, SPTM's %v", k.txmErr, k.sptmErr)
+	}
+}
+
+// The driver of a real device's interrupt controller is not started, as no other driver of its
+// hardware is.
+func TestUnmodelledInterruptController(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	savedOS, savedRoot := k.m.cfg.OS, k.m.ioRoot
+	t.Cleanup(func() { k.m.cfg.OS, k.m.ioRoot = savedOS, savedRoot })
+	k.m.cfg.OS = map[string]string{"model": "Mac15,9"}
+	ic := &ioEntry{name: "aic", loaded: []ioProperty{{name: "AAPL,phandle", value: le32(1)}}}
+	device := &ioEntry{name: "device-tree", children: []*ioEntry{ic}}
+	k.m.ioRoot = &ioEntry{root: true, children: []*ioEntry{device}}
+	device.parent, ic.parent = k.m.ioRoot, device
+	k.lookedFor, k.catalogued = map[string]bool{}, map[string]bool{}
+	pers := kextPersonality{bundle: "com.apple.driver.AppleInterruptController", name: "AIC"}
+	k.dtPers = []dtPersonality{{pers: pers, node: ic}}
+	func() {
+		defer func() { recover() }() // a driver catalogued would be loaded, from no kernelcache
+		k.startInterruptController("IOInterruptController00000001")
+	}()
+	if k.catalogued[pers.bundle+"\x00"+pers.name] {
+		t.Error("the interrupt controller's driver was catalogued")
+	}
+}
+
+// A kernel with SPTM whose iterator reads the root past its first return has it found by the
+// lookup, and the lookup's root is the one checked.
+func TestFindSecureDTRootFromLookup(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	const base = kextImageBase + 0x40000
+	k.mapZero(base, pageSize, protAll)
+	iter, getProp, alloc, lookup := base, base+0x100, base+0x200, base+0x300
+	const ret = 0xD65F03C0
+	k.write(iter, le32(adrp(8, 0x10), ldrW(8, 8, 0x20), ret))
+	k.write(getProp, le32(adrp(9, 0x11), ldrX(9, 9, 0x30), adrp(10, 0x12), ldrX(10, 10, 0x40), ret))
+	k.write(alloc, le32(ret))
+	k.write(lookup, le32(adrp(8, 0x10), ldrW(8, 8, 0x20), adrp(9, 0x11), ldrX(9, 9, 0x30), 0x9A800120, adrp(11, 0x12), ldrX(11, 11, 0x40), ret))
+	for name, at := range map[string]uint64{"_SecureDTInitEntryIterator": iter, "_SecureDTGetProperty": getProp, "__Z17IODeviceTreeAllocPv": alloc, "_SecureDTLookupEntry": lookup} {
+		k.symByName[name], k.symByAddr[at] = at, name
+	}
+	k.kernFile = sptmKernel()
+	dt, ok := k.findSecureDT()
+	want := secureDT{initialized: base + 0x10020, root: base + 0x11030, end: base + 0x12040}
+	if !ok || dt != want {
+		t.Errorf("%+v, %v; want %+v", dt, ok, want)
+	}
+}
+
+// Where the kernel takes its spin locks itself, a spin lock is made free.
+func TestLckSpinInit(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		lock := k.mallocZero(16)
+		k.write(lock, le64(0xdeadbeef, 0x11))
+		k.setX(0, lock)
+		kpiLckSpinInit(k)
+		if word := k.u64(lock); word != 0 {
+			t.Errorf("the lock's word is %#x", word)
+		}
+	})
 }

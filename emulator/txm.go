@@ -153,7 +153,8 @@ func (k *kextHost) sptmArgsField(kern *macho.File, str string, argsAt uint64) (u
 }
 
 // debugHeader is SPTM's debug header, of the two images the host has: TXM, and SPTM itself, which
-// is mapped to be read and is not run.
+// is mapped to be read and is not run. An SPTM that cannot be read is left out of it, and k.sptmErr
+// is why: the kernel reads it only to name SPTM in a panic, and stops the run where it does.
 func (k *kextHost) debugHeader() uint64 {
 	header := k.mallocZero(debugHeaderTXM + 8)
 	k.write(header+debugHeaderSPTM, le64(txmUnset))
@@ -162,9 +163,9 @@ func (k *kextHost) debugHeader() uint64 {
 		return header
 	}
 	if raw, err := away(k.m.clock, k.m.cfg.SPTM); err != nil {
-		k.txmErr = fmt.Errorf("the restore image's SPTM: %w", err)
+		k.sptmErr = fmt.Errorf("the restore image's SPTM: %w", err)
 	} else if image, err := readFirmware("SPTM", raw); err != nil {
-		k.txmErr = err
+		k.sptmErr = err
 	} else {
 		k.mapFirmware(image, sptmImageBase)
 		k.write(header+debugHeaderSPTM, le64(sptmImageBase))

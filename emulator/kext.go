@@ -203,6 +203,7 @@ type kextHost struct {
 	interestHandler   uint64   // the handler they are registered with
 	txm               *txmHost // the release's Trusted Execution Monitor, once loaded (txm.go)
 	txmErr            error    // why there is none, on a kernel that has one
+	sptmErr           error    // why SPTM's image is not in its debug header, where TXM started
 	codeSigningConfig uint32   // the policy the kernel made of what TXM said
 	amfiAsked         bool     // AMFI was loaded and started for the kernel's own asking (see amfiFor)
 	credLabelAt       uint64   // where in a credential its label is, as AMFI reads it
@@ -708,6 +709,9 @@ func (m *Machine) ensureKext(p *Process) *kextHost {
 		p.note("  kext host initialized (%s, %d symbols, %d KPI hooks)", k.modeName(), len(k.symByName), len(k.traps))
 		if k.txm != nil {
 			p.note("  TXM started; the kernel's code signing policy is %#x", k.codeSigningConfig)
+			if k.sptmErr != nil {
+				p.note("  SPTM's image is not mapped for the kernel to name: %v", k.sptmErr)
+			}
 		} else if k.txmErr != nil {
 			p.note("  no code signing policy: %v", k.txmErr)
 		}

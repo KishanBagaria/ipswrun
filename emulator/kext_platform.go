@@ -198,7 +198,6 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 	if kernelUsesSPTM(k.kernFile) {
 		lookup := k.dtGlobals(k.symByName["_SecureDTLookupEntry"], 128)
 		return dt, dt.end != 0 && dt.initialized != 0 &&
-			slices.Contains(iterGlobals, dtGlobal{addr: dt.root, wide: true}) &&
 			slices.Contains(props, dtGlobal{addr: dt.root, wide: true}) &&
 			slices.Contains(lookup, dtGlobal{addr: dt.initialized}) &&
 			slices.Contains(lookup, dtGlobal{addr: dt.root, wide: true}) &&

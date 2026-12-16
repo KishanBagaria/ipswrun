@@ -323,10 +323,10 @@ func (k *kextHost) installKPITraps() error {
 		"_lck_mtx_init", "_lck_mtx_destroy", "_lck_mtx_lock", "_lck_mtx_lock_spin",
 		"_lck_mtx_unlock", "_lck_mtx_convert_spin", "_lck_mtx_assert",
 		"_lck_rw_init", "_lck_rw_assert",
-		"_lck_spin_init", "_lck_spin_destroy",
+		"_lck_spin_destroy",
 		"_lck_grp_init", "_lck_grp_attr_setdefault", "_lck_attr_setdefault",
 		"_lck_ticket_init", "_lck_ticket_lock", "_lck_ticket_unlock",
-		"_usimple_lock", "_usimple_unlock", "_usimple_lock_init",
+		"_usimple_lock", "_usimple_unlock",
 	}, kpiLockNoop)
 	k.patchSymbol("_IORecursiveLockLock", kpiRecLockLock)
 	k.patchSymbol("_IORecursiveLockUnlock", kpiRecLockUnlock)
@@ -371,10 +371,15 @@ func (k *kextHost) installKPITraps() error {
 	// Where lck_spin_lock goes straight on to a function without a name (macOS 11 and 12), the
 	// kernel's own code calls that one, and lets the lock go by lck_spin_unlock
 	// (IOWorkLoop::runEventSources) or in its own code (signalWorkAvailable), so the kernel's
-	// spin locks are left to it: nothing else runs while one is held.
+	// spin locks are left to it: nothing else runs while one is held. A spin lock made there is
+	// made free, as the kernel's lck_spin_init makes it.
+	spinInit := []string{"_lck_spin_init", "_usimple_lock_init"}
 	if inner := k.tailBranchTarget(k.symByName["_lck_spin_lock"], 1); inner == 0 || k.symByAddr[inner] != "" {
 		k.patchAny([]string{"_lck_spin_lock", "_lck_spin_unlock", "_IOSimpleLock", "_IOSimpleLockLock", "_IOSimpleLockUnlock"}, kpiLockNoop)
 		k.patchAny([]string{"_IOSimpleLockTryLock"}, kpiReturnOne)
+		k.patchAny(spinInit, kpiLockNoop)
+	} else {
+		k.patchAny(spinInit, kpiLckSpinInit)
 	}
 	// thread_wakeup_prim is waitq_wakeup64_nthreads(the event's global wait queue, event,
 	// result, flags, 1 or -1 for all), which the kernel's own code calls where it inlines a
@@ -2161,6 +2166,15 @@ func (k *kextHost) virtualMethod(obj uint64, baseVtableSym, baseMethodSym string
 
 func kpiLockAlloc(k *kextHost) {
 	k.setX(0, k.mallocZero(64))
+}
+
+// kpiLckSpinInit is lck_spin_init(lock, group, attributes) and usimple_lock_init(lock, tag) where
+// the kernel takes its spin locks itself: the lock's hw_lock, its first word, is cleared
+// (hw_lock_init), and its type is left, which only a DEVELOPMENT kernel checks.
+// limit(unmeasured): a spin lock's word is the first of it, and its type unchecked, on macOS 11 and 12 as xnu's source for arm has them.
+func kpiLckSpinInit(k *kextHost) {
+	k.write(k.x(0), le64(0))
+	k.setX(0, 0)
 }
 
 func kpiLockFree(k *kextHost) {

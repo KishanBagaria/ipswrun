@@ -17,7 +17,8 @@ import (
 // release's own security program does it (unlock-keychain, or create-keychain the first time),
 // which securityd and applekeystored answer, as measured in a Virtualization.framework VM
 // (macOS 27.2), and the run's first program starts once it has. It is done where the kernel's
-// keystore runs: on a Mac whose kernel's own IOKit boots (bootNVRAM).
+// keystore runs whole: on a Mac whose devices, the Secure Enclave among them, are modelled
+// (modelsDevices).
 
 // loginKeychain is the user's login keychain, under the home.
 const loginKeychain = "Library/Keychains/login.keychain-db"
@@ -30,8 +31,7 @@ const loginProgram = "/usr/bin/security"
 
 // LogsIn says whether a machine of this model and platform has its user log in before a run.
 func LogsIn(model string, platform dyldcache.Platform) bool {
-	_, boots := bootNVRAM[model]
-	return boots && !platform.Embedded()
+	return devicesModelled(model) && !platform.Embedded()
 }
 
 // loginArgs are the login's arguments: the user's login keychain unlocked with the empty
