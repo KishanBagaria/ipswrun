@@ -2051,10 +2051,10 @@ func sysMemorystatusGetLevel(p *Process, a []uint64) int64 {
 const (
 	prioDarwinThread  = 3
 	prioDarwinProcess = 4
-	prioDarwinGPU     = 5 // PRIO_DARWIN_GPU, PRIO_DARWIN_ROLE, PRIO_DARWIN_GAME_MODE and
-	prioDarwinRole    = 6 // PRIO_DARWIN_CARPLAY_MODE (<sys/resource_private.h>)
-	prioDarwinGame    = 7
-	prioDarwinCarPlay = 8
+	prioDarwinGPU     = 5 // PRIO_DARWIN_GPU (<sys/resource_private.h>, as are those below)
+	prioDarwinRole    = 6 // PRIO_DARWIN_ROLE
+	prioDarwinGame    = 7 // PRIO_DARWIN_GAME_MODE
+	prioDarwinCarPlay = 8 // PRIO_DARWIN_CARPLAY_MODE
 	prioDarwinBG      = 0x1000
 )
 
@@ -2062,7 +2062,7 @@ const (
 // PRIO_DARWIN_GAME_MODE (7) and PRIO_DARWIN_CARPLAY_MODE (8), whether it is in those modes, which
 // the program that manages processes sets of each it takes up, each behind an entitlement of its
 // own. As XNU bsd/kern/kern_resource.c orders them (getpriority:300, setpriority:574,
-// proc_set_gpurole:735 and after) and as measured of a user's program on macOS 27.2.1
+// proc_set_gpurole:735 and after) and as measured of a user's program on macOS 27.3
 // (tests/kernel/proc/darwinkinds.c): setting the GPU of who 0 is EINVAL, before anything else; a
 // process that is not there is ESRCH; then one without the entitlement may set none (EPERM) and,
 // unless root, ask none (EPERM), of itself, another of its user or launchd alike. What the
