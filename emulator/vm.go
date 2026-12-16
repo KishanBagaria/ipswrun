@@ -1666,9 +1666,23 @@ func (e *vmEngine) memWrite(addr uint64, data []byte) {
 // memCopy copies n bytes of the space's memory at from to to, which does not overlap it, page to
 // page, as memWrite writes: a page others point at is given one of its own first, and code
 // written is made visible to instruction fetch. It says false, having copied some or none, if a
-// page of either is not mapped.
+// page of either is not mapped; and, having copied none, if both have pages of memory shared
+// with the host (memMapHost), which may be the same memory at two addresses: what is copied
+// must be what was there before.
 func (e *vmEngine) memCopy(to, from, n uint64) bool {
 	e.memMu.Lock()
+	shared := func(addr uint64) bool {
+		for vpn := addr / vmPageSize; vpn <= (addr+n-1)/vmPageSize; vpn++ {
+			if pg := e.pages[vpn]; pg != nil && pg.shared != nil {
+				return true
+			}
+		}
+		return false
+	}
+	if shared(to) && shared(from) {
+		e.memMu.Unlock()
+		return false
+	}
 	if e.ownRangeLocked(to, int(n)) {
 		e.tlbGen.Add(1)
 		e.memMu.Unlock()

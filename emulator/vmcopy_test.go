@@ -12,7 +12,7 @@ import (
 
 // TestNativeVMCopy copies with mach_vm_copy as a native engine does it, page to page: unaligned
 // and across pages, onto code that is then run, onto a page of a file mapped shared, and, the
-// slow way, onto memory overlapping where it is copied from.
+// slow way, onto memory overlapping where it is copied from, at its own address or another.
 func TestNativeVMCopy(t *testing.T) {
 	requireNative(t)
 	p := newProcess(t)
@@ -103,6 +103,20 @@ func TestNativeVMCopy(t *testing.T) {
 		check := make([]byte, 13)
 		if _, err := syscall.Pread(host, check, pageSize-6); err != nil || string(check) != "COPIED ACROSS" {
 			t.Fatalf("the file after vm_copy into its mapping = %q (%v)", check, err)
+		}
+
+		// The same file mapped twice: two ranges that do not overlap are the same memory, and
+		// what is copied is what was there before.
+		again := sysMmap(p, []uint64{0, 2 * pageSize, protRead | protWrite, mapShared, fd, 0})
+		if again < 0 {
+			t.Fatalf("mmap shared again: %d", again)
+		}
+		p.write(uint64(mapped), pattern[:2*pageSize])
+		vmCopy(uint64(mapped), pageSize+50, uint64(again)+100)
+		want = append([]byte(nil), pattern[:2*pageSize]...)
+		copy(want[100:], pattern[:pageSize+50])
+		if got := p.read(uint64(mapped), 2*pageSize); !bytes.Equal(got, want) {
+			t.Fatalf("after a copy between two mappings of one file it differs at %d", firstDiff(got, want))
 		}
 		p.closeFD(fd)
 
