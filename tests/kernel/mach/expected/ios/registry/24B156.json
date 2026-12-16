@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "device: D73AP\nmodel: iPhone15,2\ncompatible: D73AP, iPhone15,2, AppleARM\nproduct-name: iPhone 14 Pro\nmodel, from the product up: iPhone15,2\na property nothing has: none\nunder the product: audio camera facetime haptics maps\nthe service of the class IOPlatformExpertDevice is the device: 1, of the class IOPlatformExpertDevice\nthe same entry twice is the same port: 1\nan entry that is not there: 0\n",
+  "output": "device: D73AP\nmodel: iPhone15,2\ncompatible: D73AP, iPhone15,2, AppleARM\nproduct-name: iPhone 14 Pro\nmodel, from the product up: iPhone15,2\na property nothing has: none\nunder the product: audio camera facetime haptics maps\nthe service of the class IOPlatformExpertDevice is the device: 1, of the class IOPlatformExpertDevice\nthe same entry twice is the same port: 1\nan entry that is not there: 0\nproduct-name of the product, by 2879: 0, what IOKit gives 1\na property nothing has, by 2879: 0xe00002f0\nmodel, from the product up, by 2879: 0, what IOKit gives 1\nthe product's, by 2878: 0, a dictionary 1, as many as IOKit gives 1, what IOKit gives 1\nthe power domain's, by 2878: 0, a dictionary 1, as many as IOKit gives 1\nIOResources', by 2878: 0, a dictionary 1, as many as IOKit gives 1\n",
   "version": "27.2.1"
 }

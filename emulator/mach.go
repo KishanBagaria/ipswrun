@@ -493,6 +493,8 @@ func (p *Process) send(m message) int64 {
 				p.unimplemented(fmt.Sprintf("Mach request %d to a memory entry", m.id), []uint64{uint64(m.remote), uint64(m.sendSize)})
 				return sendInvalidDest
 			}
+		} else if m.id == 2878 || m.id == 2879 {
+			reply, ok = p.registryBinWithoutBuffer(q.object, m.id, body)
 		} else {
 			reply, ok = q.object.request(p, m.id, body)
 		}

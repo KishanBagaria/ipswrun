@@ -1391,6 +1391,33 @@ func (p *Process) migSerialized(data []byte, buf, room uint64) migReply {
 	return migMemory(data, append(le64(0), le32(uint32(len(data)))...))
 }
 
+// registryBinWithoutBuffer answers io_registry_entry_get_properties_bin (2878) and
+// io_registry_entry_get_property_bin (2879), which are _bin_buf (2888, 2889) without the caller's
+// buffer and its size (osfmk/device/device.defs): IOUserClient.cpp answers each by the other with
+// a buffer of 0, which is always answered with memory of its own. So the object is asked the
+// second with a buffer of 0, whatever kind of entry it is, and the size the reply would give back
+// is dropped. As measured of the device tree, the power domain and IOResources
+// (tests/kernel/mach/registry.c).
+func (p *Process) registryBinWithoutBuffer(object kernelObject, id uint32, body []byte) (migReply, bool) {
+	withBuffer := append([]byte(nil), body...)
+	if len(withBuffer) == 24 { // 2878 has nothing after the header, not even NDR, as MIG lays out a request of no arguments
+		withBuffer = append(withBuffer, ndr...)
+	}
+	withBuffer = append(withBuffer, make([]byte, 16)...) // buf 0, bufsize 0
+	le.PutUint32(withBuffer[4:], uint32(len(withBuffer)))                    // msgh_size
+	reply, ok := object.request(p, id+10, withBuffer)
+	if !ok || reply.none || reply.refused != 0 || !reply.complex {
+		return reply, ok // not known, or an error
+	}
+	// body: the count of descriptors, the memory's, NDR, then bufsize (8) and the count (4).
+	const sizeAt = 4 + 16 + 8
+	if len(reply.body) != sizeAt+12 || le.Uint64(reply.body[sizeAt:]) != 0 {
+		return migReply{}, false
+	}
+	reply.body = append(reply.body[:sizeAt:sizeAt], reply.body[sizeAt+8:]...)
+	return reply, true
+}
+
 // cstr reads a MIG c_string[maxLen] (offset, count, inline bytes), enforcing 1 <= cnt <= maxLen
 // and a NUL terminator inside [0:cnt), matching Apple mig's __MIG_check__Request__*.
 func (r *ioReader) cstr(maxLen int) string {
