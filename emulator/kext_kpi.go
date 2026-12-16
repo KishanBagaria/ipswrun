@@ -4723,14 +4723,25 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed || r.at != len(body) {
 			return migCode(migBadArguments), true
 		}
-		busy := s.k.virtualMethod(s.obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
-		if busy == 0 {
+		if s.k == nil {
 			return migReply{}, false
 		}
 		prev := s.k.caller
 		s.k.caller = p
-		state := s.k.call(busy, s.obj)
-		s.k.caller = prev
+		defer func() { s.k.caller = prev }()
+		// An entry that is no IOService is kIOReturnBadArgument (CHECK in
+		// is_io_service_wait_quiet); one whose class cannot be read is not answered.
+		if !s.k.isSubclassOf(s.obj, "IOService") {
+			if s.k.isSubclassOf(s.obj, "OSObject") {
+				return migCode(ioReturnBadArgument), true
+			}
+			return migReply{}, false
+		}
+		busy := s.k.virtualMethod(s.obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
+		if busy == 0 {
+			return migReply{}, false
+		}
+		state := uint32(s.k.call(busy, s.obj)) // getBusyState is a UInt32
 		if state != 0 {
 			p.note("  IOKit wait for %s to be quiet, which is busy (%d)", s.class, state)
 			return migReply{}, false

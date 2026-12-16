@@ -2080,3 +2080,67 @@ func TestKernelSysctlReadTrace(t *testing.T) {
 		}
 	})
 }
+
+// io_service_wait_quiet answers an entry that is no IOService kIOReturnBadArgument, as
+// is_io_service_wait_quiet's CHECK does, without calling a slot its table has not, and reads
+// getBusyState's UInt32 alone.
+func TestKextServiceWaitQuiet(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	onMain(func() {
+		const objectMeta, entryMeta, serviceMeta = 0x5000, 0x5100, 0x5200
+		k.metaClasses = map[string]*kextMetaClass{
+			"OSObject":        {name: "OSObject", metaAddr: objectMeta},
+			"IORegistryEntry": {name: "IORegistryEntry", metaAddr: entryMeta, superAddr: objectMeta},
+			"IOService":       {name: "IOService", metaAddr: serviceMeta, superAddr: entryMeta},
+		}
+		k.metaByAddr = map[uint64]*kextMetaClass{}
+		for _, mc := range k.metaClasses {
+			k.metaByAddr[mc.metaAddr] = mc
+		}
+		var root, service uint64
+		getMeta := k.allocStub("getMetaClass", func(k *kextHost) {
+			if k.x(0) == root {
+				k.setX(0, entryMeta)
+			} else {
+				k.setX(0, serviceMeta)
+			}
+		})
+		calledBusy := false
+		busy := k.allocStub("getBusyState", func(k *kextHost) {
+			calledBusy = true
+			k.setX(0, 0xffffffff_00000000) // nothing but the low 32 bits is the state
+		})
+		objectVT, serviceVT, rootVT := k.mallocZero(48), k.mallocZero(48), k.mallocZero(48)
+		k.write(objectVT+16, le64(getMeta))
+		k.write(serviceVT+16, le64(getMeta))
+		k.write(serviceVT+24, le64(busy))
+		k.write(rootVT+16, le64(getMeta))
+		k.symByName["__ZTV8OSObject"] = objectVT
+		k.symByName["__ZNK8OSObject12getMetaClassEv"] = getMeta
+		k.symByName["__ZTV9IOService"] = serviceVT
+		k.symByName["__ZN9IOService12getBusyStateEv"] = busy
+		root, service = k.mallocZero(16), k.mallocZero(16)
+		k.write(root, le64(rootVT+16))
+		k.write(service, le64(serviceVT+16))
+
+		body := make([]byte, 40)
+		for _, tc := range []struct {
+			obj   uint64
+			class string
+			want  uint32
+		}{
+			{root, "IORegistryRoot", ioReturnBadArgument},
+			{service, "IOService", 0},
+		} {
+			calledBusy = false
+			r, ok := kextService{k: k, class: tc.class, obj: tc.obj}.request(p, 2832, body)
+			if !ok || len(r.body) < 12 || binary.LittleEndian.Uint32(r.body[8:]) != tc.want {
+				t.Errorf("%s: answered %v %x, want %#x", tc.class, ok, r.body, tc.want)
+			}
+			if calledBusy != (tc.want == 0) {
+				t.Errorf("%s: getBusyState called %v", tc.class, calledBusy)
+			}
+		}
+	})
+}
