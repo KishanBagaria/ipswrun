@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 
@@ -172,6 +173,12 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 			dt.initialized = g.addr
 		case g.wide && dt.initialized != 0 && dt.root == 0:
 			dt.root = g.addr
+		}
+	}
+	if lookup := k.symByName["_SecureDTLookupEntry"]; dt.root == 0 && lookup != 0 {
+		// An iterator that reads the root past its first return (macOS 15.0): the lookup has it.
+		if found, ok := secureDTLookup(lookup, k.body(lookup)); ok && found.initialized == dt.initialized {
+			dt.root = found.root
 		}
 	}
 	if dt.root == 0 {
@@ -495,7 +502,9 @@ func (k *kextHost) parseCPUTopology(kern *macho.File) {
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: ml_parse_cpu_topology, which reads the device tree's processors, was not found in the kernel")
 	}
+	k.registersCPUs = true
 	k.call(fn)
+	k.registersCPUs = false
 }
 
 // secureBSDRoot is bsd_init's IOSecureBSDRoot(rootdevice), once the root is mounted: the
@@ -602,6 +611,7 @@ func (k *kextHost) catalogPlatformExperts() {
 		return
 	}
 	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
+	k.loadExternalComponents(info)
 	if passive == 0 {
 		stopKind(StopUnimplemented, "kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOService::passiveMatch was not found")
 	}
@@ -624,6 +634,20 @@ func (k *kextHost) catalogPlatformExperts() {
 	}
 	if len(matched) > 0 {
 		k.addDrivers(matched, false)
+	}
+}
+
+// loadExternalComponents loads the kernel's external components, the parts of it that are kexts
+// (its cryptography, which the platform expert makes the device's UUID with, its compression and
+// the like), as the kernel does before any other (KLDBootstrap::loadKernelExternalComponents).
+func (k *kextHost) loadExternalComponents(info *kernelBundles) {
+	for _, id := range slices.Sorted(maps.Keys(info.kmodInfo)) {
+		if !strings.HasPrefix(id, "com.apple.kec.") {
+			continue
+		}
+		if err := k.loadBundle(id, 0); err != nil {
+			stopKind(StopUnimplemented, "kext host: loading %s, which the kernel starts with: %v", id, err)
+		}
 	}
 }
 
@@ -662,15 +686,28 @@ func kpiOSKextLoadKextWithIdentifier(k *kextHost) {
 	k.setX(0, 0) // kOSReturnSuccess
 }
 
-// bootsIOKit says whether IOKit is brought up as the kernel's StartIOKit does: the device tree
-// the boot loader hands over, the platform expert matched on its root and started, and with it
-// the kernel's own power management. It is, for a machine that has a device, and a kernel that
-// builds its device tree with IODeviceTreeAlloc, on a device whose boot loader's values the
-// platform expert starts from are known (the NVRAM's layout, see bootNVRAM).
-func (k *kextHost) bootsIOKit() bool {
-	if k.m == nil || k.m.device() == nil || k.symByName["__Z17IODeviceTreeAllocPv"] == 0 {
+// canBootIOKit says whether IOKit can be brought up as the kernel's StartIOKit does: the device
+// tree the boot loader hands over, the platform expert matched on its root and started, and with
+// it the kernel's own power management. It can, for a kernel that has names and builds its device
+// tree with IODeviceTreeAlloc, on a device modelled whole (modelsDevices), or on another that has
+// an identity, which a platform expert and AppleMobileFileIntegrity start from, and whose AMFI
+// makes the entitlements the kernel then asks of as the host does (labelEntitlements).
+// limit(diverge): IOKit is brought up by stand-ins, with no platform expert, on a real device run without --identity, in a kernel whose read-only zones or whose AMFI's OSEntitlements::withEntitlements are not found (macOS before 15.6), and in one without names (iOS).
+func (k *kextHost) canBootIOKit() bool {
+	if k.m == nil || k.m.device() == nil || k.stripped != nil || k.symByName["__Z17IODeviceTreeAllocPv"] == 0 {
 		return false
 	}
-	_, known := k.m.nvramBanks()
-	return known
+	return k.m.modelsDevices() || k.m.cfg.Identity != nil && k.findROZones() != nil && k.bundleNames(amfiBundle, "__ZN14OSEntitlements16withEntitlementsEPKhm")
 }
+
+// bundleNames says whether a bundle of the kernelcache, loaded or not, has a symbol of the name.
+func (k *kextHost) bundleNames(bundle, name string) bool {
+	sub, err := k.kcFile.GetFileSetFileByName(bundle)
+	if err != nil || sub.Symtab == nil {
+		return false
+	}
+	return slices.ContainsFunc(sub.Symtab.Syms, func(sym macho.Symbol) bool { return sym.Name == name && sym.Value != 0 })
+}
+
+// bootsIOKit says whether IOKit is brought up so (canBootIOKit), as was decided when the host started.
+func (k *kextHost) bootsIOKit() bool { return k.iokitBoots }

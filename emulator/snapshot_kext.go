@@ -603,6 +603,7 @@ type kextHostSnap struct {
 	TXM               *snapTXM
 	TXMErr            string
 	CredLabelRead     bool
+	IOKitBoots        bool
 	MatchHandler      uint64
 	InterestHandler   uint64
 	AddDriversFn      uint64
@@ -710,6 +711,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		TXM:                k.txm.snap(),
 		TXMErr:             errText(k.txmErr),
 		CredLabelRead:      k.credLabelRead,
+		IOKitBoots:         k.iokitBoots,
 		MatchHandler:       k.matchHandler,
 		InterestHandler:    k.interestHandler,
 		AddDriversFn:       k.addDriversFn,
@@ -1098,6 +1100,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		txm:                ks.TXM.host(),
 		txmErr:             errFromText(ks.TXMErr),
 		credLabelRead:      ks.CredLabelRead,
+		iokitBoots:         ks.IOKitBoots,
 		matchHandler:       ks.MatchHandler,
 		interestHandler:    ks.InterestHandler,
 		addDriversFn:       ks.AddDriversFn,

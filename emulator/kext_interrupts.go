@@ -84,6 +84,9 @@ func (k *kextHost) makePlatformInterruptController() {
 		stopKind(StopUnimplemented, "kext host: PassthruInterruptController::init would not make the platform's interrupt controller")
 	}
 	k.platformIC = ic
+	if !k.m.modelsDevices() {
+		return // the boot thread would wait for drivers that do not start
+	}
 	// The rest of the CPU boot thread: once the child controller has registered
 	// (waitForChildController) and the power manager has been published, the boot processor
 	// boots.

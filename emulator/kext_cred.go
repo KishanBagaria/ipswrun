@@ -71,13 +71,16 @@ func (k *kextHost) credAudit(p *Process, at uint64) uint64 {
 }
 
 // credLabelOffset is where in a credential AMFI reads its label: the first load from the
-// credential in getOSEntitlements(ucred).
+// credential in getOSEntitlements(ucred), getEntitlements(ucred) before it.
 func (k *kextHost) credLabelOffset() (uint64, bool) {
 	if k.credLabelRead {
 		return k.credLabelAt, k.credLabelAt != 0
 	}
 	k.credLabelRead = true
 	fn := k.symByName["__Z17getOSEntitlementsP5ucred"]
+	if fn == 0 {
+		fn = k.symByName["__Z15getEntitlementsP5ucred"] // macOS before 15.6
+	}
 	for i := 0; fn != 0 && i < 16 && k.credLabelAt == 0; i++ {
 		switch w := k.u32(fn + uint64(i*4)); {
 		case w&0xFFC003E0 == 0xF9400000: // ldr xt, [x0, #imm]
@@ -133,8 +136,8 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 		return 0
 	}
 	if with == 0 || slot == 0 {
-		if k.isIOS {
-			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements was not found in a kernel without names, and %s's are asked for", p.name)
+		if k.isIOS || p.entitlements != "" || len(p.entitlementsDER) != 0 {
+			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for", p.name)
 		}
 		return 0
 	}

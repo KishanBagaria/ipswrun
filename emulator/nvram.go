@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"encoding/binary"
 	"hash/adler32"
 )
@@ -36,6 +37,22 @@ var bootNVRAM = map[string]nvramLayout{
 		{sig: 0x71, name: "common", size: 0x5ffe0},
 		{sig: 0x70, name: "system", size: 0x20000},
 	}},
+	"Mac15,9": flashNVRAM,
+}
+
+// flashNVRAM is the layout of a device that keeps its store in flash of its own, measured on a
+// Mac15,9 (macOS 27.3), whose /chosen has nvram-raw besides: the kernel writes the banks itself.
+// limit(diverge): the NVRAM of a device other than VirtualMac2,1 is empty when its kernel starts, and what the kernel writes there is not kept.
+var flashNVRAM = nvramLayout{size: 0x10000, count: 16}
+
+// freshFlashBank is such a bank as it is with no variables, in the format that followed CHRP's
+// (xnu's IONVRAMV3Handler): the store's header and erased flash. The sizes of the system's
+// variables and of the common ones are those asahi-nvram reads in Macs' stores.
+// limit(unmeasured): the sizes of the two kinds of variables in a Mac's flash NVRAM are another project's reading of it.
+func (nv nvramLayout) freshFlashBank() []byte {
+	const generation, system, common = 1, 0x4000, 0xC000
+	header := le32(0x4E565633, nv.size, generation, 0x00015AFE, system, common) // "3VVN"; state, flags, version 1
+	return append(header, bytes.Repeat([]byte{0xFF}, int(nv.size)-len(header))...)
 }
 
 // nvramBanks is the device's NVRAM layout, if it is known.
@@ -49,7 +66,23 @@ func (m *Machine) nvramBanks() (nvramLayout, bool) {
 func (m *Machine) handNVRAM(device *ioEntry) {
 	nv, ok := m.nvramBanks()
 	chosen := device.child("chosen")
-	if !ok || chosen == nil {
+	if chosen == nil {
+		return
+	}
+	if !ok {
+		// limit(unmeasured): the kernel of a device whose NVRAM is not known is told it is as a Mac15,9's, which it does not start without; a guest is not.
+		nv = flashNVRAM
+		setProperty(&chosen.loaded, "nvram-bank-size", le32(nv.size))
+		setProperty(&chosen.loaded, "nvram-bank-count", le32(nv.count))
+	}
+	if len(nv.partitions) == 0 {
+		for _, p := range []ioProperty{{name: "nvram-current-bank", value: le32(nv.current)}, {name: "nvram-raw", value: le32(1)}} {
+			setProperty(&chosen.loaded, p.name, p.value)
+			if ok {
+				setProperty(&chosen.properties, p.name, p.value)
+			}
+		}
+		setProperty(&chosen.loaded, "nvram-proxy-data", nv.freshFlashBank())
 		return
 	}
 	store, err := m.utilStorage(device)
@@ -78,6 +111,17 @@ func (m *Machine) handNVRAM(device *ioEntry) {
 	which := ioProperty{name: "nvram-current-bank", value: le32(uint32(current))}
 	chosen.properties = append(chosen.properties, which)
 	chosen.loaded = append(chosen.loaded, which, ioProperty{name: "nvram-proxy-data", value: bank})
+}
+
+// setProperty gives the one of some properties that has a name a value, or adds it.
+func setProperty(properties *[]ioProperty, name string, value []byte) {
+	for i := range *properties {
+		if (*properties)[i].name == name {
+			(*properties)[i].value = value
+			return
+		}
+	}
+	*properties = append(*properties, ioProperty{name: name, value: value})
 }
 
 // nvramBankGeneration is a bank's generation, if it begins with Apple's header, whole.

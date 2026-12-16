@@ -423,6 +423,7 @@ func (m *Machine) registry() *ioEntry {
 	}
 	m.chooseIdentity(tree)
 	m.handNVRAM(tree)
+	m.markBootProcessor(tree)
 	tree.properties = append(tree.properties, platformProperties(tree)...)
 	m.ioRoot = &ioEntry{id: ioRegistryRootID, name: "Root", root: true, children: []*ioEntry{tree}}
 	tree.parent = m.ioRoot
@@ -442,6 +443,34 @@ func (m *Machine) registry() *ioEntry {
 	}
 	tree.id = m.nextRegistryID()
 	return m.ioRoot
+}
+
+// bootProcessor is the index in /cpus of the processor a device's boot loader starts the kernel
+// on, measured on each (macOS 27.3).
+var bootProcessor = map[string]int{"Mac15,9": 4}
+
+// markBootProcessor says in the tree which processor the kernel starts on, as the boot loader
+// does: its state is running, and the rest are as the image has them, waiting.
+// limit(unmeasured): a device not in bootProcessor is taken to start on its first processor, which only the kernel is told.
+func (m *Machine) markBootProcessor(device *ioEntry) {
+	cpus := device.child("cpus")
+	if cpus == nil || len(cpus.children) == 0 {
+		return
+	}
+	for _, cpu := range cpus.children {
+		if state, _ := property(cpu.loaded, "state"); string(state) == "running\x00" {
+			return
+		}
+	}
+	index, measured := bootProcessor[m.cfg.OS["model"]]
+	if index >= len(cpus.children) {
+		return
+	}
+	cpu := cpus.children[index]
+	setProperty(&cpu.loaded, "state", []byte("running\x00"))
+	if measured {
+		setProperty(&cpu.properties, "state", []byte("running\x00"))
+	}
 }
 
 // device is the entry the device tree hangs from: the device itself. Nil with no registry.

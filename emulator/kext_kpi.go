@@ -319,12 +319,11 @@ func (k *kextHost) installKPITraps() error {
 	}, kpiLockFree)
 	k.patchAny([]string{
 		"_IOLockLock", "_IOLockUnlock",
-		"_IOSimpleLock", "_IOSimpleLockLock", "_IOSimpleLockUnlock",
 		"_IOSimpleLockLockDisableInterrupt", "_IOSimpleLockUnlockEnableInterrupt",
 		"_lck_mtx_init", "_lck_mtx_destroy", "_lck_mtx_lock", "_lck_mtx_lock_spin",
 		"_lck_mtx_unlock", "_lck_mtx_convert_spin", "_lck_mtx_assert",
 		"_lck_rw_init", "_lck_rw_assert",
-		"_lck_spin_init", "_lck_spin_destroy", "_lck_spin_lock", "_lck_spin_unlock",
+		"_lck_spin_init", "_lck_spin_destroy",
 		"_lck_grp_init", "_lck_grp_attr_setdefault", "_lck_attr_setdefault",
 		"_lck_ticket_init", "_lck_ticket_lock", "_lck_ticket_unlock",
 		"_usimple_lock", "_usimple_unlock", "_usimple_lock_init",
@@ -368,10 +367,15 @@ func (k *kextHost) installKPITraps() error {
 	k.patchSymbol("_lck_rw_unlock_shared", kpiLckRWUnlockShared)
 	k.patchSymbol("_lck_rw_unlock_exclusive", kpiLckRWUnlockExclusive)
 	k.patchAny([]string{"_lck_rw_done", "_IORWLockUnlock"}, kpiLckRWDone)
-	k.patchAny([]string{
-		"_IOLockTryLock",
-		"_IOSimpleLockTryLock", "_lck_mtx_try_lock",
-	}, kpiReturnOne)
+	k.patchAny([]string{"_IOLockTryLock", "_lck_mtx_try_lock"}, kpiReturnOne)
+	// Where lck_spin_lock goes straight on to a function without a name (macOS 11 and 12), the
+	// kernel's own code calls that one, and lets the lock go by lck_spin_unlock
+	// (IOWorkLoop::runEventSources) or in its own code (signalWorkAvailable), so the kernel's
+	// spin locks are left to it: nothing else runs while one is held.
+	if inner := k.tailBranchTarget(k.symByName["_lck_spin_lock"], 1); inner == 0 || k.symByAddr[inner] != "" {
+		k.patchAny([]string{"_lck_spin_lock", "_lck_spin_unlock", "_IOSimpleLock", "_IOSimpleLockLock", "_IOSimpleLockUnlock"}, kpiLockNoop)
+		k.patchAny([]string{"_IOSimpleLockTryLock"}, kpiReturnOne)
+	}
 	// thread_wakeup_prim is waitq_wakeup64_nthreads(the event's global wait queue, event,
 	// result, flags, 1 or -1 for all), which the kernel's own code calls where it inlines a
 	// wakeup (IORecursiveLockWakeup in IOService's notification handlers).
@@ -2271,18 +2275,21 @@ func kpiRecLockHaveLock(k *kextHost) {
 
 // recLockFields is where an IORecursiveLock keeps the thread that holds it, as
 // IORecursiveLockHaveLock reads it (mrs current_thread, then ldr x, [x0, #owner]), and its count,
-// as IORecursiveLockLock reads it (ldr w, [x0, #count]).
+// as IORecursiveLockLock reads it (ldr w, [x0, #count], or of the register it has moved x0 to).
 func (k *kextHost) recLockFields() (owner, count uint64, ok bool) {
 	if k.recLockAt != nil {
 		return k.recLockAt[0], k.recLockAt[1], k.recLockAt[0] != 0
 	}
 	k.recLockAt = &[2]uint64{}
 	scan := func(sym string, want uint32) uint64 {
-		fn := k.symByName[sym]
+		fn, lock := k.symByName[sym], uint32(0) // the register the lock is in
 		for i := 0; fn != 0 && i < 24; i++ {
 			w := k.origWord(fn + uint64(i*4))
-			if w&0xFFC003E0 == want { // ldr x|w, [x0, #imm]
+			if w&0xFFC00000 == want && w>>5&0x1F == lock { // ldr x|w, [lock, #imm]
 				return uint64(w>>10&0xFFF) << (w >> 30)
+			}
+			if w&0xFFFFFFE0 == 0xAA0003E0 { // mov xd, x0
+				lock = w & 0x1F
 			}
 			if w == 0xD65F03C0 || w == 0xD65F0FFF {
 				break

@@ -372,6 +372,8 @@ type Config struct {
 	DeviceTree func() ([]byte, error)
 	// TXM reads the Trusted Execution Monitor the device boots with (txm.go); nil where there is none.
 	TXM func() ([]byte, error)
+	// SPTM reads the Secure Page Table Monitor the device boots with, as TXM does.
+	SPTM func() ([]byte, error)
 	// ChipBoard is the chip and board the device tree's /chosen is given (chip-id and board-id),
 	// zero for one not known.
 	ChipBoard func() (chip, board uint32, err error)

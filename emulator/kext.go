@@ -57,7 +57,8 @@ const (
 	kextTrapKPI
 	kextTrapInsn
 	kextTrapFault
-	kextTrapTXM // TXM's svc, answered once the engine has stopped: the answer may stop the run, which must not unwind through Unicorn
+	kextTrapSPTM // the kernel's genter, answered as TXM's svc is
+	kextTrapTXM  // TXM's svc, answered once the engine has stopped: the answer may stop the run, which must not unwind through Unicorn
 )
 
 type kextKPIHandler func(k *kextHost)
@@ -206,6 +207,7 @@ type kextHost struct {
 	amfiAsked         bool     // AMFI was loaded and started for the kernel's own asking (see amfiFor)
 	credLabelAt       uint64   // where in a credential its label is, as AMFI reads it
 	credLabelRead     bool
+	iokitBoots        bool     // what canBootIOKit said as the host started
 	eventSources      []uint64 // the sources added to a work loop that it has to run
 	workToDo          bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
@@ -231,6 +233,7 @@ type kextHost struct {
 	pcie              *pcieHost            // the device's PCIe, where it is modelled (avp_pcie.go), whose drivers start at boot
 	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
 	cpuCallbacks      []kextCPUCallback    // cpu_event_register_callback's (kext_interrupts.go)
+	registersCPUs     bool                 // ml_parse_cpu_topology runs (sptmCall)
 	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
 	perfController    bool                 // a kext has registered a performance controller
 	busCatalogued     bool                 // a bus's drivers are in the catalogue, and so are each registered service's (kext_matching.go)
@@ -456,6 +459,11 @@ func (h kextHooks) interrupt(number uint32) {
 		k.trapErr = fmt.Sprintf("kext BRK %#x (imm=%#x) at %s", insn, (insn>>5)&0xFFFF, k.describeAddr(pc))
 		k.uc.stop()
 	case 1: // trapped EL1 system instruction / UNDEF
+		if k.u32(pc) == gEnter {
+			k.trapKind, k.trapPC, k.trapNextPC = kextTrapSPTM, pc, pc+4
+			k.uc.stop()
+			return
+		}
 		if k.emulateSysInsn(pc) {
 			k.trapKind = kextTrapInsn
 			k.trapPC = pc
@@ -620,6 +628,10 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 		return true
 	// MRS Xt, MPIDR_EL1
 	case insn&0xFFFFFFE0 == 0xD53800A0:
+		setRt(0)
+		return true
+	// MRS Xt, CURRENTG (S3_6_C15_C8_0): whether a guarded level runs, which is SPTM's
+	case insn&0xFFFFFFE0 == 0xD53EF800:
 		setRt(0)
 		return true
 	// MRS Xt, CurrentEL
@@ -832,6 +844,8 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		}
 	}
 
+	k.iokitBoots = k.canBootIOKit()
+
 	// Install KPI traps at resolved kernel entry points.
 	if err := k.installKPITraps(); err != nil {
 		k.close()
@@ -1038,7 +1052,23 @@ func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText 
 			addRange(s.Addr, s.Memsz, prot)
 		}
 	}
+	// The headers say where their segments are, as the kernel has them say once it is slid
+	// (kernel_collection_adjust_mh_addrs: iBoot leaves them as linked). One may be on a page a
+	// neighbour had mapped before.
+	slideHeaders := func() {
+		if includeTopText {
+			if s := top.Segment("__TEXT"); s != nil {
+				k.slideHeader(k.toEL0(s.Addr))
+			}
+		}
+		for _, sub := range subs {
+			if s := sub.Segment("__TEXT"); s != nil {
+				k.slideHeader(k.toEL0(s.Addr))
+			}
+		}
+	}
 	if len(need) == 0 {
+		slideHeaders()
 		return nil
 	}
 
@@ -1135,9 +1165,15 @@ func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText 
 				origVA, ok := fileOffToOrigVA(off)
 				if ok {
 					el0 := k.toEL0(origVA)
+					le.PutUint64(word[:], kextImageBase+target)
+					// A pointer may be half on one page and half on the next (macOS 27.3), each
+					// mapped in its own time.
+					here := min(8, pageSize-el0%pageSize)
 					if _, newly := need[el0/pageSize]; newly {
-						le.PutUint64(word[:], kextImageBase+target)
-						k.uc.memWrite(el0, word[:])
+						k.uc.memWrite(el0, word[:here])
+					}
+					if _, newly := need[el0/pageSize+1]; newly && here < 8 {
+						k.uc.memWrite(el0+here, word[here:])
 					}
 				}
 				if next == 0 {
@@ -1157,8 +1193,10 @@ func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText 
 			if !ok {
 				continue
 			}
-			if _, newly := need[k.toEL0(origPage)/pageSize]; !newly {
-				continue // page already mapped or belongs to an unmapped kext
+			vpn := k.toEL0(origPage) / pageSize
+			_, newly := need[vpn]
+			if _, after := need[vpn+1]; !newly && !after {
+				continue // page already mapped or belongs to an unmapped kext, and so is what its last pointer may run on to
 			}
 			if pageStart&fixupchains.DYLD_CHAINED_PTR_START_MULTI != 0 {
 				overflowIdx := int(pageStart &^ fixupchains.DYLD_CHAINED_PTR_START_MULTI)
@@ -1184,24 +1222,14 @@ func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText 
 			}
 		}
 	}
-	// The headers newly mapped say where their segments are, as the kernel has them say once it
-	// is slid (kernel_collection_adjust_mh_addrs: iBoot leaves them as linked).
-	if includeTopText {
-		if s := top.Segment("__TEXT"); s != nil && need[k.toEL0(s.Addr)/pageSize] != 0 {
-			k.slideHeader(k.toEL0(s.Addr))
-		}
-	}
-	for _, sub := range subs {
-		if s := sub.Segment("__TEXT"); s != nil && need[k.toEL0(s.Addr)/pageSize] != 0 {
-			k.slideHeader(k.toEL0(s.Addr))
-		}
-	}
+	slideHeaders()
 	return nil
 }
 
 // slideHeader adds the host's slide to the addresses a mapped Mach-O header's load commands
 // give: each segment's and section's, and a fileset's entries' (the symbol table, in
-// __LINKEDIT, is not mapped).
+// __LINKEDIT, is not mapped). One whose __TEXT, which begins with it, is where it is has been
+// slid already.
 func (k *kextHost) slideHeader(mh uint64) {
 	const (
 		lcSegment64    = 0x19
@@ -1213,6 +1241,9 @@ func (k *kextHost) slideHeader(mh uint64) {
 		cmd, size := k.u32(lc), uint64(k.u32(lc+4))
 		switch cmd {
 		case lcSegment64:
+			if k.u64(lc+0x18) == mh {
+				return
+			}
 			k.write(lc+0x18, le64(k.u64(lc+0x18)+k.slide))
 			for i := range uint64(k.u32(lc + 0x40)) {
 				sec := lc + 0x48 + i*0x50
@@ -1680,6 +1711,10 @@ func (k *kextHost) runFrom(pc uint64) uint64 {
 		case kextTrapReturn:
 			return k.uc.reg(regX0)
 		case kextTrapInsn:
+			pc = k.trapNextPC
+			continue
+		case kextTrapSPTM:
+			k.sptmCall()
 			pc = k.trapNextPC
 			continue
 		case kextTrapTXM:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/blacktop/go-macho"
 )
@@ -22,9 +23,10 @@ import (
 // TXM is in the trampolines' span (kextTrampBase to kextSharedBase), of which they take 8 pages:
 // the spans above it, the kexts' shared memory and the devices' window, are wholly theirs.
 const (
-	txmImageBase uint64 = 0x0000_0048_0000_0000
-	txmArenaBase uint64 = 0x0000_0049_0000_0000 // the stacks, tables and boot memory SPTM gives it
-	txmArenaSize uint64 = 4 << 20
+	txmImageBase  uint64 = 0x0000_0048_0000_0000
+	txmArenaBase  uint64 = 0x0000_0049_0000_0000 // the stacks, tables and boot memory SPTM gives it
+	txmArenaSize  uint64 = 4 << 20
+	sptmImageBase uint64 = 0x0000_004A_0000_0000 // read and not run
 	// txmUnset is not mapped: a field of txmArgs whose meaning is not known points there, at
 	// 64 KiB for each byte of its offset, so that a TXM that uses it stops the run by it.
 	txmUnset uint64 = 0x0000_004F_0000_0000
@@ -45,6 +47,14 @@ const (
 	sptmPanicOld  = 0xfe << 32
 
 	sptmDomainXNU = 1
+)
+
+// SPTM's debug header (sptm/debug_header.h), by which the kernel finds the images beside it to
+// name in a panic: a list of addresses, the kernels of iOS 18.0 to 27.2.1 and macOS 27.2.1
+// reading SPTM's and TXM's here.
+const (
+	debugHeaderSPTM = 0x10
+	debugHeaderTXM  = 0x20
 )
 
 type txmHost struct {
@@ -96,6 +106,19 @@ func (k *kextHost) startCodeSigning(kern *macho.File) {
 		k.write(args+off, le64(txmUnset+off<<16))
 	}
 	k.write(args+at.stacksOff, le64(k.txm.stacks))
+	if off, ok := k.sptmArgsField(kern, "txm.no.binname.in.macho", at.args); ok {
+		k.write(args+off, le64(k.debugHeader()))
+	}
+	// What a Mac's power management publishes hibernation by: the first byte of SPTM's record of it.
+	// limit(unmeasured): every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3.
+	if off, ok := k.sptmArgsField(kern, "Hibernation", at.args); ok && !k.isIOS {
+		record := k.mallocZero(pageSize)
+		for at := uint64(0); at < pageSize; at += 8 {
+			k.write(record+at, le64(txmUnset+off<<16+at))
+		}
+		k.write(record, le64(1))
+		k.write(args+off, le64(record))
+	}
 	k.write(at.args, le64(args))
 	k.patchAddr(at.physical, "_sptm_papt_to_phys", kpiTXMPhysical)
 	k.patchAddr(at.enter, "_txm_enter", kpiTXMEnter)
@@ -104,6 +127,93 @@ func (k *kextHost) startCodeSigning(kern *macho.File) {
 	k.call(at.configuration, 0, config)
 	k.codeSigningConfig = k.u32(config)
 	k.free(config)
+}
+
+// sptmArgsField is where SPTMArgs has the field that the kernel's function naming str loads
+// through it (adrp; ldr x, [SPTMArgs]; ldr x, [x, #off]), if there is one such function and field.
+func (k *kextHost) sptmArgsField(kern *macho.File, str string, argsAt uint64) (uint64, bool) {
+	var fields []uint64
+	for _, fn := range k.functionsNaming(kern, str, 8) {
+		code := k.body(fn)
+		for i := 0; i+2 < len(code); i++ {
+			rd, page, adrp := decodeADRP(fn+uint64(i*4), code[i])
+			args, rn, off, loads := decodeLDRU64(code[i+1])
+			if !adrp || !loads || rn != rd || page+off != argsAt {
+				continue
+			}
+			if _, from, field, ok := decodeLDRU64(code[i+2]); ok && from == args && !slices.Contains(fields, field) {
+				fields = append(fields, field)
+			}
+		}
+	}
+	if len(fields) != 1 {
+		return 0, false
+	}
+	return fields[0], true
+}
+
+// debugHeader is SPTM's debug header, of the two images the host has: TXM, and SPTM itself, which
+// is mapped to be read and is not run.
+func (k *kextHost) debugHeader() uint64 {
+	header := k.mallocZero(debugHeaderTXM + 8)
+	k.write(header+debugHeaderSPTM, le64(txmUnset))
+	k.write(header+debugHeaderTXM, le64(k.txm.lo))
+	if k.m.cfg.SPTM == nil {
+		return header
+	}
+	if raw, err := away(k.m.clock, k.m.cfg.SPTM); err != nil {
+		k.txmErr = fmt.Errorf("the restore image's SPTM: %w", err)
+	} else if image, err := readFirmware("SPTM", raw); err != nil {
+		k.txmErr = err
+	} else {
+		k.mapFirmware(image, sptmImageBase)
+		k.write(header+debugHeaderSPTM, le64(sptmImageBase))
+	}
+	return header
+}
+
+// firmwareImage is a Mach-O image the boot loader loads beside the kernel.
+type firmwareImage struct {
+	*macho.File
+	raw  []byte
+	base uint64 // the address it is linked at
+	segs []*macho.Segment
+}
+
+func readFirmware(name string, raw []byte) (*firmwareImage, error) {
+	f, err := macho.NewFile(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("the restore image's %s: %w", name, err)
+	}
+	text := f.Segment("__TEXT")
+	if text == nil {
+		return nil, fmt.Errorf("the restore image's %s has no __TEXT", name)
+	}
+	image := &firmwareImage{File: f, raw: raw, base: text.Addr}
+	for _, s := range f.Segments() {
+		if s.Memsz == 0 || s.Name == "__LINKEDIT" {
+			continue
+		}
+		if s.Addr%pageSize != 0 || s.Addr < text.Addr || s.Filesz > s.Memsz || s.Offset+s.Filesz > uint64(len(raw)) {
+			return nil, fmt.Errorf("the restore image's %s has a segment %s that is not whole", name, s.Name)
+		}
+		image.segs = append(image.segs, s)
+	}
+	return image, nil
+}
+
+// mapFirmware maps an image's segments from base up, and is where they end.
+func (k *kextHost) mapFirmware(image *firmwareImage, base uint64) (end uint64) {
+	for _, s := range image.segs {
+		at, size, prot := s.Addr-image.base+base, align(s.Memsz, pageSize), uint32(3)
+		if s.Prot&4 != 0 {
+			prot = protAll
+		}
+		k.mapZero(at, size, prot)
+		k.write(at, image.raw[s.Offset:s.Offset+s.Filesz])
+		end = max(end, at+size)
+	}
+	return end
 }
 
 // txmCalls is where the kernel has its side of TXM, none of which it exports.
@@ -280,25 +390,21 @@ func (k *kextHost) codeSigningConfiguration(kern *macho.File) uint64 {
 
 // loadTXM maps TXM, which moves its own pointers to where it is, and starts it as SPTM does.
 func (k *kextHost) loadTXM(raw []byte) error {
-	f, err := macho.NewFile(bytes.NewReader(raw))
+	f, err := readFirmware("TXM", raw)
 	if err != nil {
-		return fmt.Errorf("the restore image's TXM: %w", err)
-	}
-	text := f.Segment("__TEXT")
-	if text == nil {
-		return errors.New("the restore image's TXM has no __TEXT")
+		return err
 	}
 	t := &txmHost{lo: txmImageBase}
 	start := uint64(0)
 	for _, l := range f.Loads {
 		if u, ok := l.(*macho.UnixThread); ok && len(u.Threads) > 0 && len(u.Threads[0].Data) >= 33*8 {
-			start = le.Uint64(u.Threads[0].Data[32*8:]) - text.Addr + txmImageBase
+			start = le.Uint64(u.Threads[0].Data[32*8:]) - f.base + txmImageBase
 		}
 	}
 	if start == 0 {
 		return errors.New("the restore image's TXM says nowhere to start")
 	}
-	stackType, ok := txmStackType(raw, f)
+	stackType, ok := txmStackType(raw, f.File)
 	if !ok {
 		return errors.New("what type of page the restore image's TXM takes as a thread stack was not found in it")
 	}
@@ -309,26 +415,8 @@ func (k *kextHost) loadTXM(raw []byte) error {
 	if !ok0 || !ok1 {
 		return errors.New("the CPU's ID_AA64PFR0_EL1 and ID_AA64PFR1_EL1, which TXM is given, are not known")
 	}
-	var segs []*macho.Segment
-	for _, s := range f.Segments() {
-		if s.Memsz == 0 || s.Name == "__LINKEDIT" {
-			continue
-		}
-		if s.Addr%pageSize != 0 || s.Addr < text.Addr || s.Filesz > s.Memsz || s.Offset+s.Filesz > uint64(len(raw)) {
-			return fmt.Errorf("the restore image's TXM has a segment %s that is not whole", s.Name)
-		}
-		segs = append(segs, s)
-	}
 	// Nothing is mapped until all that could keep TXM from starting is known not to.
-	for _, s := range segs {
-		at, size, prot := s.Addr-text.Addr+txmImageBase, align(s.Memsz, pageSize), uint32(3)
-		if s.Prot&4 != 0 {
-			prot = protAll
-		}
-		k.mapZero(at, size, prot)
-		k.write(at, raw[s.Offset:s.Offset+s.Filesz])
-		t.hi = max(t.hi, at+size)
-	}
+	t.hi = k.mapFirmware(f, txmImageBase)
 	k.mapZero(txmArenaBase, txmArenaSize, 3)
 	next := txmArenaBase
 	take := func(n uint64) uint64 {
@@ -457,6 +545,20 @@ func (k *kextHost) txmCall(imm uint32) (done bool) {
 	}
 	stopKind(StopUnimplemented, "kext host: TXM's call %#x (svc %#x) of the page table monitor, with %#x, %#x, %#x, %#x\n%s", call, imm, k.x(0), k.x(1), k.x(2), k.x(3), k.txmBacktrace())
 	return false
+}
+
+// gEnter is genter #0, by which the kernel calls SPTM with the call's number in x16.
+const gEnter = 0x00201420
+
+// sptmCall answers the kernel's call of SPTM. The numbers are each release's own, so a call is
+// known by what makes it: ml_parse_cpu_topology makes one, sptm_register_cpu, for each processor,
+// of which SPTM keeps a record of its own that nothing but SPTM reads.
+func (k *kextHost) sptmCall() {
+	if k.registersCPUs {
+		k.setX(0, 0)
+		return
+	}
+	stopKind(StopUnimplemented, "kext host: the kernel's call %#x of the page table monitor, with %#x, %#x, %#x, %#x\n%s", k.uc.reg(xrID(16)), k.x(0), k.x(1), k.x(2), k.x(3), k.backtrace())
 }
 
 // txmBacktrace is where in TXM's image the code running is, and what called it.

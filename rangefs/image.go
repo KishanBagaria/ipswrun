@@ -228,6 +228,11 @@ func (m *Image) TXM() ([]byte, error) {
 	return m.firmware("Ap,TrustedExecutionMonitor", "trusted execution monitor", maxTXMSize)
 }
 
+// SPTM is the Secure Page Table Monitor Device boots with, where its kernel has one.
+func (m *Image) SPTM() ([]byte, error) {
+	return m.firmware("Ap,SecurePageTableMonitor", "secure page table monitor", maxTXMSize)
+}
+
 const maxTXMSize = 16 << 20
 
 // ChipBoard is the chip and board the restore image's manifest names for Device: what the boot loader

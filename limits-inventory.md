@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 130 files |
-| Structured `// limit(...)` annotations | 296 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 774 sites across 130 files |
+| Structured `// limit(...)` annotations | 303 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -114,7 +114,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
-| [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
+| [`emulator/kext_platform.go`](emulator/kext_platform.go) | 16 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
 | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 13 | stopKind |
@@ -188,7 +188,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/txm.go`](emulator/txm.go) | 5 | stopKind |
+| [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
 | [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -751,7 +751,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.credAudit` | `stopKind` | kext host: a credential of %s, whose audit session %d the host does not know |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
-| `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements was not found in a kernel without names, and %s's are asked for |
+| `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for |
 | `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
 | `kextHost.unrefCred` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 
@@ -904,7 +904,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_platform.go</code> (15)</summary>
+<summary><code>emulator/kext_platform.go</code> (16)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -913,6 +913,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.catalogPlatformExperts` | `stopKind` | kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOService::passiveMatch was not found |
 | `kextHost.catalogPlatformExperts` | `stopKind` | kext host: the personality %s of %s is not made into the kernel's objects |
 | `kextHost.hookKextLoading` | `stopKind` | kext host: OSKext::loadKextWithIdentifier, which loads the kexts matching asks for, was not found in the kernel |
+| `kextHost.loadExternalComponents` | `stopKind` | kext host: loading %s, which the kernel starts with: %v |
 | `kextHost.makeRootNub` | `stopKind` | kext host: IOPlatformExpertDevice::init would not make the platform expert's device of the device tree |
 | `kextHost.makeRootNub` | `stopKind` | kext host: the platform expert's device is to be made, and IOPlatformExpertDevice or its attach is not among the kernel's |
 | `kextHost.makeRootNub` | `stopKind` | kext host: the platform expert's device would not be made the root of the service plane |
@@ -1897,10 +1898,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/txm.go</code> (5)</summary>
+<summary><code>emulator/txm.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.sptmCall` | `stopKind` | kext host: the kernel's call %#x of the page table monitor, with %#x, %#x, %#x, %#x |
 | `kextHost.startCodeSigning` | `stopKind` | kext host: TXM started and registered no table of calls for the kernel |
 | `kextHost.txmCall` | `stopKind` | kext host: TXM registers a second table of calls for the kernel |
 | `kextHost.txmCall` | `stopKind` | kext host: TXM's call %#x (svc %#x) of the page table monitor, with %#x, %#x, %#x, %#x |
@@ -2061,6 +2063,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
+| `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | the drivers of a real device's hardware (its interrupt controller, power manager and Secure Enclave among them) do not start, and a kext that waits for one waits as if it were still to come. |
+| `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | IOKit is brought up by stand-ins, with no platform expert, on a real device run without --identity, in a kernel whose read-only zones or whose AMFI's OSEntitlements::withEntitlements are not found (macOS before 15.6), and in one without names (iOS). |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
 | `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
@@ -2080,6 +2084,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
+| `diverge` | [`emulator/nvram.go`](emulator/nvram.go) | the NVRAM of a device other than VirtualMac2,1 is empty when its kernel starts, and what the kernel writes there is not kept. |
 | `diverge` | [`emulator/openonce.go`](emulator/openonce.go) | Only the guests' opens and mappings are counted, not those of the host's processes, a process's own executable, a working directory, nor an open file held only by a fileport or a message. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
@@ -2278,6 +2283,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Socket attribution follows XNU uipc_socket.c and ntstat.c without a native system-wide subscription. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |
 | `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | UDP counts follow XNU udp_usrreq.c, udp6_usrreq.c and udp6_output.c. Native tests do not subscribe to traffic. |
+| `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the kernel of a device whose NVRAM is not known is told it is as a Mac15,9's, which it does not start without; a guest is not. |
+| `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the sizes of the two kinds of variables in a Mac's flash NVRAM are another project's reading of it. |
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
@@ -2287,6 +2294,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
+| `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a device not in bootProcessor is taken to start on its first processor, which only the kernel is told. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
@@ -2304,6 +2312,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO group selection for recipients other than the writer, and a sender whose effective UID differs from its real UID, follow XNU. |
 | `unmeasured` | [`emulator/threadctl.go`](emulator/threadctl.go) | Explicit override resource counts and dispatch owner checks follow XNU. Thread priorities remained unchanged in threadctl.c. |
 | `unmeasured` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | The standard 10 ms quantum was measured on macOS only. |
+| `unmeasured` | [`emulator/txm.go`](emulator/txm.go) | every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
