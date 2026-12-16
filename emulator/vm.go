@@ -50,6 +50,7 @@ const (
 	vmStubFlushI = 0x040
 	vmStubLoad   = 0x080
 	vmStubSave   = 0x100
+	vmStubICache = 0x180
 
 	// Reserved BRK immediates used by EL1 vectors, EL1 helper stubs, and temporary until traps.
 	vmTrapVector = 0x7ffe
@@ -278,6 +279,7 @@ var vm struct {
 	idRegs     map[[2]uint32]uint64 // the vCPUs' ID registers (op0 3, op1 0, CRn 0) by CRm and op2
 
 	exits, traps, switches, flushes atomic.Uint64
+	icacheFlushes                   atomic.Uint64 // entries that made the instruction cache new and kept the translations
 }
 
 func vmCurrentVCPU() *vmVCPU {
@@ -495,6 +497,9 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 	// Flush TLB across Inner Shareable domain (vCPU thread can migrate across host cores).
 	put(vmStubFlush, 0xD508831F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0)              // tlbi vmalle1is; dsb sy; isb; eret
 	put(vmStubFlushI, 0xD508831F, 0xD508711F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0) // tlbi vmalle1is; ic ialluis; dsb sy; isb; eret
+	// Code written, or mapped where nothing was, needs the instruction cache made new and no
+	// translation forgotten: every change of a translation bumps tlbGen besides.
+	put(vmStubICache, 0xD508711F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0) // ic ialluis; dsb sy; isb; eret
 	for i := range uint32(16) {
 		pair := i<<16 | (2*i+1)<<10 | 2*i // [x0, #32*i], q(2i), q(2i+1)
 		put(vmStubLoad+4*int(i), 0xAD400000|pair)
@@ -819,14 +824,19 @@ func (c *vmVCPU) enter(ctx *vmContext, guestCPUID uint32) (didFlush, didICache b
 		c.be.setReg(vmRegCPSR, ctx.st.pstate)
 		return false, false
 	}
-	// Transition through EL1 to flush TLB (and optionally icache) before returning to EL0.
-	vm.flushes.Add(1)
+	// Transition through EL1 to flush the TLB, the instruction cache or both before returning to EL0.
 	c.be.setSys(vmSysELR, ctx.st.pc)
 	c.be.setSys(vmSysSPSR, ctx.st.pstate)
 	c.be.setReg(vmRegCPSR, vmEL1h)
-	if didICache {
+	switch {
+	case !didFlush:
+		vm.icacheFlushes.Add(1)
+		c.be.setReg(vmRegPC, vmKernelCode+vmStubICache)
+	case didICache:
+		vm.flushes.Add(1)
 		c.be.setReg(vmRegPC, vmKernelCode+vmStubFlushI)
-	} else {
+	default:
+		vm.flushes.Add(1)
 		c.be.setReg(vmRegPC, vmKernelCode+vmStubFlush)
 	}
 	return didFlush, didICache
@@ -1934,7 +1944,7 @@ func vmReport() {
 		ramMB := vm.next * vmPageSize >> 20
 		sharedKB := vm.sharedIPA.allocatedBytes() >> 10
 		vm.memMu.Unlock()
-		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d vcpus, %d MB RAM, %d KB shared IPA\n",
-			vm.exits.Load(), vm.traps.Load(), vm.switches.Load(), vm.flushes.Load(), vm.vcpuCount.Load(), ramMB, sharedKB)
+		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d icache flushes, %d vcpus, %d MB RAM, %d KB shared IPA\n",
+			vm.exits.Load(), vm.traps.Load(), vm.switches.Load(), vm.flushes.Load(), vm.icacheFlushes.Load(), vm.vcpuCount.Load(), ramMB, sharedKB)
 	}
 }
