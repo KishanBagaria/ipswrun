@@ -321,6 +321,7 @@ spawn	tests/kernel/proc	macos,ios
 ownbits	tests/kernel/proc	macos
 spawngroup	tests/kernel/proc	macos,ios
 spawnports	tests/kernel/proc	macos,ios
+spawnnano	tests/kernel/proc	macos,ios
 sqlitewal	tests/kernel/workloads	macos,ios
 accelerate	tests/kernel/workloads	macos,ios
 stacktop	tests/kernel/proc	macos,ios

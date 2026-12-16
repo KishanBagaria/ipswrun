@@ -773,7 +773,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Job != nil && g.Job.Program == g.Executable && len(g.Job.Arguments) > 0 {
 		argv0 = g.Job.Arguments[0]
 	}
-	err = p.load(append([]string{argv0}, g.Args...), p.socketEnvironment(g.Env))
+	err = p.load(append([]string{argv0}, g.Args...), p.socketEnvironment(g.Env), false)
 	if err != nil && mainSlot {
 		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
 		m.hasMain = false

@@ -35,6 +35,7 @@ const (
 	spawnSetSigdef      = 0x4
 	spawnSetSigmask     = 0x8
 	spawnSetExec        = 0x40
+	spawnNanoAllocator  = 0x200 // _POSIX_SPAWN_NANO_ALLOCATOR: tell it to use the allocator of small blocks
 	spawnSetSID         = 0x400
 	spawnCloexecDefault = 0x4000
 
@@ -273,7 +274,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("posix_spawn of a process of kind %#x", kind), a)
 		return -eNOSYS
 	}
-	if other := flags &^ (spawnResetIDs | spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
+	if other := flags &^ (spawnResetIDs | spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnNanoAllocator | spawnSetSID | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
 	}
@@ -385,7 +386,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	}
 	child.execIDs(flags, raising)
 	child.secureStdio()
-	if err := child.load(argv, env); err != nil {
+	if err := child.load(argv, env, flags&spawnNanoAllocator != 0); err != nil {
 		p.m.discard(child)
 		return nil, -eNOEXEC
 	}
@@ -811,7 +812,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		return errno
 	}
 	next.execIDs(flags, raising)
-	if err := next.load(argv, env); err != nil {
+	if err := next.load(argv, env, flags&spawnNanoAllocator != 0); err != nil {
 		m.discard(next)
 		return -eNOEXEC
 	}

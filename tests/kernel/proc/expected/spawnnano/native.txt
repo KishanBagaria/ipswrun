@@ -1,0 +1,4 @@
+started with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=
+started without: nothing of it; 3 erased after the path, and then ptr_munge=
+become with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=
+become without: nothing of it; 3 erased after the path, and then ptr_munge=

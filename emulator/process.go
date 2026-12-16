@@ -1823,7 +1823,7 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 // load maps the guest's executable and the build's dyld, and leaves the first thread where the
 // kernel leaves a new process: at dyld's entry point, with its arguments and environment on the
 // stack.
-func (p *Process) load(argv, env []string) error {
+func (p *Process) load(argv, env []string, nano bool) error {
 	env = p.hooked(env)
 	// A guest built for this is arm64. On arm64e devices, what Apple ships has only arm64e,
 	// which runs the same here (the keys are off, as dyld is told below). On plain arm64
@@ -1867,13 +1867,20 @@ func (p *Process) load(argv, env []string) error {
 			p.signature = exe[signed.Offset:end]
 		}
 	}
-	// The kernel's own strings, in a Mac's order where it has them: those the libraries erase
-	// once read (the guard, the entropy, and the first thread's port) before others that stay.
+	// The kernel's own strings, in the order of XNU's exec_add_apple_strings, as a Mac has them
+	// (tests/kernel/proc/spawnnano.c): the program's path; where the commpage's code is, which the
+	// libraries erase once read (empty here); the allocator to use, if the start said
+	// (_POSIX_SPAWN_NANO_ALLOCATOR); the guard and the entropy, which the libraries erase too; and
+	// the rest, which stay.
 	guard, malloc, munge := execEntropy()
-	apple := []string{"executable_path=" + p.path, "", "", "", guard, malloc, munge,
+	apple := []string{"executable_path=" + p.path, ""}
+	if nano {
+		apple = append(apple, "MallocNanoZone=1")
+	}
+	apple = append(apple, guard, malloc, munge,
 		fmt.Sprintf("main_stack=%#x,%#x,%#x,%#x", uint64(stackTop), uint64(stackSize), uint64(stackTop), uint64(stackSize)),
 		fmt.Sprintf("executable_file=%#x,%#x", uint64(fsTypeAPFS)<<32|uint64(volumeOf(p.path).dev), uint64(exeInode)),
-		fmt.Sprintf("dyld_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(dyldInode))}
+		fmt.Sprintf("dyld_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(dyldInode)))
 	if cdhash != "" { // an executable with no code signature has none
 		apple = append(apple, "executable_cdhash="+cdhash, "executable_boothash="+p.m.bootIdentity.executableHash(rawHash))
 	}

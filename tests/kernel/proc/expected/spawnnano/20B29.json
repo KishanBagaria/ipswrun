@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "started with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=\nstarted without: nothing of it; 3 erased after the path, and then ptr_munge=\nbecome with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=\nbecome without: nothing of it; 3 erased after the path, and then ptr_munge=\n",
+  "version": "11.0.1"
+}
