@@ -907,6 +907,16 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			newF.Close()
 		}
 	}
+	if mach.privatelyMapped[oldID] { // a private mapping of the base's file keeps the copy in use (see openonce.go)
+		mach.privatelyMapped[newID] = true
+		for _, p := range mach.procs {
+			for _, r := range p.regions {
+				if r.mapsFile == oldID {
+					r.mapsFile = newID
+				}
+			}
+		}
+	}
 	if d, ok := mt.deferred[oldID.ino]; ok {
 		mt.deferred[newID.ino] = d
 		delete(mt.deferred, oldID.ino)

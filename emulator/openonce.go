@@ -69,18 +69,12 @@ func (p *Process) inUseMoreThanOnce(this *status, id hostFile) bool {
 	return false
 }
 
-// fileID is the host file an open file is of, which it is for as long as it is open: asked of
-// the host once and kept with the open file.
+// fileID is the host file an open file is of (see identity), or the errno of asking.
 func (f *hostFileFD) fileID() (hostFile, int64) {
-	s := f.status()
-	if s.fileKnown {
-		return s.file, 0
+	if id, ok := f.identity(); ok {
+		return id, 0
 	}
-	id, errno := hostFileOfFD(f)
-	if errno == 0 {
-		s.file, s.fileKnown = id, true
-	}
-	return id, errno
+	return hostFileOfFD(f)
 }
 
 // mappedPrivately notes that a host file was mapped privately.

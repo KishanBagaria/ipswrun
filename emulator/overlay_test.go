@@ -375,3 +375,47 @@ func TestIdentityAfterCopyUp(t *testing.T) {
 		}
 	})
 }
+
+// What keeps an open file's identity, and what a private mapping of it is known by, follow the
+// copy of a base's file made when it is first written.
+func TestFileIDAndPrivateMappingAfterCopyUp(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "f"), make([]byte, pageSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upper, Base: base, Data: true}})
+	onMain(func() {
+		r := p.doOpen("/Library/OverlayTest/f", 0, 0)
+		if r < 0 {
+			t.Fatalf("open to read: %d", r)
+		}
+		defer p.closeFD(uint64(r))
+		hf := p.fds[uint64(r)].(*hostFileFD)
+		before, errno := hf.fileID()
+		if errno != 0 {
+			t.Fatal("no file id")
+		}
+		mapped := sysMmap(p, []uint64{0, pageSize, protRead, 2, uint64(r), 0}) // MAP_PRIVATE
+		if mapped < 0 {
+			t.Fatalf("mmap private: %d", mapped)
+		}
+		if got := p.findRegion(uint64(mapped)).mapsFile; got != before {
+			t.Fatalf("private mapping of %v, want %v", got, before)
+		}
+		w := p.doOpen("/Library/OverlayTest/f", 2, 0)
+		if w < 0 {
+			t.Fatalf("open to write: %d", w)
+		}
+		defer p.closeFD(uint64(w))
+		now, _ := p.fds[uint64(w)].(*hostFileFD).identity()
+		if now == before {
+			t.Skip("the open to write did not copy the file up")
+		}
+		if got, _ := hf.fileID(); got != now {
+			t.Errorf("fileID after copy-up = %v, want %v (was %v)", got, now, before)
+		}
+		if got := p.findRegion(uint64(mapped)).mapsFile; got != now || !p.m.privatelyMapped[now] {
+			t.Errorf("private mapping after copy-up of %v (known mapped %v), want %v", got, p.m.privatelyMapped[now], now)
+		}
+	})
+}
