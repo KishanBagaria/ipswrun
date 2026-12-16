@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"os"
 	pathpkg "path"
 	"slices"
 	"syscall"
@@ -77,6 +78,7 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 		case sf.root != nil && sf.lockID != (hostFile{}):
 			// The name may now refer to another link or live only in the base layer.
 			w.file = sf.lockID
+			p.m.watchedFile(w.file)
 		default:
 			p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of a link that is no file of the system volume, the home or a mount: "+sf.path, nil)
 			return nil, -eNOSYS
@@ -95,6 +97,7 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 		kind := st.Mode & syscall.S_IFMT
 		if kind == syscall.S_IFREG && !p.m.fifos[hostFileOf(&st)] || kind == syscall.S_IFDIR || path == "/dev/null" {
 			w.file = hostFileOf(&st)
+			p.m.watchedFile(w.file)
 			p.m.vnodeWatched, p.m.vnodesMade = true, p.m.vnodesMade+1
 			return w, 0
 		}
@@ -169,6 +172,31 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 		}
 	}
 }
+
+// everWatched says whether a watch was ever made of a host file. A write through a descriptor of
+// one that never was tells no watch anything, and is not looked at further (see vnodeChanging).
+// The files are known again from the watches there are where they are not known, as after a
+// machine is restored from a snapshot.
+func (m *Machine) everWatched(id hostFile) bool {
+	if m.vnodeFiles == nil {
+		m.vnodeFiles = map[hostFile]bool{}
+		m.vnodeWatches(func(w *vnodeWatch) {
+			if w.path == "" {
+				m.vnodeFiles[w.file] = true
+			}
+		})
+	}
+	return m.vnodeFiles[id]
+}
+
+func (m *Machine) watchedFile(id hostFile) {
+	m.everWatched(id)
+	m.vnodeFiles[id] = true
+}
+
+// vnodeCheck has every write that the watches are not looked at for checked against them, and
+// the run stopped where one would have been told: IPSWRUN_VNODECHECK=1.
+var vnodeCheck = os.Getenv("IPSWRUN_VNODECHECK") == "1"
 
 // vnodeTold tells the watches of a file what happened to it.
 func (m *Machine) vnodeTold(id hostFile, hint uint32) {
@@ -454,6 +482,29 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 	if !p.m.vnodeWatched || change == nil {
 		return nil
 	}
+	if vnodeWrites[name] {
+		// A write through a descriptor tells the watches of its file only, which is looked at
+		// once (see identity), and not at all past here if no watch was ever made of it.
+		hf, ok := p.fds[a[0]].(*hostFileFD)
+		if !ok {
+			return nil
+		}
+		id, ok := hf.identity()
+		if !ok {
+			return nil
+		}
+		if !p.m.everWatched(id) {
+			if vnodeCheck {
+				if now, _, ok := p.vnodeOf(hf); !ok || now != id {
+					stopf("IPSWRUN_VNODECHECK: descriptor %d of %s is of %v, but was known as of %v", a[0], hf.path, now, id)
+				}
+				if p.m.vnodeWatching(id) {
+					stopf("IPSWRUN_VNODECHECK: %s of %s, which a watch is of, was not to be told", name, hf.path)
+				}
+			}
+			return nil
+		}
+	}
 	any := false
 	p.m.vnodeWatches(func(*vnodeWatch) { any = true })
 	if !any {
@@ -508,12 +559,23 @@ func vnodeChange(do func(c vnodeCall) func(r int64), names ...string) {
 	}
 }
 
+// vnodeWrites are the calls of vnodeChanges that tell the watches of the file of the descriptor
+// that is their first argument, and of nothing else (see written).
+var vnodeWrites = map[string]bool{}
+
+func vnodeWrite(do func(c vnodeCall) func(r int64), names ...string) {
+	vnodeChange(do, names...)
+	for _, name := range names {
+		vnodeWrites[name] = true
+	}
+}
+
 func init() {
 	const noFollow, removeDir = 0x20, 0x80 // AT_SYMLINK_NOFOLLOW, AT_REMOVEDIR
 	// a guarded write is told of as a write is: as measured
-	vnodeChange(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteWrite) },
+	vnodeWrite(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteWrite) },
 		"write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np")
-	vnodeChange(func(c vnodeCall) func(int64) { return c.other.written(c.a[0], noteWrite) }, "pwritev")
+	vnodeWrite(func(c vnodeCall) func(int64) { return c.other.written(c.a[0], noteWrite) }, "pwritev")
 	vnodeChange(func(c vnodeCall) func(int64) {
 		// A Mac tells of a write when msync writes out a page that was written through a mapping
 		// shared with the file, and of nothing when none was: as measured (see sysMsync).
@@ -525,7 +587,7 @@ func init() {
 			}
 		}
 	}, "msync")
-	vnodeChange(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteAttrib) }, "ftruncate", "guarded_ftruncate_np")
+	vnodeWrite(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteAttrib) }, "ftruncate", "guarded_ftruncate_np")
 	vnodeChange(func(c vnodeCall) func(int64) { return c.v.resized(c.path(0)) }, "truncate")
 	// guarded_open_np was measured identical to open on macOS 27.2.1, and the opens that give a
 	// class of protection too as well (tests/kernel/io/kqopens.c)

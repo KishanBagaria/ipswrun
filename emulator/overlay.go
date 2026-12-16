@@ -922,6 +922,9 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 	}
 
 	// Update any live vnode watches pointing at oldID.
+	if mach.vnodeFiles[oldID] {
+		mach.vnodeFiles[newID] = true
+	}
 	mach.vnodeWatches(func(w *vnodeWatch) {
 		if w.file == oldID {
 			w.file = newID
@@ -957,6 +960,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 				if syscall.Dup2(newH, hf.host) == nil {
 					syscall.CloseOnExec(hf.host)
 				}
+				hf.idKnown = false
 				syscall.Close(newH)
 			}
 		}

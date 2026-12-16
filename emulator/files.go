@@ -365,6 +365,24 @@ type hostFileFD struct {
 	host      int
 	cutWriter *os.File // only while an O_RDONLY | O_TRUNC open waits for its lock
 	fseGone   *fsePart // of a file unlinked while it was open and its changes watched: what it was
+
+	// The host's file the descriptor is of, once asked (see identity): an open descriptor's file
+	// is the same for as long as it is open, but for the copy of a base's file made when it is
+	// first changed, put in its place (see migrateHostFile), which forgets it.
+	id      hostFile
+	idKnown bool
+}
+
+// identity is the host's file a descriptor is of.
+func (f *hostFileFD) identity() (hostFile, bool) {
+	if !f.idKnown {
+		var st syscall.Stat_t
+		if syscall.Fstat(f.host, &st) != nil {
+			return hostFile{}, false
+		}
+		f.id, f.idKnown = hostFileOf(&st), true
+	}
+	return f.id, true
 }
 
 func (f *hostFileFD) accessMode() uint64 { return hostAccessMode(f.host) }

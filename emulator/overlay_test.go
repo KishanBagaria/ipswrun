@@ -337,3 +337,41 @@ func TestWatchBaseSymlink(t *testing.T) {
 		}
 	})
 }
+
+// A descriptor of a base's file is put on the copy made when the file is first changed, and
+// what it is known to be of (identity) is the copy from then on: a write through it to a file a
+// watch was made of is not taken for a write to one that never was.
+func TestIdentityAfterCopyUp(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "f"), []byte("base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upper, Base: base, Data: true}})
+	onMain(func() {
+		r := p.doOpen("/Library/OverlayTest/f", 0, 0) // O_RDONLY: of the base's file
+		if r < 0 {
+			t.Fatalf("open to read: %d", r)
+		}
+		defer p.closeFD(uint64(r))
+		hf := p.fds[uint64(r)].(*hostFileFD)
+		before, ok := hf.identity()
+		if !ok {
+			t.Fatal("no identity")
+		}
+		w := p.doOpen("/Library/OverlayTest/f", 2, 0) // O_RDWR: copied up
+		if w < 0 {
+			t.Fatalf("open to write: %d", w)
+		}
+		defer p.closeFD(uint64(w))
+		var st syscall.Stat_t
+		if err := syscall.Fstat(hf.host, &st); err != nil {
+			t.Fatal(err)
+		}
+		if hostFileOf(&st) == before {
+			t.Skip("the open to write did not copy the file up")
+		}
+		if after, _ := hf.identity(); after != hostFileOf(&st) {
+			t.Errorf("identity after copy-up = %v, want %v (was %v)", after, hostFileOf(&st), before)
+		}
+	})
+}
