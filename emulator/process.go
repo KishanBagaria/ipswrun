@@ -1240,6 +1240,7 @@ func (p *Process) shareCachePages(a, b uint64, prot uint32) bool {
 func (p *Process) materialize(addr uint64) bool { return p.faultPage(addr, false) }
 
 func (p *Process) faultPage(addr uint64, writing bool) bool {
+	p.pageFailed = ""
 	r := p.findRegion(addr)
 	if r == nil {
 		return false
@@ -1332,14 +1333,16 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
 			if page := addr &^ (pageSize - 1); err != nil && page >= a && page < b && b-a > pageSize {
 				// The pages read along with the one touched are left for faults of their own.
-				a, b, o = page, page+pageSize, r.off+(page-r.start)
+				a, b, b1, o = page, page+pageSize, page+pageSize, r.off+(page-r.start)
 				fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
 			}
 			switch page := addr &^ (pageSize - 1); {
 			case err != nil && page >= a && page < b:
 				p.pageFailed = fmt.Sprintf("page in %s: %v", r.name, err)
 				return false
-			case err != nil: // only pages read along with the one touched
+			case err != nil && a > page: // only pages read along after the one touched: no more are
+				return true
+			case err != nil: // only pages read along before it
 				a = b
 				continue
 			}
