@@ -732,6 +732,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			code, exited := process.ExitCode()
 			sig := process.Signal()
 			crash := process.Crash()
+			said := crashInfoText(process.CrashInfo())
 			mc := process.MissingCalls()
 			out.Processes = append(out.Processes, jsonProcess{
 				PID:       process.PID(),
@@ -743,6 +744,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				Signal:    sig,
 				LeftEarly: process.LeftEarly(),
 				Crash:     crash,
+				CrashInfo: process.CrashInfo(),
 				Missing:   mc,
 			})
 			out.MissingCalls = append(out.MissingCalls, mc...)
@@ -756,9 +758,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				stderr = labelled(who, process.Stdout()+stderr)
 				if process.LeftEarly() {
 					stderr += fmt.Sprintf("ipswrun: %s exited with status %d while the guest was running\n", who, code)
-					if crash != "" {
-						stderr += labelled(who, crash)
-					}
+					stderr += labelled(who, said+crash)
 				}
 			}
 			// A daemon launchd started for a service that was looked up writes to nowhere, as
@@ -767,8 +767,8 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			// show.
 			if !machine.TraceStreamedStdio(process) && !(i > 0 && process.OnDemand()) { // tracing already echoed it
 				out.stderr += stderr
-			} else if i > 0 && process.OnDemand() && crash != "" && (o.Missing || o.MissingServices || out.StopTrigger != "") {
-				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, crash))
+			} else if i > 0 && process.OnDemand() && said+crash != "" && (o.Missing || o.MissingServices || out.StopTrigger != "") {
+				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, said+crash))
 			}
 			if o.Missing {
 				if list := process.Unimplemented(); list != "" {
@@ -805,9 +805,10 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 		out.code = exitStopTrigger
 	}
 	out.Signal = machine.Main().Signal()
-	out.Crash = machine.Main().Crash()
+	out.Crash, out.CrashInfo = machine.Main().Crash(), machine.Main().CrashInfo()
 	if out.Signal != 0 {
 		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, out.Signal)
+		out.stderr += crashInfoText(out.CrashInfo)
 		if out.Crash != "" {
 			out.stderr += "ipswrun: " + out.Crash + "\n"
 		}
@@ -839,6 +840,17 @@ func labelled(name, text string) string {
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	return name + ": " + strings.Join(lines, "\n"+name+": ") + "\n"
+}
+
+// crashInfoText is what a process that crashed had left for the crash reporter, a message to a line
+// and what more lines it has under it. The lines are indented, not ipswrun's own: the words in
+// them are the guest's.
+func crashInfoText(info []emulator.CrashMessage) string {
+	var b strings.Builder
+	for _, m := range info {
+		fmt.Fprintf(&b, "  %s: %s\n", m.Image, strings.ReplaceAll(m.Message, "\n", "\n    "))
+	}
+	return b.String()
 }
 
 // repeats reports whether a run printed and exited as the earlier one did.

@@ -23,16 +23,17 @@ type jsonErrorResult struct {
 }
 
 type jsonProcess struct {
-	PID       uint32                 `json:"pid"`
-	Label     string                 `json:"label"`
-	Path      string                 `json:"path,omitempty"`
-	OnDemand  bool                   `json:"on_demand,omitempty"`
-	Exited    bool                   `json:"exited"`
-	ExitCode  int                    `json:"exit_code"`
-	Signal    int                    `json:"signal,omitempty"`
-	LeftEarly bool                   `json:"left_early,omitempty"`
-	Crash     string                 `json:"crash,omitempty"`
-	Missing   []emulator.MissingCall `json:"missing,omitempty"`
+	PID       uint32                  `json:"pid"`
+	Label     string                  `json:"label"`
+	Path      string                  `json:"path,omitempty"`
+	OnDemand  bool                    `json:"on_demand,omitempty"`
+	Exited    bool                    `json:"exited"`
+	ExitCode  int                     `json:"exit_code"`
+	Signal    int                     `json:"signal,omitempty"`
+	LeftEarly bool                    `json:"left_early,omitempty"`
+	Crash     string                  `json:"crash,omitempty"`
+	CrashInfo []emulator.CrashMessage `json:"crash_info,omitempty"`
+	Missing   []emulator.MissingCall  `json:"missing,omitempty"`
 }
 
 type jsonStopError struct {
@@ -55,6 +56,7 @@ type runDetails struct {
 	MainExited      bool                      `json:"exited"`
 	Signal          int                       `json:"signal,omitempty"`
 	Crash           string                    `json:"crash,omitempty"`
+	CrashInfo       []emulator.CrashMessage   `json:"crash_info,omitempty"`
 	StopTrigger     string                    `json:"stop_trigger,omitempty"`
 	Stop            *jsonStopError            `json:"stop,omitempty"`
 	MissingCalls    []emulator.MissingCall    `json:"missing,omitempty"`

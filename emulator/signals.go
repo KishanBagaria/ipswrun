@@ -95,6 +95,7 @@ func (p *Process) faultToSignal(s pendingSignal, pc uint64) {
 	handler := p.sigactions[s.sig].handler
 	if handler <= sigIgnore || t.sigmask>>(s.sig-1)&1 != 0 {
 		p.crash = fmt.Sprintf("%s at %s lr %s\n%s", p.faultText(s), p.where(pc), p.where(p.uc.reg(regLR)), p.Diagnostics())
+		p.keepCrashInfo(t)
 		p.nice = min(p.nice, 0)
 		p.endSignal, p.exited = int(s.sig), true
 		p.note("%s", p.crash)
@@ -284,6 +285,7 @@ func (p *Process) advanceException(t *thread, exc *pendingException) {
 			lr = p.uc.reg(regLR)
 		}
 		p.crash = fmt.Sprintf("%s at %s lr %s\n%s", p.faultText(s), p.where(t.pc), p.where(lr), p.Diagnostics())
+		p.keepCrashInfo(t)
 		p.note("%s", p.crash)
 		p.endBySignal(int(s.sig))
 		return
@@ -1175,6 +1177,9 @@ func (p *Process) endBySignal(sig int) {
 	p.endSignal = sig
 	if p.crash == "" && p.endReason != "" && sig == p.endSignalWith {
 		p.crash = p.endReason // what it said as it ended itself (abort_with_payload, terminate_with_payload)
+	}
+	if crashSignal(sig) {
+		p.keepCrashInfo(p.current)
 	}
 	p.kickOtherVCPUs()
 	if p == p.m.running && p.m.stepping {

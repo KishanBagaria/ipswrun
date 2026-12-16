@@ -172,7 +172,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--prune-cache` | remove cached restore image downloads from `--cache`, skipping any a running ipswrun has open, then exit |
 | `--stream-compressed` | allow downloading one compressed disk image member front to back, for macOS 13 and 14 and iOS 16 and 17 |
 | `--report <file>` | write a JSON summary: version, build, shared cache UUID, exit code, pages mapped, requests, bytes and seconds. `{build}` and `{version}` as in `--home` |
-| `--json` | emit structured JSON on stdout (for single/multi runs, `--bisect`, `--releases`, `--plan`, and errors), including typed stop diagnostics, refused launchd services, child crashes, and ring-buffered traces |
+| `--json` | emit structured JSON on stdout (for single/multi runs, `--bisect`, `--releases`, `--plan`, and errors), including typed stop diagnostics, refused launchd services, child crashes with what their libraries told the crash reporter (`crash_info`), and ring-buffered traces |
 | `--plan` | resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit |
 | `--offline` | refuse network requests: resolve releases from built-in tables, require cached `libunicorn` (when using Unicorn) and cached image ranges/keys, and disallow `--network` |
 | `--timeout <seconds>` | how long the guest may run on each release, counted from when it starts (default 900). Time the host spends fetching is not counted, here or on any clock the guests see |
@@ -195,6 +195,8 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--version` | print the version, then exit |
 
 A run that hangs can be looked into while it goes on: Ctrl-T (SIGINFO, on a Mac) or `kill -USR1 <ipswrun's pid>` writes to standard error, for every guest process and thread, what it waits for and in which call, and a backtrace named by image and symbol; the run goes on after it.
+
+A guest or daemon that crashes is shown with what its libraries had left for the crash reporter, such as Swift's fatal error, libdispatch's `BUG IN CLIENT` or the reason of an uncaught exception. For a program another guest started, only `--trace` shows it.
 
 ## Requirements
 

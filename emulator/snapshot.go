@@ -969,6 +969,7 @@ type snapProcess struct {
 	EndSignal   int
 	Pending     []snapPendingSignal
 	Crash       string
+	CrashInfo   []CrashMessage
 	ITimerDue   int64
 	ITimerInt   time.Duration
 	Fault       string
@@ -3222,6 +3223,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		ExitWhole:       p.exitWhole,
 		EndSignal:       p.endSignal,
 		Crash:           p.crash,
+		CrashInfo:       slices.Clone(p.crashInfo),
 		ITimerDue:       e.relTime(p.itimer.due),
 		ITimerInt:       p.itimer.interval,
 		Fault:           p.fault,
@@ -6292,7 +6294,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.coalitions, p.systemAudit, p.auditAsid, p.auditMasks = ps.Coalitions, ps.SysAudit, ps.AuditAsid, ps.AuditMasks
 	p.exitCode, p.exitWhole, p.endSignal = ps.ExitCode, ps.ExitWhole, ps.EndSignal
-	p.crash = ps.Crash
+	p.crash, p.crashInfo = ps.Crash, slices.Clone(ps.CrashInfo)
 	p.itimer = intervalTimer{due: d.absTime(ps.ITimerDue), interval: ps.ITimerInt}
 	p.fault, p.faultKind, p.checkProt, p.resume = ps.Fault, ps.FaultKind, ps.CheckProt, ps.Resume
 	p.nextThread, p.yield, p.waits = ps.NextThread, ps.Yield, ps.Waits
