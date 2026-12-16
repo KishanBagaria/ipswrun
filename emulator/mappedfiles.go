@@ -26,6 +26,7 @@ type mappedFile struct {
 	host         int // a descriptor of the file, the machine's own
 	mtime, ctime int64
 	shadow       []byte // what the file was last known to hold, to tell what was written through a mapping
+	spare        []byte // a shadow that was, to read the file into next (see load)
 	owed         bool   // what was written through a mapping has reached the file with its time of change left as it was
 
 	id hostFile
@@ -107,7 +108,13 @@ func (mf *mappedFile) load(preserveStores bool) {
 	if uint64(size) > uint64(len(data)) {
 		stopf("a mapped file grown to %d bytes without growing its backing (%d bytes)", size, len(data))
 	}
-	next := make([]byte, size)
+	// Read into the buffer the shadow before last was, where it holds the file: this runs after
+	// every write to a mapped file, and the old shadow is still needed to tell what changed.
+	next := mf.spare[:0]
+	if int64(cap(next)) < size {
+		next = make([]byte, size)
+	}
+	next = next[:size]
 	if n, err := syscall.Pread(mf.host, next, 0); err != nil || n != len(next) {
 		stopf("a mapped file could not be read: %d of %d bytes, %v", n, size, err)
 	}
@@ -126,7 +133,7 @@ func (mf *mappedFile) load(preserveStores bool) {
 	if len(next) < len(mf.shadow) {
 		clear(data[len(next):len(mf.shadow)])
 	}
-	mf.shadow = next
+	mf.shadow, mf.spare = next, mf.shadow
 }
 
 func (mf *mappedFile) stat() syscall.Stat_t {
