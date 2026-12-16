@@ -536,6 +536,9 @@ func (p *Process) changeTimer(q *kqueue, c kevent) {
 		if t != nil && c.flags&(evEnable|evDisable) == 0 {
 			c.flags |= t.event.flags & evDisable
 		}
+		if c.flags&evDisable != 0 {
+			q.unready(filterTimer, c.ident, 0, true) // set again, and disabled: what it fired for before is not told
+		}
 		q.timers[c.ident] = &timer{event: c, deadline: p.timerDeadline(c), armed: true}
 	case c.flags&evEnable != 0:
 		t.event.flags &^= evDisable
