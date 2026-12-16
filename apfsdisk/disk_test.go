@@ -321,3 +321,79 @@ func TestDiskReadAt(t *testing.T) {
 		t.Fatalf("past the end: %d, %v", n, err)
 	}
 }
+
+// A container that is a partition of a disk is read through the whole disk with its blocks in
+// their places, shifted by where the partition starts, and the rest of the disk as it is.
+func TestDiskOn(t *testing.T) {
+	const at = 5 * 512
+	whole := &blockImage{size: 6 * blockSize, blocks: map[uint64][]byte{0: bytes.Repeat([]byte{9}, blockSize)}}
+	d := &Disk{base: io.NewSectionReader(whole, at, 5*blockSize-at), size: 5*blockSize - at, blocks: map[uint64][]byte{1: bytes.Repeat([]byte{2}, blockSize)}}
+	p := make([]byte, whole.size)
+	if n, err := d.On(whole, at).ReadAt(p, 0); n != len(p) || err != nil {
+		t.Fatalf("%d, %v", n, err)
+	}
+	if p[0] != 9 || p[blockSize-1] != 9 || p[at+blockSize-1] != 0 || p[at+blockSize] != 2 || p[at+2*blockSize-1] != 2 || p[at+2*blockSize] != 0 {
+		t.Fatal("the container's blocks are not where its partition puts them")
+	}
+}
+
+// An object's latest record by a transaction, a deletion, leaves it in no block.
+func TestLookupDeleted(t *testing.T) {
+	val := func(flags uint32, at uint64) []byte {
+		v := make([]byte, 16)
+		le.PutUint32(v, flags)
+		le.PutUint64(v[8:], at)
+		return v
+	}
+	recs := []record{{omapKey(5, 1), val(0, 100)}, {omapKey(5, 3), val(1, 0)}, {omapKey(5, 6), val(0, 200)}}
+	for xid, want := range map[uint64]uint64{0: 0, 2: 100, 4: 0, 6: 200} {
+		if at, found := lookup(recs, 5, xid); at != want || found != (want != 0) {
+			t.Errorf("as of %d: %d %v, want %d", xid, at, found, want)
+		}
+	}
+}
+
+// A block number past the end, however large, is not read.
+func TestDiskBlockPastTheEnd(t *testing.T) {
+	d := &Disk{base: &blockImage{size: 4 * blockSize}, size: 4 * blockSize, blocks: map[uint64][]byte{}}
+	for _, b := range []uint64{4, 1<<63 + 1} {
+		if _, err := d.block(b); err == nil {
+			t.Errorf("block %#x read", b)
+		}
+	}
+}
+
+// Volumes are added to a container whose object map's table of contents has no room left.
+func TestAddVolumesFullTable(t *testing.T) {
+	base := fixture(t)
+	c, err := openContainer(&Disk{base: base, size: base.size, blocks: map[uint64][]byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, leafAt, recs, err := c.omapLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := leafNode(recs, true, len(recs)*4, nil, le.Uint32(leaf[blockSize-infoSize:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(full[8:32], leaf[8:32])
+	le.PutUint16(full[34:], le.Uint16(leaf[34:]))
+	seal(full)
+	base.blocks[leafAt] = full
+	d, added := compose(t, base)
+	c, err = openContainer(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, recs, err = c.omapLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range added {
+		if _, found := lookup(recs, a.OID, c.xid); !found {
+			t.Errorf("volume %#x is not in the object map", a.OID)
+		}
+	}
+}

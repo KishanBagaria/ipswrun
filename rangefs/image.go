@@ -498,37 +498,46 @@ func (m *Image) image(name string) (*apfsVolume, error) {
 
 // apfsPartition narrows a GPT image to its APFS partition; a bare container is returned unchanged.
 func apfsPartition(source io.ReaderAt, size int64) (io.ReaderAt, int64, error) {
-	var header gpt.Header
-	if err := binary.Read(io.NewSectionReader(source, gpt.SectorSize, gpt.SectorSize), binary.LittleEndian, &header); err != nil {
+	at, size, err := APFSPartition(source, size)
+	if err != nil {
 		return nil, 0, err
 	}
+	return io.NewSectionReader(source, at, size), size, nil
+}
+
+// APFSPartition is where in a disk of size bytes its APFS container is, and how large: its APFS
+// partition in a GPT disk, or the whole of one that has no partition table.
+func APFSPartition(source io.ReaderAt, size int64) (at, length int64, err error) {
+	var header gpt.Header
+	if err := binary.Read(io.NewSectionReader(source, gpt.SectorSize, gpt.SectorSize), binary.LittleEndian, &header); err != nil {
+		return 0, 0, err
+	}
 	if string(header.Signature[:]) != gpt.Signature {
-		return source, size, nil
+		return 0, size, nil
 	}
 	sectors := uint64(size / gpt.SectorSize)
 	if header.EntriesStart > sectors || header.EntriesCount > 4096 || header.EntriesSize < 128 || header.EntriesSize > 4096 ||
 		uint64(header.EntriesCount)*uint64(header.EntriesSize) > uint64(size)-header.EntriesStart*gpt.SectorSize {
-		return nil, 0, errors.New("unsupported GPT table")
+		return 0, 0, errors.New("unsupported GPT table")
 	}
 	table := make([]byte, header.EntriesCount*header.EntriesSize)
 	if _, err := source.ReadAt(table, int64(header.EntriesStart*gpt.SectorSize)); err != nil {
-		return nil, 0, err
+		return 0, 0, err
 	}
 	for ; len(table) > 0; table = table[header.EntriesSize:] {
 		var partition gpt.Partition
 		if err := binary.Read(bytes.NewReader(table), binary.LittleEndian, &partition); err != nil {
-			return nil, 0, err
+			return 0, 0, err
 		}
 		if partition.Type.String() != gpt.Apple_APFS {
 			continue
 		}
 		if partition.StartingLBA > partition.EndingLBA || partition.EndingLBA >= sectors {
-			return nil, 0, errors.New("invalid APFS GPT partition")
+			return 0, 0, errors.New("invalid APFS GPT partition")
 		}
-		size = int64((partition.EndingLBA - partition.StartingLBA + 1) * gpt.SectorSize)
-		return io.NewSectionReader(source, int64(partition.StartingLBA*gpt.SectorSize), size), size, nil
+		return int64(partition.StartingLBA * gpt.SectorSize), int64((partition.EndingLBA - partition.StartingLBA + 1) * gpt.SectorSize), nil
 	}
-	return nil, 0, errors.New("no APFS partition in GPT")
+	return 0, 0, errors.New("no APFS partition in GPT")
 }
 
 // deviceIdentities is the build manifest's identities for Device, read once.

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 774 sites across 130 files |
-| Structured `// limit(...)` annotations | 310 |
+| Structured `// limit(...)` annotations | 311 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -1998,7 +1998,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `apfsPartition` | `unsupported` | unsupported GPT table |
+| `APFSPartition` | `unsupported` | unsupported GPT table |
 
 </details>
 
@@ -2170,6 +2170,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
 | `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a build's trailing letter (26A5288a) has no place in a key's OS version and is left out. |
+| `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a container object map's table of contents grows eight entries at a time when full, as Apple's APFS reference names the increment; no full one was seen. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a volume group is its volumes' apfs_volume_group_id, which macOS 27.3's APFS reads back as one (diskutil apfs listVolumeGroups); whether Apple's tools set more in either superblock when they make one was not read, as making one needs root. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | the fields after apfs_superblock_t's reserved_oid are as newfs_apfs of macOS 27.3 writes them in an empty volume of each role, not as the release's own; what they are is not known. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |

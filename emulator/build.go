@@ -751,20 +751,23 @@ func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, err
 	if dataDir == "" {
 		dataDir = ownedOverlayDir
 	}
-	if dataDir == "" && run.DataBase == "" {
+	if dataDir == "" {
 		return nil, fmt.Errorf("an identity is kept with the data volume, and there is none")
 	}
-	// If using a CoW base data volume that already has an identity file and the upper data
-	// directory does not yet have one, inherit the base identity without modifying the base.
-	if run.DataBase != "" {
-		upperHas := dataDir != "" && func() bool { _, err := os.Stat(filepath.Join(dataDir, identityFile)); return err == nil }()
-		if !upperHas {
-			if _, err := os.Stat(filepath.Join(run.DataBase, identityFile)); err == nil {
-				id, err := DataIdentity(run.DataBase, device)
-				if err != nil {
+	// An identity kept in a copy-on-write base and not yet in the upper is copied up, as the
+	// guest's own writes to it are: what is kept with it later goes to the upper, and the base
+	// is not changed.
+	if run.DataBase != "" && dataDir != "" {
+		if _, err := os.Stat(filepath.Join(dataDir, identityFile)); errors.Is(err, os.ErrNotExist) {
+			if text, err := os.ReadFile(filepath.Join(run.DataBase, identityFile)); err == nil {
+				if err := os.MkdirAll(dataDir, 0o755); err != nil {
 					return nil, err
 				}
-				return &id, nil
+				if err := os.WriteFile(filepath.Join(dataDir, identityFile), text, 0o644); err != nil {
+					return nil, err
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, err
 			}
 		}
 	}
@@ -935,14 +938,18 @@ func addRestoreVolumes(image *rangefs.Image, disk *io.SectionReader, id *Identit
 	vols := []apfsdisk.Volume{{Name: "Preboot", Role: apfsdisk.RolePreboot}, {Name: "Data", Role: apfsdisk.RoleData, InGroup: true}}
 	copy(vols[0].UUID[:], prebootID)
 	copy(vols[1].UUID[:], group)
-	d, _, err := apfsdisk.AddVolumes(disk, disk.Size(), f, vols)
+	at, size, err := rangefs.APFSPartition(disk, disk.Size()) // macOS 12's system disk is GPT
+	if err != nil {
+		return nil, nil, err
+	}
+	d, _, err := apfsdisk.AddVolumes(io.NewSectionReader(disk, at, size), size, f, vols)
 	if err != nil {
 		return nil, nil, err
 	}
 	pv, dv := volumeOf(preboot), dataFiles
 	pv.device, pv.uuid = "", string(vols[0].UUID[:])
 	dv.device, dv.uuid = "", string(vols[1].UUID[:])
-	return io.NewSectionReader(d, 0, d.Size()), []*volume{&pv, &dv}, nil
+	return io.NewSectionReader(d.On(disk, at), 0, disk.Size()), []*volume{&pv, &dv}, nil
 }
 
 // sourceVersion is a project's version from its SourceVersion, whose digits are its five parts

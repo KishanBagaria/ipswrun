@@ -382,14 +382,19 @@ func (c *container) omapLeaf() (leaf []byte, leafAt uint64, recs []record, err e
 	return
 }
 
-// lookup is where the omap of records has object oid as of transaction xid.
+// lookup is where the omap of records, in the tree's order, has object oid as of transaction
+// xid: none, where its latest record by then is a deletion (OMAP_VAL_DELETED).
 func lookup(recs []record, oid, xid uint64) (uint64, bool) {
 	var at uint64
 	var found bool
 	for _, r := range recs {
-		if le.Uint64(r.key) == oid && le.Uint64(r.key[8:]) <= xid && le.Uint32(r.val)&1 == 0 {
-			at, found = le.Uint64(r.val[8:]), true
+		if le.Uint64(r.key) == oid && le.Uint64(r.key[8:]) <= xid {
+			found = le.Uint32(r.val)&1 == 0
+			at = le.Uint64(r.val[8:])
 		}
 	}
-	return at, found
+	if !found {
+		return 0, false
+	}
+	return at, true
 }

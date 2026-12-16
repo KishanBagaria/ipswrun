@@ -51,7 +51,17 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 	} else if err == nil {
 		err = io.ErrUnexpectedEOF
 	}
+	d.overlay(p, off)
+	if err == nil && len(p) < want {
+		err = io.EOF
+	}
+	return n, err
+}
+
+// overlay puts the blocks this disk has over p, which is the original's from off.
+func (d *Disk) overlay(p []byte, off int64) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	for b, data := range d.blocks {
 		start := int64(b) * blockSize
 		if start >= off+int64(len(p)) || start+blockSize <= off {
@@ -60,17 +70,28 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 		lo, hi := max(start, off), min(start+blockSize, off+int64(len(p)))
 		copy(p[lo-off:hi-off], data[lo-start:hi-start])
 	}
-	d.mu.Unlock()
-	if err == nil && len(p) < want {
-		err = io.EOF
-	}
+}
+
+// On is the whole disk this container is a partition of, at offset at: the whole read as it is,
+// with the blocks this disk has in their place.
+func (d *Disk) On(whole io.ReaderAt, at int64) io.ReaderAt { return partitionOf{d, whole, at} }
+
+type partitionOf struct {
+	d     *Disk
+	whole io.ReaderAt
+	at    int64
+}
+
+func (o partitionOf) ReadAt(p []byte, off int64) (int, error) {
+	n, err := o.whole.ReadAt(p, off)
+	o.d.overlay(p[:n], off-o.at)
 	return n, err
 }
 
 // block is block b as this disk has it, a copy the caller may change.
 func (d *Disk) block(b uint64) ([]byte, error) {
 	p := make([]byte, blockSize)
-	if int64(b) >= d.size/blockSize {
+	if b >= uint64(d.size/blockSize) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	if _, err := d.ReadAt(p, int64(b)*blockSize); err != nil {

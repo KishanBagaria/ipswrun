@@ -138,6 +138,30 @@ func TestIdentityVolumes(t *testing.T) {
 	}
 }
 
+// TestBaseIdentityUnchanged checks that an identity kept in a copy-on-write base before it
+// had volumes is copied up and given them there, and the base is left as it is.
+func TestBaseIdentityUnchanged(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	const kept = "serial-number C02XL0SPJGH5\nmlb-serial-number C02912300GU0000AD\nunique-chip-id 0x1234\nboot-uuid 3C8B6E5A-4A7D-4D63-9E43-0B4D3A1A9F21\nmac-address-ethernet0 36:aa:bb:cc:dd:01\n"
+	if err := os.WriteFile(filepath.Join(base, identityFile), []byte(kept), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	id, err := resolveRunIdentity(Run{Identity: true, Data: upper, DataBase: base}, "VirtualMac2,1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.Serial != "C02XL0SPJGH5" || parseUUID(id.PrebootUUID) == nil {
+		t.Fatalf("identity %+v", id)
+	}
+	if text, err := os.ReadFile(filepath.Join(base, identityFile)); err != nil || string(text) != kept {
+		t.Fatalf("the base's identity is now %q, %v", text, err)
+	}
+	again, err := DataIdentity(upper, "VirtualMac2,1")
+	if err != nil || again.PrebootUUID != id.PrebootUUID {
+		t.Fatalf("the upper keeps %+v, %v; made %+v", again, err, id)
+	}
+}
+
 func TestFirmlinkNames(t *testing.T) {
 	host := t.TempDir()
 	p := testMountsProcess(t, "", []Mount{

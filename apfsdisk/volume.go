@@ -102,7 +102,7 @@ func AddVolumes(base io.ReaderAt, size int64, f Format, vols []Volume) (*Disk, [
 	sb := slices.Clone(c.sb)
 	maxFS := min(int(le.Uint32(sb[nxMaxFS:])), nxMaxVolumes)
 	var free []int
-	var system []uint64 // the system volumes, by object id
+	var system []uint64 // the system volumes' superblocks, by block
 	for i := range maxFS {
 		oid := le.Uint64(sb[nxFSOids+i*8:])
 		if oid == 0 {
@@ -166,7 +166,13 @@ func AddVolumes(base io.ReaderAt, size int64, f Format, vols []Volume) (*Disk, [
 	}
 	// The container's object map gains the volumes, in its one node.
 	slices.SortFunc(recs, func(x, y record) int { return bytes.Compare(omapSortKey(x.key), omapSortKey(y.key)) })
-	node, err := leafNode(recs, true, int(le.Uint16(leaf[42:])), nil, le.Uint32(leaf[blockSize-infoSize:]))
+	// A full table of contents grows by eight entries (BTREE_TOC_ENTRY_INCREMENT).
+	// limit(unmeasured): a container object map's table of contents grows eight entries at a time when full, as Apple's APFS reference names the increment; no full one was seen.
+	toc := int(le.Uint16(leaf[42:]))
+	for len(recs)*4 > toc {
+		toc += 8 * 4
+	}
+	node, err := leafNode(recs, true, toc, nil, le.Uint32(leaf[blockSize-infoSize:]))
 	if err != nil {
 		return nil, nil, fmt.Errorf("container object map: %w", err)
 	}
