@@ -610,9 +610,25 @@ func init() {
 	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.path(0), true) }, "chmod_extended")
 	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touchedFD(c.a[0]) },
 		"fchmod", "fchown", "futimes", "fchflags", "fsetxattr", "fremovexattr", "fsetattrlist")
-	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touchedFD(c.a[0]) }, "fchmod_extended", "ffsctl", "fcopyfile")
-	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.path(0), c.a[3]&1 == 0) }, "fsctl")
-	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.at(0), c.a[4]&1 == 0) }, "fsctlat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touchedFD(c.a[0]) }, "fchmod_extended", "fcopyfile")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if fsctlTellsNothing[c.a[1]] {
+			return nil
+		}
+		return c.other.touchedFD(c.a[0])
+	}, "ffsctl")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if fsctlTellsNothing[c.a[1]] {
+			return nil
+		}
+		return c.other.touched(c.path(0), c.a[3]&1 == 0)
+	}, "fsctl")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if fsctlTellsNothing[c.a[2]] {
+			return nil
+		}
+		return c.other.touched(c.at(0), c.a[4]&1 == 0)
+	}, "fsctlat")
 	vnodeChange(func(c vnodeCall) func(int64) {
 		one, two := c.other.touched(c.path(0), true), c.other.touched(c.path(1), true)
 		return func(r int64) { one(r); two(r) }
@@ -673,6 +689,16 @@ func init() {
 			}
 		}
 	}, "copyfile")
+}
+
+// fsctlTellsNothing are the fsctl requests that only ask, of which a watch of the file is told
+// nothing: as measured of a user's file and directory on macOS 27.3 with every note asked for,
+// each request that succeeded there (FSIOC_FD_ONLY_OPEN_ONCE, which XNU answers itself, by the
+// source changing nothing, vfs_syscalls.c:13369; the rest APFS's).
+var fsctlTellsNothing = map[uint64]bool{
+	fsctlOnlyOpenOnce: true, fsctlVolumeUUID: true, fsctlInternalFlags: true,
+	fsctlGetDirSize: true, fsctlGetDirSizeExt: true, fsctlDirStats: true,
+	fsctlGetVeryLowDisk: true, fsctlGetLowDisk: true, fsctlGetNearLowDisk: true, fsctlGetDesiredDisk: true, fsctlVolumeStatus: true,
 }
 
 // bytesCut is the string before the first zero byte.

@@ -287,3 +287,32 @@ func TestEndAppInstances(t *testing.T) {
 		t.Errorf("instance endSignal = %d, want SIGKILL (%d)", inst.endSignal, sigKill)
 	}
 }
+
+// An fsctl that only asks tells a watch of the file nothing, and is no unmeasured change to it
+// (measured of FSIOC_FD_ONLY_OPEN_ONCE and APFS's volume UUID on macOS 27.3).
+func TestFsctlQueryTellsNoWatch(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const file, arg = dataAddr, dataAddr + 64
+		p.write(file, str(GuestHome+"/q"))
+		fd := p.result(t, "open", file, oCreate|2, 0600)
+		if fd < 0 {
+			t.Fatal("creating the file")
+		}
+		q := p.kqueue(0)
+		c := kevent{ident: uint64(fd), filter: filterVnode, flags: evAdd, fflags: vnodeMeasured}
+		p.changeVnode(q, c)
+		s := q.vnodes[pipeWatch{filterVnode, c.ident, 0}]
+		if s == nil || s.watch == nil {
+			t.Fatal("watching the file")
+		}
+		for _, cmd := range []uint64{fsctlOnlyOpenOnce, fsctlVolumeUUID} {
+			if r := p.result(t, "ffsctl", uint64(fd), cmd, arg, 0); r != 0 || s.watch.got != 0 {
+				t.Errorf("ffsctl %#x: result %d, told %#x; want 0 and nothing", cmd, r, s.watch.got)
+			}
+			if r := p.result(t, "fsctl", file, cmd, arg, 0); cmd != fsctlOnlyOpenOnce && r != 0 || s.watch.got != 0 {
+				t.Errorf("fsctl %#x: result %d, told %#x; want nothing", cmd, r, s.watch.got)
+			}
+		}
+	})
+}
