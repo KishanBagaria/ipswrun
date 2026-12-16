@@ -450,7 +450,8 @@ func isDir(st *syscall.Stat_t) bool { return st.Mode&syscall.S_IFMT == syscall.S
 // once it has been, to tell the watches of what it did. What looking at the names costs the
 // call (see blockedAt) is put back as it was.
 func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
-	if !p.m.vnodeWatched {
+	change := vnodeChanges[name]
+	if !p.m.vnodeWatched || change == nil {
 		return nil
 	}
 	any := false
@@ -469,7 +470,7 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 			after = nil
 		}
 	}()
-	then := p.vnodeChanges(name, a)
+	then := change(vnodeCall{p: p, a: a, v: vnodeTeller{p: p}, other: vnodeTeller{p: p, unmeasured: name}})
 	if then == nil {
 		return nil
 	}
@@ -480,144 +481,136 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 	}
 }
 
-// vnodeChanges is what each call that changes a file tells the watches, as measured. The calls
-// that do the same by another way and were not measured stop if a watch would be told.
-func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
-	v := vnodeTeller{p: p}
-	other := vnodeTeller{p: p, unmeasured: name}
-	path := func(i int) string { return p.cstr(a[i]) }
-	at := func(i int) string { return p.pathAt(a[i], a[i+1]) }
+// vnodeCall is a call that may change a file, as its entry in vnodeChanges sees it: v tells the
+// watches as measured, and other stops the run where a watch would be told of a way of changing
+// a file that was not measured.
+type vnodeCall struct {
+	p        *Process
+	a        []uint64
+	v, other vnodeTeller
+}
+
+func (c vnodeCall) path(i int) string { return c.p.cstr(c.a[i]) }
+func (c vnodeCall) at(i int) string   { return c.p.pathAt(c.a[i], c.a[i+1]) }
+
+// vnodeChanges is what each call that changes a file tells the watches, as measured, by the
+// call's name; a call it has no entry for tells them nothing, and is not looked at (see
+// vnodeChanging). The calls that do the same by another way and were not measured stop if a
+// watch would be told.
+var vnodeChanges = map[string]func(c vnodeCall) func(r int64){}
+
+func vnodeChange(do func(c vnodeCall) func(r int64), names ...string) {
+	for _, name := range names {
+		if vnodeChanges[name] != nil {
+			panic("two entries for " + name + " in vnodeChanges")
+		}
+		vnodeChanges[name] = do
+	}
+}
+
+func init() {
 	const noFollow, removeDir = 0x20, 0x80 // AT_SYMLINK_NOFOLLOW, AT_REMOVEDIR
-	switch name {
-	case "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np": // a guarded write is told of as a write is: as measured
-		return v.written(a[0], noteWrite)
-	case "pwritev":
-		return other.written(a[0], noteWrite)
-	case "msync":
+	// a guarded write is told of as a write is: as measured
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteWrite) },
+		"write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.written(c.a[0], noteWrite) }, "pwritev")
+	vnodeChange(func(c vnodeCall) func(int64) {
 		// A Mac tells of a write when msync writes out a page that was written through a mapping
 		// shared with the file, and of nothing when none was: as measured (see sysMsync).
 		return func(r int64) {
-			for _, id := range p.msynced {
+			for _, id := range c.p.msynced {
 				if r == 0 {
-					v.told(id, noteWrite)
+					c.v.told(id, noteWrite)
 				}
 			}
 		}
-	case "ftruncate", "guarded_ftruncate_np":
-		return v.written(a[0], noteAttrib)
-	case "truncate":
-		return v.resized(path(0))
-	case "open":
-		return v.opened(path(0), a[1])
-	case "openat":
-		return v.opened(at(0), a[2])
-	case "guarded_open_np": // measured identical to open on macOS 27.2.1
-		return v.opened(path(0), a[3])
-	case "guarded_open_dprotected_np": // the opens that give a class of protection too: as measured (tests/kernel/io/kqopens.c)
-		return v.opened(path(0), a[3])
-	case "open_dprotected_np":
-		return v.opened(path(0), a[1])
-	case "open_extended":
-		return other.opened(path(0), a[1])
-	case "openat_dprotected_np":
-		return v.opened(at(0), a[2])
-	case "chmod", "chown", "utimes", "chflags":
-		return v.touched(path(0), true)
-	case "lchown":
-		return v.touched(path(0), false)
-	case "fchmodat", "fchflagsat":
-		return v.touched(at(0), a[3]&(noFollow|atNoFollowAny) == 0)
-	case "fchownat":
-		return v.touched(at(0), a[4]&(noFollow|atNoFollowAny) == 0)
-	case "setxattr":
-		return v.touched(path(0), a[5]&1 == 0)
-	case "removexattr":
-		return v.touched(path(0), a[2]&1 == 0)
-	case "setattrlist":
-		return v.touched(path(0), a[4]&(optNoFollow|optNoFollowAny) == 0)
-	case "setattrlistat":
-		return v.touched(at(0), a[5]&(optNoFollow|optNoFollowAny) == 0)
-	case "chmod_extended":
-		return other.touched(path(0), true)
-	case "fchmod", "fchown", "futimes", "fchflags", "fsetxattr", "fremovexattr", "fsetattrlist":
-		return v.touchedFD(a[0])
-	case "fchmod_extended", "ffsctl", "fcopyfile":
-		return other.touchedFD(a[0])
-	case "fsctl":
-		return other.touched(path(0), a[3]&1 == 0)
-	case "fsctlat":
-		return other.touched(at(0), a[4]&1 == 0)
-	case "exchangedata":
-		one, two := other.touched(path(0), true), other.touched(path(1), true)
+	}, "msync")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.written(c.a[0], noteAttrib) }, "ftruncate", "guarded_ftruncate_np")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.resized(c.path(0)) }, "truncate")
+	// guarded_open_np was measured identical to open on macOS 27.2.1, and the opens that give a
+	// class of protection too as well (tests/kernel/io/kqopens.c)
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.opened(c.path(0), c.a[1]) }, "open", "open_dprotected_np")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.opened(c.at(0), c.a[2]) }, "openat", "openat_dprotected_np")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.opened(c.path(0), c.a[3]) }, "guarded_open_np", "guarded_open_dprotected_np")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.opened(c.path(0), c.a[1]) }, "open_extended")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.path(0), true) }, "chmod", "chown", "utimes", "chflags")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.path(0), false) }, "lchown")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.at(0), c.a[3]&(noFollow|atNoFollowAny) == 0) }, "fchmodat", "fchflagsat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.at(0), c.a[4]&(noFollow|atNoFollowAny) == 0) }, "fchownat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.path(0), c.a[5]&1 == 0) }, "setxattr")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touched(c.path(0), c.a[2]&1 == 0) }, "removexattr")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		return c.v.touched(c.path(0), c.a[4]&(optNoFollow|optNoFollowAny) == 0)
+	}, "setattrlist")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		return c.v.touched(c.at(0), c.a[5]&(optNoFollow|optNoFollowAny) == 0)
+	}, "setattrlistat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.path(0), true) }, "chmod_extended")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.touchedFD(c.a[0]) },
+		"fchmod", "fchown", "futimes", "fchflags", "fsetxattr", "fremovexattr", "fsetattrlist")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touchedFD(c.a[0]) }, "fchmod_extended", "ffsctl", "fcopyfile")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.path(0), c.a[3]&1 == 0) }, "fsctl")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.touched(c.at(0), c.a[4]&1 == 0) }, "fsctlat")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		one, two := c.other.touched(c.path(0), true), c.other.touched(c.path(1), true)
 		return func(r int64) { one(r); two(r) }
-	case "fcntl":
-		if a[1] == 42 || a[1] == 43 || a[1] == 100 { // F_PREALLOCATE, F_SETSIZE, F_TRIM_ACTIVE_FILE
-			return vnodeTeller{p: p, unmeasured: fmt.Sprintf("fcntl %d", a[1])}.touchedFD(a[0])
-		}
-	case "mmap":
-		if a[3]&0x1000 == 0 { // of a file
-			return v.mapped(a[4], a[3]&1 != 0)
-		}
-	case "unlink":
-		return v.removed(path(0), false)
-	case "delete":
-		return other.removed(path(0), false)
-	case "rmdir":
-		return v.removed(path(0), true)
-	case "unlinkat":
-		return v.removed(at(0), a[2]&removeDir != 0)
-	case "mkdir":
-		return v.made(path(0), noteWrite|noteLink)
-	case "mkdirat":
-		return v.made(at(0), noteWrite|noteLink)
-	case "symlink":
-		return v.made(path(1), noteWrite)
-	case "symlinkat":
-		return v.made(at(1), noteWrite)
-	case "mkfifo":
-		return v.made(path(0), noteWrite)
-	case "mkfifoat":
-		return v.made(at(0), noteWrite)
-	case "clonefileat":
-		return v.made(at(2), noteWrite)
-	case "fclonefileat":
-		return other.made(at(1), noteWrite)
-	case "mknod", "mkdir_extended", "mkfifo_extended":
-		return other.made(path(0), noteWrite)
-	case "mknodat":
-		return other.made(at(0), noteWrite)
-	case "bind":
-		if f := p.fds[a[0]]; f != nil && a[2] > 2 && a[2] <= 256 {
-			if _, ok := f.(*socketFD); ok {
-				if name := p.read(a[1], a[2]); name[1] == 1 { // of the local domain: a name in a directory
-					at, _, _ := bytesCut(name[2:])
-					return v.made(at, noteWrite)
-				}
-			}
-		}
-	case "link":
-		return v.linked(path(1))
-	case "linkat":
-		return v.linked(at(2))
-	case "rename":
-		return v.renamed(path(0), path(1), 0)
-	case "renameat":
-		return v.renamed(at(0), at(2), 0)
-	case "renameatx_np":
-		return v.renamed(at(0), at(2), a[4])
-	case "openbyid_np": // told of as an open of its path is, as measured as root in a virtual machine (macOS 27.2)
-		if file, errno := p.fileByID(a[0], a[1]); errno == 0 && p.mayOpenByID() {
-			return v.opened(file, a[2])
+	}, "exchangedata")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if c.a[1] == 42 || c.a[1] == 43 || c.a[1] == 100 { // F_PREALLOCATE, F_SETSIZE, F_TRIM_ACTIVE_FILE
+			return vnodeTeller{p: c.p, unmeasured: fmt.Sprintf("fcntl %d", c.a[1])}.touchedFD(c.a[0])
 		}
 		return nil
-	case "copyfile":
-		return func(r int64) {
-			if r >= 0 {
-				other.stop()
+	}, "fcntl")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if c.a[3]&0x1000 == 0 { // of a file
+			return c.v.mapped(c.a[4], c.a[3]&1 != 0)
+		}
+		return nil
+	}, "mmap")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.removed(c.path(0), false) }, "unlink")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.removed(c.path(0), false) }, "delete")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.removed(c.path(0), true) }, "rmdir")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.removed(c.at(0), c.a[2]&removeDir != 0) }, "unlinkat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.path(0), noteWrite|noteLink) }, "mkdir")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.at(0), noteWrite|noteLink) }, "mkdirat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.path(1), noteWrite) }, "symlink")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.at(1), noteWrite) }, "symlinkat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.path(0), noteWrite) }, "mkfifo")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.at(0), noteWrite) }, "mkfifoat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.made(c.at(2), noteWrite) }, "clonefileat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.made(c.at(1), noteWrite) }, "fclonefileat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.made(c.path(0), noteWrite) }, "mknod", "mkdir_extended", "mkfifo_extended")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.other.made(c.at(0), noteWrite) }, "mknodat")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		if f := c.p.fds[c.a[0]]; f != nil && c.a[2] > 2 && c.a[2] <= 256 {
+			if _, ok := f.(*socketFD); ok {
+				if name := c.p.read(c.a[1], c.a[2]); name[1] == 1 { // of the local domain: a name in a directory
+					at, _, _ := bytesCut(name[2:])
+					return c.v.made(at, noteWrite)
+				}
 			}
 		}
-	}
-	return nil
+		return nil
+	}, "bind")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.linked(c.path(1)) }, "link")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.linked(c.at(2)) }, "linkat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.renamed(c.path(0), c.path(1), 0) }, "rename")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.renamed(c.at(0), c.at(2), 0) }, "renameat")
+	vnodeChange(func(c vnodeCall) func(int64) { return c.v.renamed(c.at(0), c.at(2), c.a[4]) }, "renameatx_np")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		// told of as an open of its path is, as measured as root in a virtual machine (macOS 27.2)
+		if file, errno := c.p.fileByID(c.a[0], c.a[1]); errno == 0 && c.p.mayOpenByID() {
+			return c.v.opened(file, c.a[2])
+		}
+		return nil
+	}, "openbyid_np")
+	vnodeChange(func(c vnodeCall) func(int64) {
+		return func(r int64) {
+			if r >= 0 {
+				c.other.stop()
+			}
+		}
+	}, "copyfile")
 }
 
 // bytesCut is the string before the first zero byte.
