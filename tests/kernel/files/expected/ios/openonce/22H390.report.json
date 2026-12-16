@@ -1,0 +1,10 @@
+{
+  "version": "18.7.12",
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "guest_pages": 7487,
+  "range_requests": 0,
+  "bytes_fetched": 0,
+  "seconds": 2
+}

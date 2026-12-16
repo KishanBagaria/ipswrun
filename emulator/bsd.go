@@ -618,6 +618,12 @@ func sysMmap(p *Process, a []uint64) int64 {
 	}
 	r := p.findRegion(start)
 	r.into, r.fileMap = off, true
+	if hf, ok := f.(*hostFileFD); ok {
+		if id, errno := hf.fileID(); errno == 0 {
+			r.mapsFile = id
+			p.m.mappedPrivately(id)
+		}
+	}
 	return int64(start)
 }
 

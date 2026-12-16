@@ -535,6 +535,11 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 // sysFsctl is fsctl(path, what, data, options): something asked of the file system a file is
 // on. Of nothing it is ENOENT, as measured.
 func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) int64 {
+	if cmd == fsctlOnlyOpenOnce {
+		// Asked only of a descriptor: by a path it is EINVAL before the path is looked up, as
+		// the source orders it (vfs_syscalls.c:13524) and as measured.
+		return -eINVAL
+	}
 	follow := options&1 == 0 // FSOPT_NOFOLLOW
 	t, info, errno := p.describePath("fsctl", path, follow)
 	if errno != 0 {
@@ -556,6 +561,9 @@ func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) in
 }
 
 func sysFsctl(p *Process, a []uint64) int64 {
+	if a[1] == fsctlOnlyOpenOnce {
+		return -eINVAL // before the path is read (see doFsctl)
+	}
 	return p.doFsctl(p.cstr(a[0]), a[1], a[2], a[3], a)
 }
 
@@ -577,6 +585,9 @@ func sysFfsctl(p *Process, a []uint64) int64 {
 	kind, info := p.ctlOf(f)
 	if kind == ctlNoFile {
 		return -eINVAL
+	}
+	if a[1] == fsctlOnlyOpenOnce {
+		return p.onlyOpenOnce(f, kind, a[2], a)
 	}
 	return p.fsctlOf(kind, f.base().path, info.mode, false, func() (hostFile, int64) {
 		p.ensureFDUpper(f)

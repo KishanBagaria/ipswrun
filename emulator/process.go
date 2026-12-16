@@ -175,6 +175,7 @@ type region struct {
 	data       []byte
 	file       dyldcache.File
 	shared     *sharedMemory
+	mapsFile   hostFile // the host file a private mapping (fileMap) is a copy of, which keeps it in use (see openonce.go)
 	off        uint64
 	name       string
 	deny       uint32 // what of protAll its pages may not be accessed for (mprotect)

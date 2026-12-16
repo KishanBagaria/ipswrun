@@ -1,0 +1,19 @@
+opened once: 0
+opened again: -1 Resource busy
+that closed: 0
+through a duplicate: 0
+held by a child too: 0
+opened by another process: -1 Resource busy
+that process gone: 0
+mapped shared, its descriptor closed, opened again: -1 Resource busy
+unmapped: 0
+mapped privately: -1 Resource busy
+unmapped again: 0
+opened again only to be told of events: -1 Resource busy
+an argument of 7: 0
+the argument after: 7
+with options: 0
+with no argument: -1 Bad address
+of a device: -1 Inappropriate ioctl for device
+by its path: -1 Invalid argument
+by the path of nothing: -1 Invalid argument

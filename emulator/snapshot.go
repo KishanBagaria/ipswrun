@@ -165,6 +165,8 @@ type threadRegsSnap struct {
 
 type regionSnap struct {
 	FileMap                 bool
+	MapsFile                snapHostFile // the host file a private mapping is a copy of, where it is one
+	MapsFileLoc             hostFileLoc
 	VMID                    uint32
 	NoRead, ReadOnly, NoRun bool
 	Copied, Forked          bool
@@ -3493,6 +3495,9 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		if r.file != nil {
 			rs.FilePath = p.regionFilePath(r)
 		}
+		if r.mapsFile != (hostFile{}) {
+			rs.MapsFile, rs.MapsFileLoc = e.locOf(r.mapsFile)
+		}
 		if r.data != nil {
 			if off, ln, ok := subsliceRange(p.dyld, r.data); ok {
 				rs.DataKind, rs.DataOff, rs.DataLen = "dyld", off, ln
@@ -6502,6 +6507,11 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched, vmID: rs.VMID, fileMap: rs.FileMap,
 			userWires: rs.UserWires, behavior: rs.Behavior, inherits: rs.Inherits, ioKit: rs.IOKit, purgeable: rs.Purgeable, debugEmpty: rs.DebugEmpty, volatile: rs.Volatile, tag: rs.Tag,
 		}
+		if rs.MapsFile != (snapHostFile{}) {
+			r.mapsFile = d.remapHF(rs.MapsFile, rs.MapsFileLoc)
+			d.m.mappedPrivately(r.mapsFile)
+		}
+
 		switch rs.DataKind {
 		case "dyld":
 			if rs.DataOff+rs.DataLen <= len(p.dyld) {

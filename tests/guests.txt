@@ -516,6 +516,7 @@ eventwait	tests/kernel/mach	macos,ios
 macfsstat	tests/kernel/files	macos,ios
 devmount	tests/kernel/files	macos
 filesigs	tests/kernel/files	macos
+openonce	tests/kernel/files	macos,ios
 maclabels	tests/kernel/files	macos,ios
 macexec	tests/kernel/proc	macos,ios
 bridgetime	tests/kernel/system	macos,ios
