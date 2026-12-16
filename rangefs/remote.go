@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -35,7 +37,9 @@ const (
 // A request that brings no byte is made again after a pause that doubles from stallPause up to
 // stallPauseMax. The range is given up once stallBudget has passed since the first of them failed
 // and stalledRequests of them have been made: a network that is gone for some seconds does not
-// fail a guest's read. Every pause is one line on stallLog.
+// fail a guest's read. Every pause is one line on stallLog. A request that cannot be made at all
+// for a reason asking again does not mend (see unmendable) ends the range at once: a host that
+// has no network must not hold every read of what is not cached for the whole budget.
 var (
 	stallBudget             = 60 * time.Second
 	stallPause              = time.Second
@@ -589,7 +593,9 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 			}
 			b.requests++
 			b.stalled++
-			err = b.request()
+			if err = b.request(); unmendable(err) {
+				return 0, fmt.Errorf("range request failed at byte %d: %w", b.off, err)
+			}
 		}
 		if err == nil {
 			n, err = b.body.Read(p[:min(int64(len(p)), b.end-b.off)])
@@ -636,6 +642,18 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 		}
 	}
 	return 0, io.EOF
+}
+
+// unmendable is whether a request failed for a reason that asking again does not mend: the
+// server's name is not known (not a lookup that timed out or was told to try again), or nothing
+// takes connections where it is. A request that stalls, is slow, or meets a server error is asked
+// again (see stallBudget).
+func unmendable(err error) bool {
+	var lookup *net.DNSError
+	if errors.As(err, &lookup) {
+		return !lookup.IsTimeout && !lookup.IsTemporary
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (b *rangeBody) Close() error {

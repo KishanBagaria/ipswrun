@@ -1020,3 +1020,33 @@ func TestCustomDefaultTransportDoesNotPanic(t *testing.T) {
 	defer r.Close()
 	read(t, r, o, 0, 4096)
 }
+
+// A request that cannot be made for a reason asking again does not mend ends the read at once,
+// with no pause: a name that is not known, and a server that takes no connection. One that is
+// slow or turned away is still asked again (TestOutageBeyondTheBudgetEndsTheRead,
+// TestSlowFailuresStillGetFourRequests).
+func TestUnmendableRequestEndsTheReadAtOnce(t *testing.T) {
+	_, url := serve(t, 4<<20)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := stalls(t, time.Hour, time.Hour, time.Hour)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	refused := closed.URL
+	closed.Close()
+	for _, tc := range []struct{ name, url, says string }{
+		{"refused", refused, "connection refused"},
+		{"unknown name", "http://ipswrun-rangefs-test.invalid/x", "no such host"},
+	} {
+		r.url = tc.url
+		began := time.Now()
+		_, err := r.ReadAt(make([]byte, 4096), 1<<20)
+		if took := time.Since(began); err == nil || !strings.Contains(err.Error(), tc.says) || took > 10*time.Second {
+			t.Errorf("%s: the read ended with %v after %s", tc.name, err, took)
+		}
+	}
+	if said.String() != "" {
+		t.Errorf("an unmendable request was asked again: %s", said)
+	}
+}
