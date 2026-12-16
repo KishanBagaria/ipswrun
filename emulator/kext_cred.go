@@ -15,7 +15,7 @@ type kextCred struct {
 	ids          otherIDs
 	refs         int
 	label        uint64
-	entitlements uint64 // the OSEntitlements AMFI made for the label, if any
+	entitlements uint64 // the OSEntitlements AMFI made for the label (its dictionary on macOS 11), if any
 	audit        uint64 // the audit session it points to (cr_audit.as_aia_p)
 	auditSession uint32
 	auditMasks   [2]uint32
@@ -249,7 +249,7 @@ func (k *kextHost) credFor(p *Process) uint64 {
 	if at := k.procCred[p]; at != 0 {
 		if c := k.creds[at]; c != nil && c.uid == p.uid && c.gid == p.gid && c.ids == ids &&
 			c.auditSession == session && c.auditMasks == p.auditMasks &&
-			!(c.entitlements == 0 && k.inited[amfiBundle] && len(p.entitlementsDER) > 0) {
+			!(c.entitlements == 0 && k.inited[amfiBundle] && (len(p.entitlementsDER) > 0 || p.entitlements != "")) {
 			c.refs++
 			return at
 		}
@@ -289,7 +289,8 @@ func (k *kextHost) unrefCred(at uint64) {
 		if c.label != 0 {
 			// The entitlements are made invalid before they are let go, as the kernel has
 			// AMFI do when the signature they were made of goes (OSEntitlementsBridge_invalidateEntitlements).
-			if c.entitlements != 0 {
+			// The dictionary of an AMFI with no class for them (labelEntitlementsList) is only let go.
+			if c.entitlements != 0 && k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"] != 0 {
 				invalidate := k.symByName["__ZN14OSEntitlements22invalidateEntitlementsEv"]
 				if invalidate == 0 {
 					stopKind(StopUnimplemented, "kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found")

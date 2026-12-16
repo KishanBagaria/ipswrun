@@ -250,6 +250,12 @@ func (run *Run) hasDataVolume(snap *Snapshot) bool {
 	return slices.ContainsFunc(snap.state.Mounts, func(sm snapMount) bool { return !sm.HasHome && sm.Data })
 }
 
+// A restored snapshot has the identity it was saved with, asked for again or not (Instantiate),
+// and one is made for it when it has none and the run asks (warmup).
+func (run *Run) hasIdentity(snap *Snapshot) bool {
+	return run.Identity || snap != nil && snap.state.Identity != nil
+}
+
 func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*preparedBuild, error) {
 	if run.Home != "" {
 		if err := os.MkdirAll(filepath.Join(run.Home, "tmp"), 0o777); err != nil { // BaseEnv's TMPDIR
@@ -576,7 +582,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	if !cache.Platform.Embedded() {
 		patterns = append(patterns, macOnDemand...)
 		// Those whose own start asks the kernel for the chip's identity or for a device.
-		if run.Identity && devicesModelled(image.Device()) {
+		if run.hasIdentity(snap) && devicesModelled(image.Device()) {
 			patterns = append(patterns, macIdentityOnDemand...)
 		}
 	}

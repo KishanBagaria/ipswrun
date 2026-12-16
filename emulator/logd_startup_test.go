@@ -67,3 +67,16 @@ func TestPrelinkedRequestStops(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoredIdentity(t *testing.T) {
+	var plain, asked Run
+	asked.Identity = true
+	snap := &Snapshot{}
+	if plain.hasIdentity(nil) || !asked.hasIdentity(nil) || plain.hasIdentity(snap) || !asked.hasIdentity(snap) {
+		t.Fatal("a run without a saved identity has one only when it asks")
+	}
+	snap.state.Identity = &Identity{}
+	if !plain.hasIdentity(snap) {
+		t.Fatal("lost the saved identity of a restore that did not ask again")
+	}
+}
