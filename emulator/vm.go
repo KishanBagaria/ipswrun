@@ -1644,6 +1644,42 @@ func (e *vmEngine) memWrite(addr uint64, data []byte) {
 	}
 }
 
+// memCopy copies n bytes of the space's memory at from to to, which does not overlap it, page to
+// page, as memWrite writes: a page others point at is given one of its own first, and code
+// written is made visible to instruction fetch. It says false, having copied some or none, if a
+// page of either is not mapped.
+func (e *vmEngine) memCopy(to, from, n uint64) bool {
+	e.memMu.Lock()
+	if e.ownRangeLocked(to, int(n)) {
+		e.tlbGen.Add(1)
+		e.memMu.Unlock()
+		vmQuiesceSpace(e, vmCurrentVCPU(), false)
+		e.memMu.Lock()
+	}
+	defer e.memMu.Unlock()
+	wroteExec := false
+	defer func() {
+		if wroteExec {
+			e.icacheGen.Add(1)
+		}
+	}()
+	for n > 0 {
+		src, dst := e.pages[from/vmPageSize], e.pages[to/vmPageSize]
+		if src == nil || dst == nil {
+			return false
+		}
+		off := to % vmPageSize
+		k := min(n, vmPageSize-off, vmPageSize-from%vmPageSize)
+		copy(dst.mem[off:off+k], src.mem[from%vmPageSize:])
+		if dst.prot&4 != 0 {
+			vm.host.icacheInvalidate(unsafe.Pointer(&dst.mem[off]), uintptr(k))
+			wroteExec = true
+		}
+		from, to, n = from+k, to+k, n-k
+	}
+	return true
+}
+
 // ---- running ----
 
 type vmError string

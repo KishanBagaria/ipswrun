@@ -1219,7 +1219,9 @@ func migVMCopy(p *Process, body []byte) migReply {
 	if !p.may(from, size, 1) || !p.may(to, size, 2) { // VM_PROT_READ, VM_PROT_WRITE
 		return migCode(kernInvalidAddress)
 	}
-	p.write(to, p.read(from, size))
+	if !p.copyWithin(to, from, size) {
+		p.write(to, p.read(from, size))
+	}
 	return migCode(0)
 }
 

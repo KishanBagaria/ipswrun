@@ -1574,6 +1574,23 @@ func (p *Process) write(addr uint64, data []byte) {
 	p.uc.memWrite(addr, data)
 }
 
+// copyWithin is p.write(to, p.read(from, n)) where the two do not overlap, done page to page by
+// a native engine instead of through a buffer of n bytes; false, having written nothing that
+// was not already the same, where it cannot be (the caller then does it the slow way).
+func (p *Process) copyWithin(to, from, n uint64) bool {
+	e, native := p.uc.(*vmEngine)
+	from, to = from&tbiMask, to&tbiMask
+	if !native || n == 0 || n > vaLimit || from+n > vaLimit || to+n > vaLimit || !(to+n <= from || from+n <= to) {
+		return false
+	}
+	p.ensureProt(from, n, false)
+	p.ensureProt(to, n, true)
+	for page := to / pageSize; page <= (to+n-1)/pageSize; page++ {
+		p.writeFilePage(page)
+	}
+	return e.memCopy(to, from, n)
+}
+
 // cstr is a string a system call was given, read as a path is: without the prefix that says
 // how a path is to be looked for, if it begins with one (see resolveprefix.go).
 func (p *Process) cstr(addr uint64) string { return p.unprefixed(p.written(addr)) }
