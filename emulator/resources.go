@@ -230,7 +230,7 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		}
 		waits := false
 		for _, key := range pers.resources {
-			if _, exists := m.resourceValue(key); exists {
+			if _, exists := m.resourceValue(key); exists || k.publishedByKernel(key) {
 				continue
 			}
 			if !info.namedByCode[key] { // only a program publishes it, and none has
@@ -338,8 +338,8 @@ func (k *kextHost) startResourceDriver(class string) {
 			continue
 		}
 		if slices.ContainsFunc(pers.resources, func(key string) bool {
-			_, published := k.m.resources[key]
-			return !published && !slices.Contains(kernelResources, key)
+			_, published := k.m.resourceValue(key)
+			return !published && !k.publishedByKernel(key)
 		}) {
 			continue
 		}
@@ -355,6 +355,30 @@ func (k *kextHost) startResourceDriver(class string) {
 			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
 		}
 	}
+}
+
+// publishedByKernel says whether the kernel's own code has given IOResources the property, on a
+// machine whose devices' drivers run. IONVRAM is there once the NVRAM has its controller
+// (IOPlatformExpert::registerNVRAMController, which IONVRAMController::start calls), which is
+// started here if it has not been.
+func (k *kextHost) publishedByKernel(key string) bool {
+	if !k.m.modelsDevices() {
+		return false
+	}
+	if key == "IONVRAM" {
+		k.startDeviceDrivers("IONVRAMController")
+	}
+	resources := k.resourcesObject()
+	if resources == 0 {
+		return false
+	}
+	get := k.virtualMethod(resources, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry11getPropertyEPKc")
+	if get == 0 {
+		return false
+	}
+	name := k.allocCString(key)
+	defer k.free(name)
+	return k.call(get, resources, name) != 0
 }
 
 // resourcesObject is the kernel's own IOResources, which its IOService::initialize made.
