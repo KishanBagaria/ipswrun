@@ -5140,7 +5140,10 @@ func (c *kextUserClient) Trap(p *Process, index uint32, args [6]uint64) uint32 {
 
 // RegisterNotificationPort implements io_connect_set_notification_port_64 (MIG 2867) on a kext
 // user client: its registerNotificationPort(port, type, reference), the port as the kernel's
-// ipc_port, or none.
+// ipc_port, or none. The routine's port is a send right made for the kernel
+// (mach_port_make_send_t, device.defs), which the user client keeps when it succeeds and gives
+// up with releaseNotificationPort when another replaces it; when it fails the request is
+// destroyed, and the right with it.
 func (c *kextUserClient) RegisterNotificationPort(p *Process, q *port, typ uint32, ref uint64) uint32 {
 	prev := c.k.caller
 	c.k.caller = p
@@ -5149,7 +5152,16 @@ func (c *kextUserClient) RegisterNotificationPort(p *Process, q *port, typ uint3
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's")
 	}
-	return uint32(c.k.call(fn, c.ptr, c.k.ipcPortFor(q), uint64(typ), ref))
+	ipc := c.k.sendRightFor(q)
+	ret := uint32(c.k.call(fn, c.ptr, ipc, uint64(typ), ref))
+	if ret != 0 && ipc != 0 {
+		c.k.ipcSends[ipc]--
+		if c.k.ipcSends[ipc] == 0 {
+			delete(c.k.ipcSends, ipc)
+		}
+		release(q)
+	}
+	return ret
 }
 
 // MapMemory implements io_connect_map_memory_into_task (MIG 2863) on a kext user client.

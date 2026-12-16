@@ -193,17 +193,23 @@ func kpiHostGetSpecialPort(k *kextHost) {
 	}
 	q := k.m.hostSpecialPort(k.caller, uint32(which))
 	if outPort != 0 {
-		ipc := k.ipcPortFor(q)
-		if ipc != 0 {
-			if k.ipcSends == nil {
-				k.ipcSends = make(map[uint64]uint64)
-			}
-			k.ipcSends[ipc]++
-			q.sends++
-		}
-		k.write(outPort, le64(ipc))
+		k.write(outPort, le64(k.sendRightFor(q)))
 	}
 	k.setX(0, 0)
+}
+
+// sendRightFor is q as the kernel's ipc_port, with a send right to it that the kexts hold and
+// give up with ipc_port_release_send; 0 for no port.
+func (k *kextHost) sendRightFor(q *port) uint64 {
+	ipc := k.ipcPortFor(q)
+	if ipc != 0 {
+		if k.ipcSends == nil {
+			k.ipcSends = make(map[uint64]uint64)
+		}
+		k.ipcSends[ipc]++
+		q.sends++
+	}
+	return ipc
 }
 
 // ipc_port_release_send drops a copied right, independently of any
