@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"fmt"
+	"math/bits"
 	pathpkg "path"
 	"slices"
 	"strings"
@@ -22,10 +23,10 @@ const fseventsDevice = "/dev/fsevents"
 
 // The kinds of change, and the kinds of what a record says of one.
 const (
-	fseCreateFile, fseDelete, fseStatChanged, fseRename, fseContentModified = 0, 1, 2, 3, 4
-	fseCreateDir, fseChown, fseXattrModified, fseXattrRemoved               = 7, 8, 9, 10
-	fseModeLinked                                                           = 0x80000000 // in a file's mode: it has, or has had, more than one name (FSE_MODE_HLINK)
-	fseCloned, fseKinds, fseDropped                                         = 14, 16, 999
+	fseCreateFile, fseDelete, fseStatChanged, fseRename, fseContentModified  = 0, 1, 2, 3, 4
+	fseFinderInfo, fseCreateDir, fseChown, fseXattrModified, fseXattrRemoved = 6, 7, 8, 9, 10
+	fseModeLinked                                                            = 0x80000000 // in a file's mode: it has, or has had, more than one name (FSE_MODE_HLINK)
+	fseCloned, fseKinds, fseDropped                                          = 14, 16, 999
 
 	fseString, fseInt64, fseIno, fseUID, fseDev, fseMode, fseGID, fseFinfo, fseDone = 2, 5, 7, 8, 9, 0xa, 0xb, 0xc, 0xb33f
 
@@ -362,7 +363,7 @@ func (e *fsEvent) record(compact bool) []byte {
 }
 
 // alike are the kinds of change of which one may stand for the next.
-var alike = []int32{fseStatChanged, fseContentModified, 6, fseCreateDir, fseXattrModified, fseXattrRemoved}
+var alike = []int32{fseStatChanged, fseContentModified, fseFinderInfo, fseCreateDir, fseXattrModified, fseXattrRemoved}
 
 // tell puts a change before those who watch for its kind; one that nobody watches for is as
 // if it had not been. A change of the kinds that can be alike (a file's status, its content,
@@ -654,33 +655,41 @@ var unmeasuredChanges = []string{"fclonefileat", "setattrlistat", "exchangedata"
 // kernel's source has it (vnode_setattr, bsd/vfs/kpi_vfs.c), which is one telling for them all:
 // as chown's if an owner, a group, a mode or an access list is among them, and else as a
 // changed status.
-// Finder info, which is told of in a way of its own, is not built.
+// Finder info is told of in a way of its own, after the others if there are any (see below).
 //
-// limit(unmeasured): what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured
+// limit(unmeasured): what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured
 func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 	const noFollow = 1 // FSOPT_NOFOLLOW
-	// ATTR_CMN_CRTIME, MODTIME, ACCTIME, OWNERID, GRPID, ACCESSMASK, FLAGS, EXTENDED_SECURITY
-	const made, written, read, owner, group, mode, flags, security = 0x200, 0x400, 0x1000, 0x8000, 0x10000, 0x20000, 0x40000, 0x400000
+	// ATTR_CMN_CRTIME, MODTIME, ACCTIME, FNDRINFO, OWNERID, GRPID, ACCESSMASK, FLAGS, EXTENDED_SECURITY
+	const made, written, read, finder, owner, group, mode, flags, security = 0x200, 0x400, 0x1000, 0x4000, 0x8000, 0x10000, 0x20000, 0x40000, 0x400000
 	list := p.read(a[1], 24)
 	common := le.Uint32(list[4:])
-	if common == 0 || common&^(made|written|read|owner|group|mode|flags|security) != 0 || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
+	if common == 0 || common&^(made|written|read|finder|owner|group|mode|flags|security) != 0 || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
 		return func(r int64) {
 			if r >= 0 {
-				p.unimplemented(fmt.Sprintf("setattrlist of other than an owner, a mode, flags, an access list or a file's times (common attributes %#x), while the files' changes are watched (/dev/fsevents)", common), a)
+				p.unimplemented(fmt.Sprintf("setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (common attributes %#x), while the files' changes are watched (/dev/fsevents)", common), a)
 			}
 		}
 	}
-	kind := int32(fseStatChanged)
-	switch {
-	case common&(owner|group|mode|security) != 0:
-		kind = fseChown
-	case common == read:
-		return nil
+	var kinds []int32
+	switch others := common &^ finder; {
+	case others&(owner|group|mode|security) != 0:
+		kinds = append(kinds, fseChown)
+	case others != 0 && others != read:
+		kinds = append(kinds, fseStatChanged)
+	}
+	if common&finder != 0 {
+		kinds = append(kinds, fseFinderInfo)
+		// A mode that takes the owner's leave to write away is set after it.
+		at := a[2] + 16*uint64(bits.OnesCount32(common&(made|written|read))) + 32 + 4*uint64(bits.OnesCount32(common&(owner|group)))
+		if common&mode != 0 && p.u32(at)&0o200 == 0 {
+			slices.Reverse(kinds)
+		}
 	}
 	if descriptor {
-		return p.touchingFD(a[0], kind)
+		return p.touchingFD(a[0], kinds...)
 	}
-	return p.touching(p.cstr(a[0]), a[4]&noFollow == 0, kind)
+	return p.touching(p.cstr(a[0]), a[4]&noFollow == 0, kinds...)
 }
 
 // changing is a call about to be made while something watches the files' changes: what is
@@ -1044,18 +1053,22 @@ func (p *Process) swapping(from, to string) func(int64) {
 
 // touching is a change to what is said of a file by its path: who may use it and whose it is
 // (8), its size, times and flags (2), an attribute it is given (9) or loses (10).
-func (p *Process) touching(path string, follow bool, kind int32) func(int64) {
+func (p *Process) touching(path string, follow bool, kinds ...int32) func(int64) {
 	return func(r int64) {
 		if part, ok := p.part(path, follow); ok && r == 0 {
-			p.tell(kind, part)
+			for _, kind := range kinds {
+				p.tell(kind, part)
+			}
 		}
 	}
 }
 
-func (p *Process) touchingFD(n uint64, kind int32) func(int64) {
+func (p *Process) touchingFD(n uint64, kinds ...int32) func(int64) {
 	return func(r int64) {
 		if part, ok := p.partFD(n); ok && r == 0 {
-			p.tell(kind, part)
+			for _, kind := range kinds {
+				p.tell(kind, part)
+			}
 		}
 	}
 }

@@ -500,7 +500,7 @@ func (u *udp) bind(p *Process, s *socket, a []uint64) int64 {
 	switch {
 	case where == toElse:
 		return -eADDRNOTAVAIL
-	case port != 0 && port < 1024 && p.uid != 0:
+	case where != toAny && p.portReserved(port):
 		return -eACCES
 	case port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2) && p.uid != 0: // a port below 1024 is root's to have: as measured
 		return -ePERM

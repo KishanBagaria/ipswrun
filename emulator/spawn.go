@@ -238,6 +238,17 @@ func (p *Process) processLimitReached() bool {
 	return total >= maxProc || uid != 0 && (total >= maxProc-1 || owned >= p.rlimit(rlimitNproc)[0])
 }
 
+// ownFileOf gives a process started by p from the guest's own executable, which is a file of the
+// host's, the file it is: p's, or if p is another program the run's first process's.
+func (child *Process) ownFileOf(p *Process) {
+	if main := p.m.Main(); p.path != GuestExe && main != nil {
+		p = main
+	}
+	if child.path == GuestExe && p.path == GuestExe {
+		child.exePath = p.exePath
+	}
+}
+
 // sysPosixSpawn is posix_spawn(&pid, path, description, arguments, environment).
 func sysPosixSpawn(p *Process, a []uint64) int64 {
 	path := p.cstr(a[1])
@@ -368,6 +379,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	if err != nil {
 		stopf("posix_spawn of %s: %v", abs, err)
 	}
+	child.ownFileOf(p)
 	p.shmSpawned()
 	p.cpuCopied(child)
 	child.parent, child.ppid, child.execed = p, p.pid, true
@@ -773,6 +785,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	if err != nil {
 		stopf("execve of %s: %v", abs, err)
 	}
+	next.ownFileOf(p)
 	m.procs = m.procs[:len(m.procs)-1] // where newProcess put it
 	// forkproc clears p_pcaction. Plain exec retains the delay flag;
 	// POSIX_SPAWN_SETEXEC installs the supplied policy and clears delay.

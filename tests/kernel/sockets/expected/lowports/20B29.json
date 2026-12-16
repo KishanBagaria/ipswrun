@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "tcp 0.0.0.0: bound\ntcp 127.0.0.1: Permission denied\ntcp ::: bound\ntcp ::1: Permission denied\ntcp ::ffff:0.0.0.0: bound\ntcp ::ffff:127.0.0.1: Permission denied\nudp 0.0.0.0: bound\nudp 127.0.0.1: Permission denied\nudp ::: bound\nudp ::1: Permission denied\nudp ::ffff:127.0.0.1: Permission denied\n",
+  "version": "11.0.1"
+}

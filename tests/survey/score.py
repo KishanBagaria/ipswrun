@@ -35,15 +35,19 @@ def ending(text):
     for l in lines:
         if re.search(r'kext |panic|unmapped|a trap at', l):
             return 'trap', l, missing
-    # Guest output need not end in a newline, so the status can follow it on the same line.
-    m = re.search(r'survey-exit: (\d+)\n?\Z', text)
-    return (f'exit {m.group(1)}' if m else 'unknown'), last, missing
+    return status(text), last, missing
 
 
 def same(guest, real):
     if guest == real:
         return True
     return real.startswith('signal ') and guest == f'exit {128 + int(real.split()[1])}'
+
+
+def status(text):
+    """The run's exit status. Guest output need not end in a newline, so it can follow it on the same line."""
+    m = re.search(r'survey-exit: (\d+)\n?\Z', text)
+    return f'exit {m.group(1)}' if m else 'unknown'
 
 
 endings, diffs, rows = collections.Counter(), collections.Counter(), []
@@ -61,7 +65,7 @@ for i, line in enumerate(open(os.path.join(results, 'binaries.tsv')), 1):
         verdict = 'aside'
     elif real is None:
         verdict = 'no native run'
-    elif same(end, real):
+    elif same(end, real) or end == 'trap' and real == 'signal 5' and status(text) == 'exit 133': # a trap of the guest's own
         verdict = 'same'
     elif path in constrained:
         verdict = 'launch constraint'

@@ -361,7 +361,10 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return p.udpSocket(domain == domainSix, a)
 	case (domain == domainInternet || domain == domainSix) && kind == socketRaw && p.uid != 0: // whatever the protocol: as measured of one who is not root
 		return -ePERM
-	case (domain == domainInternet || domain == domainSix) && protocol == 0 && kind != socketRaw: // a kind of socket there is not (measured: 0, 4 to 10, 77, 258, 65538)
+	case (domain == domainInternet || domain == domainSix) && kind == socketRaw: // root's, which a Mac opens
+		p.unimplemented("raw Internet socket", a)
+		return -eNOSYS
+	case (domain == domainInternet || domain == domainSix) && protocol == 0: // a kind of socket there is not (measured: 0, 4 to 10, 77, 258, 65538)
 		return -ePROTONOSUPPORT
 	case domain != domainSystem:
 		// Match real macOS 27.2.1 socket() domain/type answers across 0..45 and out-of-range

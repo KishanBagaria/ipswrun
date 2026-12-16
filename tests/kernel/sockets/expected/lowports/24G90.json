@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "tcp 0.0.0.0: bound\ntcp 127.0.0.1: Permission denied\ntcp ::: bound\ntcp ::1: Permission denied\ntcp ::ffff:0.0.0.0: bound\ntcp ::ffff:127.0.0.1: Permission denied\nudp 0.0.0.0: bound\nudp 127.0.0.1: Permission denied\nudp ::: bound\nudp ::1: Permission denied\nudp ::ffff:127.0.0.1: Permission denied\n",
+  "version": "15.6.1"
+}

@@ -557,6 +557,7 @@ dirstats	tests/kernel/files	macos,ios
 nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 nstatowner	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 localperm	tests/kernel/sockets	macos,ios
+lowports	tests/kernel/sockets	macos,ios
 localdgqueue	tests/kernel/sockets	macos,ios
 proccpu	tests/kernel/proc	macos,ios
 procceiling	tests/kernel/system	macos,ios

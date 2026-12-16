@@ -409,6 +409,9 @@ func (p *Process) tcpWhere(t *tcp, a []uint64, what string) (port uint16, where 
 				}
 				return 0, 0, "", -eADDRNOTAVAIL
 			}
+			if what == "connect" && zone == 0 && !p.m.cfg.Network {
+				return port, toElse, "", 0 // no route to it (tests/kernel/sockets/nowhere.c)
+			}
 			p.unimplemented(what+" of a TCP link-local address outside lo0", a)
 			return 0, 0, "", -eNOSYS
 		case mapped, scope != 0:
@@ -655,6 +658,14 @@ func (p *Process) tcpAutoPort(t *tcp) (uint16, int64) {
 	return port, 0
 }
 
+// portReserved says whether a port is kept from this process at one address, which is EACCES: on
+// macOS those below 1024 are root's, but for a socket of every address of the machine, which
+// whoever makes it may have there, as measured of TCP and UDP (lowports.c).
+// limit(unmeasured): on iOS no port is root's alone, from xnu's source (in_pcbbind, in6_pcbbind)
+func (p *Process) portReserved(port uint16) bool {
+	return port != 0 && port < 1024 && p.uid != 0 && !p.cache.Platform.Embedded()
+}
+
 // tcpBind is bind: to 127.0.0.1 or to every address of the machine (0.0.0.0), at a port or at
 // one of the kernel's choosing (0). As measured: a socket that has a name already is EINVAL,
 // a port that is taken EADDRINUSE (see tcpBindable), and an address that is not the
@@ -677,7 +688,7 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eAFNOSUPPORT
 	case where == toElse, mapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
 		return -eADDRNOTAVAIL
-	case port != 0 && port < 1024 && p.uid != 0 && !wildcard: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
+	case !wildcard && p.portReserved(port):
 		return -eACCES
 	case port == 0:
 		if port, errno = p.tcpAutoPort(t); errno != 0 {

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "tcp 0.0.0.0: bound\ntcp 127.0.0.1: Permission denied\ntcp ::: bound\ntcp ::1: Permission denied\ntcp ::ffff:0.0.0.0: bound\ntcp ::ffff:127.0.0.1: Permission denied\nudp 0.0.0.0: bound\nudp 127.0.0.1: Permission denied\nudp ::: bound\nudp ::1: Permission denied\nudp ::ffff:127.0.0.1: Permission denied\n",
+  "version": "27.2.1"
+}

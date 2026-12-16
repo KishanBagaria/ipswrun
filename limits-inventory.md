@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 774 sites across 130 files |
-| Structured `// limit(...)` annotations | 311 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
+| Structured `// limit(...)` annotations | 312 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -103,7 +103,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
-| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 8 | stopKind |
+| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 10 | stopKind |
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
@@ -176,7 +176,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
-| [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
+| [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/spawnports.go`](emulator/spawnports.go) | 5 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
@@ -608,7 +608,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.partOf` | `unimplemented` | a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: <path> |
 | `Process.removing` | `unimplemented` | the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): <whole> |
 | `Process.renaming` | `unimplemented` | a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents) |
-| `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list or a file's times (common attributes %#x), while the files' changes are watched… |
+| `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (common attributes %#x), while the files' changes are watched… |
 | `Process.unmeasuredChange` | `unimplemented` | <name> while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built |
 | `fseDeviceFD.lseek` | `unimplemented` | lseek of /dev/fsevents to anywhere but where it is |
 | `fseDeviceFD.write` | `unimplemented` | a write to /dev/fsevents, which tells the kernel of changes it is to tell of |
@@ -742,7 +742,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_cred.go</code> (8)</summary>
+<summary><code>emulator/kext_cred.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -752,6 +752,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for |
+| `kextHost.labelEntitlementsList` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as DER |
+| `kextHost.labelEntitlementsList` | `stopKind` | kext host: the kernel made no dictionary of the entitlements of %s's signature |
 | `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
 | `kextHost.unrefCred` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 
@@ -1727,7 +1729,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/sockets.go</code> (8)</summary>
+<summary><code>emulator/sockets.go</code> (9)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1737,6 +1739,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSocket` | `unimplemented` | PF_NDRV/PF_KEY socket |
 | `sysSocket` | `unimplemented` | a socket of the system's domain other than the one for the kernel's events |
 | `sysSocket` | `unimplemented` | domain 34 socket |
+| `sysSocket` | `unimplemented` | raw Internet socket |
 | `sysSocketpair` | `unimplemented` | private VSOCK socketpair with entitlement |
 | `sysSocketpair` | `unimplemented` | privileged raw socketpair |
 
@@ -2213,7 +2216,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
-| `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |
+| `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ICMP FIONREAD follows XNU sb_cc, including sender addresses and control bytes. Native loopback echo replies were unavailable. |
@@ -2315,6 +2318,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | PURGE_ALL follows XNU vm_purgeable.c across guest tasks. Native probes avoid the host-wide purge. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | Privileged policy state follows XNU for ordinary guest tasks. No inherited importance donations or assertion transitions are modeled. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | XNU rejects self-assigned roles and suppression on iOS. Only macOS was measured. |
+| `unmeasured` | [`emulator/tcp.go`](emulator/tcp.go) | on iOS no port is root's alone, from xnu's source (in_pcbbind, in6_pcbbind) |
 | `unmeasured` | [`emulator/tcp.go`](emulator/tcp.go) | root's implicit low TCP ports at listen and connect use the allocator measured for bind, per XNU. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO group selection for recipients other than the writer, and a sender whose effective UID differs from its real UID, follow XNU. |
