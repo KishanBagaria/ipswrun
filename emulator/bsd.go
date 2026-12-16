@@ -2442,17 +2442,21 @@ func (p *Process) pidExists(pid uint32) bool {
 	return pid == launchdPID || p.m.process(pid) != nil
 }
 
-// sysPidSuspend (433), sysPidResume (434), sysPidShutdownSockets (436): pid 0 is EPERM
-// (XNU bsd/kern/kern_proc.c:6198, measured on macOS 27.2.1); missing pid is ESRCH; non-root
-// without entitlement is EPERM; root or entitled calls stop as unimplemented.
+// sysPidSuspend (433), sysPidResume (434), sysPidShutdownSockets (436), as XNU
+// bsd/kern/kern_proc.c:6190, 6420 and 6700 check them: pid 0 is EPERM for suspend and resume
+// (measured on macOS 27.2.1), while pid_shutdown_sockets has no such case and finds pid 0, the
+// kernel's process; a missing pid is ESRCH; a caller that is neither root nor entitled with
+// PROCESS_RESUME_SUSPEND_ENTITLEMENT (bsd/sys/proc.h:621) is EPERM, itself as target included
+// (measured: the MAC policy refuses it after task_for_pid_posix_check passes). Root or entitled
+// calls stop as unimplemented.
 func (p *Process) pidControlAuth(call string, pid uint32, a []uint64) int64 {
-	if pid == 0 {
+	if pid == 0 && call != "pid_shutdown_sockets" {
 		return -ePERM
 	}
-	if !p.pidExists(pid) {
+	if pid != 0 && !p.pidExists(pid) {
 		return -eSRCH
 	}
-	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.MemoryStatus", "com.apple.private.suspend-resume") {
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.process.suspend-resume.any") {
 		return -ePERM
 	}
 	p.unimplemented(call+" as root or entitled", a)

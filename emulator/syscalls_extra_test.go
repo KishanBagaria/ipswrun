@@ -1253,6 +1253,23 @@ func TestTimePrivexecAndPidSyscalls(t *testing.T) {
 			t.Errorf("pid_shutdown_sockets(self, 1) = %d, want -EPERM", got)
 		}
 
+		// Only PROCESS_RESUME_SUSPEND_ENTITLEMENT lets a user past the credential check.
+		p.entitlements = "<plist><dict><key>com.apple.private.MemoryStatus</key><true/></dict></plist>"
+		if got := p.result(t, "pid_suspend", uint64(p.pid)); got != -ePERM {
+			t.Errorf("pid_suspend(self, MemoryStatus) = %d, want -EPERM", got)
+		}
+		p.entitlements = "<plist><dict><key>com.apple.private.process.suspend-resume.any</key><true/></dict></plist>"
+		if _, _, stopped := p.trap(number(t, "pid_suspend"), uint64(p.pid)); stopped == "" {
+			t.Errorf("pid_suspend(self, entitled) did not stop")
+		}
+		if got := p.result(t, "pid_suspend", 0); got != -ePERM {
+			t.Errorf("pid_suspend(0, entitled) = %d, want -EPERM", got)
+		}
+		if _, _, stopped := p.trap(number(t, "pid_shutdown_sockets"), 0, 1); stopped == "" {
+			t.Errorf("pid_shutdown_sockets(0, 1, entitled) did not stop")
+		}
+		p.entitlements = ""
+
 		// settimeofday on iOS and entitled settimeofday/adjtime/ntp_adjtime stop as unimplemented.
 		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
 		if _, _, stopped := p.trap(number(t, "settimeofday"), 0, 0); stopped == "" {
