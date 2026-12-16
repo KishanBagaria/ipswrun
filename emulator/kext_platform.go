@@ -98,34 +98,45 @@ func (k *kextHost) unnamedSecureDT(kern *macho.File) (dt secureDT, alloc uint64,
 	if lookup == 0 {
 		return secureDT{}, 0, false
 	}
+	if dt, ok = secureDTLookup(lookup, k.body(lookup)); !ok {
+		return secureDT{}, 0, false
+	}
+	return dt, alloc, true
+}
+
+// secureDTLookup is what SecureDTLookupEntry's code, at lookup, reads of the device tree's globals.
+func secureDTLookup(lookup uint64, code []uint32) (dt secureDT, ok bool) {
 	var page, global [32]uint64
-	for i, w := range k.body(lookup) {
+	for i, w := range code {
 		pc := lookup + uint64(i*4)
 		rt, rn := w&0x1F, w>>5&0x1F
 		if rd, p, ok := decodeADRP(pc, w); ok {
 			page[rd], global[rd] = p, 0
 			continue
 		}
+		loaded := uint64(0)
 		switch {
 		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0 && dt.initialized == 0: // ldr w
 			dt.initialized = page[rn] + uint64(w>>10&0xFFF)*4
 		case w&0xFFC00000 == 0xF9400000 && page[rn] != 0 && dt.initialized != 0: // ldr x
-			at := page[rn] + uint64(w>>10&0xFFF)*8
-			global[rt] = at
-			if dt.root != 0 && at != dt.root && dt.end == 0 {
-				dt.end = at
+			loaded = page[rn] + uint64(w>>10&0xFFF)*8
+			if dt.root != 0 && loaded != dt.root && dt.end == 0 {
+				dt.end = loaded
 			}
 		case w&0xFFE0FC00 == 0x9A800000 && w>>16&0x1F == 0 && global[rn] != 0 && dt.root == 0: // csel xd, xroot, x0, eq
 			if w>>12&0xF != 0 {
-				return secureDT{}, 0, false
+				return secureDT{}, false
 			}
 			dt.root = global[rn]
 		}
 		if dt.end != 0 {
-			return dt, alloc, true
+			return dt, true
+		}
+		if rt < 31 {
+			page[rt], global[rt] = 0, loaded // the destination holds no page, and a global only as just loaded
 		}
 	}
-	return secureDT{}, 0, false
+	return secureDT{}, false
 }
 
 // findSecureDT finds the kernel's device-tree globals in its own functions: what

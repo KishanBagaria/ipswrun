@@ -6,9 +6,18 @@ import (
 	"testing"
 )
 
-// The calls TXM makes of the page table monitor, from code of the test's own in its place.
+// The calls TXM makes of the page table monitor, from code of the test's own in its place, on
+// the default backend and on Unicorn, where a call that stops the run is answered outside
+// Unicorn's callback.
 func TestTXMCalls(t *testing.T) {
-	p := newProcess(t)
+	t.Run("default", func(t *testing.T) { testTXMCalls(t, newProcess(t)) })
+	t.Run("unicorn", func(t *testing.T) {
+		_, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+		testTXMCalls(t, p)
+	})
+}
+
+func testTXMCalls(t *testing.T, p *Process) {
 	k := newTestKextHost(t, p)
 	const frames, page = txmArenaBase, txmArenaBase + pageSize
 	k.mapZero(txmImageBase, pageSize, protAll)
@@ -91,5 +100,39 @@ func TestNoTXM(t *testing.T) {
 	onMain(func() { k.startCodeSigning(sptmKernel()) })
 	if k.txm != nil || k.txmErr == nil || k.traps[fn] == nil {
 		t.Errorf("txm %v, error %v, trap %v", k.txm, k.txmErr, k.traps[fn])
+	}
+}
+
+// adrp, ldrX and ldrW are the instructions, adrp's page counted from the page it is in.
+func adrp(rd, pages uint32) uint32   { return 0x90000000 | pages&3<<29 | pages>>2<<5 | rd }
+func ldrX(rt, rn, off uint32) uint32 { return 0xF9400000 | off/8<<10 | rn<<5 | rt }
+func ldrW(rt, rn, off uint32) uint32 { return 0xB9400000 | off/4<<10 | rn<<5 | rt }
+
+// What code_signing_init reads of SPTMArgs is read through a register that holds a page: one that
+// held a page and has since been given something else is not taken for it.
+func TestFindSPTMArgs(t *testing.T) {
+	const init = 0x20000
+	at := txmCalls{init: init}
+	at.findSPTMArgs([]uint32{
+		adrp(8, 1),
+		ldrW(9, 8, 4),
+		0xAA0003E8, // mov x8, x0
+		ldrX(9, 8, 0x10), ldrX(10, 9, 0x20), ldrX(11, 10, 0),
+		adrp(12, 2),
+		ldrX(13, 12, 0x58), ldrX(14, 13, 0x40), ldrX(15, 14, 0),
+		0xAA0F03E0, // mov x0, x15
+		0x910023E1, // add x1, sp, #8
+		0x94000004, // bl .+16
+	})
+	if at.args != init+0x2000+0x58 || at.stacksOff != 0x40 || at.physical != init+12*4+16 {
+		t.Errorf("SPTMArgs %#x, its stacks at %#x, the physical address by %#x", at.args, at.stacksOff, at.physical)
+	}
+}
+
+// TXM's addresses are in the trampolines' span, past their pages: an address in the devices' window
+// is a device's register, and one in the kexts' shared memory the devices' memory.
+func TestTXMAddresses(t *testing.T) {
+	if txmImageBase < kextTrampBase+8*pageSize || txmUnset+pageSize<<16 > kextSharedBase {
+		t.Errorf("TXM's image at %#x and what it is not to use at %#x are not between %#x and %#x", txmImageBase, txmUnset, kextTrampBase+8*pageSize, kextSharedBase)
 	}
 }

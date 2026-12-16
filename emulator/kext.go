@@ -57,6 +57,7 @@ const (
 	kextTrapKPI
 	kextTrapInsn
 	kextTrapFault
+	kextTrapTXM // TXM's svc, answered once the engine has stopped: the answer may stop the run, which must not unwind through Unicorn
 )
 
 type kextKPIHandler func(k *kextHost)
@@ -470,10 +471,7 @@ func (h kextHooks) interrupt(number uint32) {
 	case 2: // SVC
 		// The call is the instruction before, on a CPU that has gone past it when it says so.
 		if at := pc - 4; k.txm.contains(at) && k.u32(at)&0xFFE0001F == 0xD4000001 {
-			k.trapKind, k.trapPC, k.trapNextPC = kextTrapInsn, at, pc
-			if k.txmCall(k.u32(at) >> 5 & 0xFFFF) {
-				k.trapKind = kextTrapReturn
-			}
+			k.trapKind, k.trapPC, k.trapNextPC = kextTrapTXM, at, pc
 			k.uc.stop()
 			return
 		}
@@ -1683,6 +1681,12 @@ func (k *kextHost) runFrom(pc uint64) uint64 {
 		case kextTrapReturn:
 			return k.uc.reg(regX0)
 		case kextTrapInsn:
+			pc = k.trapNextPC
+			continue
+		case kextTrapTXM:
+			if k.txmCall(k.u32(k.trapPC) >> 5 & 0xFFFF) {
+				return k.uc.reg(regX0)
+			}
 			pc = k.trapNextPC
 			continue
 		case kextTrapKPI:

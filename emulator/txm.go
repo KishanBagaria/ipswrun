@@ -19,13 +19,15 @@ import (
 // limit(diverge): Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's.
 // limit(diverge): TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0.
 
+// TXM is in the trampolines' span (kextTrampBase to kextSharedBase), of which they take 8 pages:
+// the spans above it, the kexts' shared memory and the devices' window, are wholly theirs.
 const (
-	txmImageBase uint64 = 0x0000_0060_0000_0000
-	txmArenaBase uint64 = 0x0000_0061_0000_0000 // the stacks, tables and boot memory SPTM gives it
+	txmImageBase uint64 = 0x0000_0048_0000_0000
+	txmArenaBase uint64 = 0x0000_0049_0000_0000 // the stacks, tables and boot memory SPTM gives it
 	txmArenaSize uint64 = 4 << 20
 	// txmUnset is not mapped: a field of txmArgs whose meaning is not known points there, at
 	// 64 KiB for each byte of its offset, so that a TXM that uses it stops the run by it.
-	txmUnset uint64 = 0x0000_006F_0000_0000
+	txmUnset uint64 = 0x0000_004F_0000_0000
 
 	txmThreadStacks = 64 // more than the CPUs of any kernel, which takes one for each
 )
@@ -151,7 +153,6 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 	if kernelCall == 0 {
 		return at, errors.New("txm_kernel_call was not found in the kernel")
 	}
-	addX1SP := func(w uint32) bool { return w&0xFFC003FF == 0x910003E1 } // add x1, sp, #n
 	code := k.body(kernelCall)
 	for i := 2; i < len(code); i++ {
 		if code[i]>>26 == 0x25 && addX1SP(code[i-1]) && code[i-2]&0xFFFFFC1F == 0xB9400000 { // ldr w0, [xn]
@@ -189,11 +190,26 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 	if at.init == 0 {
 		return at, errors.New("code_signing_init was not found in the kernel")
 	}
-	// adrp xp; ldr xa, [xp, #SPTMArgs]; ldr xl, [xa, #stacks]; ldr xs, [xl]
+	at.findSPTMArgs(k.body(at.init))
+	if at.args == 0 || at.physical == 0 {
+		return at, errors.New("what code_signing_init reads of SPTMArgs was not found")
+	}
+	if at.configuration = k.codeSigningConfiguration(kern); at.configuration == 0 {
+		return at, errors.New("code_signing_configuration was not found in the kernel")
+	}
+	return at, nil
+}
+
+func addX1SP(w uint32) bool { return w&0xFFC003FF == 0x910003E1 } // add x1, sp, #n
+
+// findSPTMArgs finds, in code_signing_init's code, the global SPTMArgs and where it has the list of
+// TXM's thread stacks (adrp xp; ldr xa, [xp, #SPTMArgs]; ldr xl, [xa, #stacks]; ldr xs, [xl]), and
+// what it asks for each stack's physical address (mov x0, xn and add x1, sp, #n, then bl).
+func (at *txmCalls) findSPTMArgs(code []uint32) {
 	ldr := func(w uint32) (rt, rn uint32, off uint64, ok bool) {
 		return w & 0x1F, w >> 5 & 0x1F, uint64(w>>10&0xFFF) * 8, w&0xFFC00000 == 0xF9400000
 	}
-	code = k.body(at.init)
+	movX0 := func(w uint32) bool { return w&0xFFE0FFFF == 0xAA0003E0 } // mov x0, xn
 	var page [32]uint64
 	for i, w := range code {
 		pc := at.init + uint64(i*4)
@@ -210,20 +226,14 @@ func (k *kextHost) findTXMCalls(kern *macho.File) (txmCalls, error) {
 			}
 		}
 		if w>>26 == 0x25 && i >= 2 && at.physical == 0 {
-			a, b := code[i-1], code[i-2]
-			movX0 := func(w uint32) bool { return w&0xFFE0FFFF == 0xAA0003E0 } // mov x0, xn
-			if addX1SP(a) && movX0(b) || addX1SP(b) && movX0(a) {
+			if a, b := code[i-1], code[i-2]; addX1SP(a) && movX0(b) || addX1SP(b) && movX0(a) {
 				at.physical = blTarget(pc, w)
 			}
 		}
+		if w&0x1F < 31 {
+			page[w&0x1F] = 0 // the destination no longer holds a page
+		}
 	}
-	if at.args == 0 || at.physical == 0 {
-		return at, errors.New("what code_signing_init reads of SPTMArgs was not found")
-	}
-	if at.configuration = k.codeSigningConfiguration(kern); at.configuration == 0 {
-		return at, errors.New("code_signing_configuration was not found in the kernel")
-	}
-	return at, nil
 }
 
 // codeSigningConfiguration is code_signing_configuration, by name or as the function that sets
@@ -294,6 +304,18 @@ func (k *kextHost) loadTXM(raw []byte) error {
 	if start == 0 {
 		return errors.New("the restore image's TXM says nowhere to start")
 	}
+	stackType, ok := txmStackType(raw, f)
+	if !ok {
+		return errors.New("what type of page the restore image's TXM takes as a thread stack was not found in it")
+	}
+	// What SPTM starts TXM with: the TXMs of iOS 18.0, 18.6, 26.0 and 27.2.1 and macOS 27.2.1
+	// read the same of it.
+	pfr0, ok0 := k.uc.idRegister(4, 0)
+	pfr1, ok1 := k.uc.idRegister(4, 1)
+	if !ok0 || !ok1 {
+		return errors.New("the CPU's ID_AA64PFR0_EL1 and ID_AA64PFR1_EL1, which TXM is given, are not known")
+	}
+	var segs []*macho.Segment
 	for _, s := range f.Segments() {
 		if s.Memsz == 0 || s.Name == "__LINKEDIT" {
 			continue
@@ -301,6 +323,10 @@ func (k *kextHost) loadTXM(raw []byte) error {
 		if s.Addr%pageSize != 0 || s.Addr < text.Addr || s.Filesz > s.Memsz || s.Offset+s.Filesz > uint64(len(raw)) {
 			return fmt.Errorf("the restore image's TXM has a segment %s that is not whole", s.Name)
 		}
+		segs = append(segs, s)
+	}
+	// Nothing is mapped until all that could keep TXM from starting is known not to.
+	for _, s := range segs {
 		at, size, prot := s.Addr-text.Addr+txmImageBase, align(s.Memsz, pageSize), uint32(3)
 		if s.Prot&4 != 0 {
 			prot = protAll
@@ -308,10 +334,6 @@ func (k *kextHost) loadTXM(raw []byte) error {
 		k.mapZero(at, size, prot)
 		k.write(at, raw[s.Offset:s.Offset+s.Filesz])
 		t.hi = max(t.hi, at+size)
-	}
-	stackType, ok := txmStackType(raw, f)
-	if !ok {
-		return errors.New("what type of page the restore image's TXM takes as a thread stack was not found in it")
 	}
 	k.mapZero(txmArenaBase, txmArenaSize, 3)
 	next := txmArenaBase
@@ -333,15 +355,6 @@ func (k *kextHost) loadTXM(raw []byte) error {
 		k.write(t.stacks+i*8, le64(at))
 		k.write(t.frame(at)+2, []byte{stackType})
 	}
-	k.txm = t
-
-	// What SPTM starts TXM with: the TXMs of iOS 18.0, 18.6, 26.0 and 27.2.1 and macOS 27.2.1
-	// read the same of it.
-	pfr0, ok0 := k.uc.idRegister(4, 0)
-	pfr1, ok1 := k.uc.idRegister(4, 1)
-	if !ok0 || !ok1 {
-		return errors.New("the CPU's ID_AA64PFR0_EL1 and ID_AA64PFR1_EL1, which TXM is given, are not known")
-	}
 	for off := uint64(0); off < 0x200; off += 8 {
 		k.write(args+off, le64(txmUnset+off<<16))
 	}
@@ -361,6 +374,7 @@ func (k *kextHost) loadTXM(raw []byte) error {
 	k.write(lib+0x60, le32(0))                                       // how many ranges of device registers
 	k.write(ranges, le32(1))
 	k.write(ranges+16, le64(txmArenaBase, txmArenaBase, txmArenaSize/pageSize))
+	k.txm = t
 	k.call(start, args)
 	return nil
 }
