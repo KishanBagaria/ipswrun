@@ -5768,8 +5768,16 @@ func (p *Process) mountedVolume(v volume) volume {
 	case "/":
 		v.device, v.name, v.uuid = p.m.restoreRoot.device, p.m.restoreRoot.name, p.m.restoreRoot.uuid
 	case dataMount, preboot:
-		// limit(unmeasured): XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Data and Preboot have no media on the restore system disk. This case was not measured on APFS.
-		v.device = ""
+		added := p.m.restoreData
+		if v.mount == preboot {
+			added = p.m.restorePreboot
+		}
+		if added == nil {
+			// limit(unmeasured): XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Without an identity no Data or Preboot volume is added to the restore system disk, and they have no media. This case was not measured on APFS.
+			v.device = ""
+			break
+		}
+		v.device, v.uuid = added.device, added.uuid
 	}
 	return v
 }

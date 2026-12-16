@@ -143,8 +143,11 @@ func kpiVnodeOpen(k *kextHost) {
 	if v == nil {
 		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): the kernel has no files of its own here but the disks' device nodes\n%s", path, mode, k.backtrace())
 	}
-	if mode&^3 != 0 {
-		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): only an open to read or write is known\n%s", path, mode, k.backtrace())
+	// FREAD and FWRITE, and O_SHLOCK and O_EXLOCK, which vn_open_auth hands the device's own
+	// open as they are (it is open1, for a descriptor, that takes the lock they ask for).
+	const fread, fwrite, oShlock, oExlock = 0x1, 0x2, 0x10, 0x20
+	if mode&^(fread|fwrite|oShlock|oExlock) != 0 {
+		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): only an open to read or write, with a lock or not, is known\n%s", path, mode, k.backtrace())
 	}
 	if err := k.openDevice(v, mode, ctx); err != 0 {
 		k.setX(0, err)
@@ -442,15 +445,30 @@ func (k *kextHost) mediaString(obj uint64, key string) string {
 	return k.cstr(k.call(str, v))
 }
 
-// bindRestoreRoot finds the exact volume that supplies the guest files.
-// The container also publishes a UUID and can share the volume's size.
+// bindRestoreRoot finds the exact volume that supplies the guest files, and the media of the
+// volumes added beside it, each by its UUID. The container also publishes a UUID and can share
+// the volume's size.
 func (m *Machine) bindRestoreRoot() {
 	root := m.restoreRoot
 	if root.device != "" {
 		return
 	} // Retrying a failed executable load.
+	names := map[*volume]string{}
+	for _, v := range []*volume{root, m.restorePreboot, m.restoreData} {
+		if v != nil {
+			names[v] = m.restoreMedium(v)
+		}
+	}
+	m.kext.secureBSDRoot(names[root])
+	for v, name := range names {
+		v.device = "/dev/" + name
+	}
+}
+
+// restoreMedium is the BSD name of the one IOMedia of the restore disk's volume v.
+func (m *Machine) restoreMedium(v *volume) string {
 	var device string
-	want := uuidText([]byte(root.uuid))
+	want := uuidText([]byte(v.uuid))
 	for _, service := range m.matchKextService(nil, "IOMedia") {
 		s := service.(kextService)
 		if !strings.EqualFold(s.k.mediaString(s.obj, "UUID"), want) {
@@ -465,6 +483,5 @@ func (m *Machine) bindRestoreRoot() {
 	if device == "" {
 		stopKind(StopUnimplemented, "no IOMedia for restore volume %s", want)
 	}
-	m.kext.secureBSDRoot(device)
-	root.device = "/dev/" + device
+	return device
 }

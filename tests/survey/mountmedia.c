@@ -1,6 +1,8 @@
 // Build with clang -framework DiskArbitration -framework IOKit -framework CoreFoundation -o mountmedia tests/survey/mountmedia.c
 // Run natively or with --device VirtualMac2,1 --restore-disk --identity --root
-// macOS 27.2.1 native and VirtualMac root: media=1 uuidMatch=1 description=1
+// macOS 27.2.1 native and VirtualMac with --identity: media=1 uuidMatch=1 description=1 for each,
+// role=Data and role=Preboot for theirs; / is role=System on VirtualMac, whose restore disk has no
+// snapshot, and of no role natively, where it is the sealed snapshot (macOS 27.3)
 #include <CoreFoundation/CoreFoundation.h>
 #include <DiskArbitration/DiskArbitration.h>
 #include <IOKit/IOKitLib.h>
@@ -33,7 +35,15 @@ static int check(DASessionRef session, const char *path) {
 	io_service_t media = disk ? DADiskCopyIOMedia(disk) : 0;
 	CFDictionaryRef description = disk ? DADiskCopyDescription(disk) : NULL;
 	int matched = 0;
+	char role[64] = "";
 	if (media) {
+		CFTypeRef roles = IORegistryEntryCreateCFProperty(media, CFSTR("Role"), NULL, 0);
+		if (roles && CFGetTypeID(roles) == CFArrayGetTypeID() && CFArrayGetCount(roles) > 0) {
+			CFStringRef first = CFArrayGetValueAtIndex(roles, 0);
+			if (CFGetTypeID(first) == CFStringGetTypeID())
+				CFStringGetCString(first, role, sizeof role, kCFStringEncodingUTF8);
+		}
+		if (roles) CFRelease(roles);
 		CFStringRef prop = IORegistryEntryCreateCFProperty(media, CFSTR("UUID"), NULL, 0);
 		if (prop && CFGetTypeID(prop) == CFStringGetTypeID()) {
 			CFUUIDRef id = CFUUIDCreateFromString(NULL, prop);
@@ -46,7 +56,7 @@ static int check(DASessionRef session, const char *path) {
 		if (prop) CFRelease(prop);
 		IOObjectRelease(media);
 	}
-	printf("%s from=%s media=%d uuidMatch=%d description=%d\n", path, device, !!media, matched, !!description);
+	printf("%s from=%s media=%d uuidMatch=%d description=%d role=%s\n", path, device, !!media, matched, !!description, role);
 	int failed = *device ? (!matched || !description) : (media != 0 || !strcmp(path, "/"));
 	if (description) CFRelease(description);
 	if (disk) CFRelease(disk);

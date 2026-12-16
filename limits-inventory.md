@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 774 sites across 130 files |
-| Structured `// limit(...)` annotations | 305 |
+| Structured `// limit(...)` annotations | 310 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -51,7 +51,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `kernelPort` | [`emulator/kernelports.go`](emulator/kernelports.go) | `419`, `420`, `4005`, `4010` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
 | `kextRegistryIterator` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
-| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2813`, `2814`, `2816`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2882`, `2885`, `2888`, `2889` |
+| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2813`, `2814`, `2816`, `2826`, `2828`, `2829`, `2830`, `2832`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2882`, `2885`, `2888`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
 | `powerPlaneRoot` | [`emulator/kext_identity.go`](emulator/kext_identity.go) | `2800`, `2801`, `2812`, `2889` |
 | `powerRoot` | [`emulator/power.go`](emulator/power.go) | `2800`, `2801`, `2810`, `2812`, `2816`, `2826`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2888`, `2889` |
@@ -964,8 +964,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.bindRestoreRoot` | `stopKind` | no IOMedia for restore volume |
-| `Machine.bindRestoreRoot` | `stopKind` | restore volume %s has no unique BSD device |
+| `Machine.restoreMedium` | `stopKind` | no IOMedia for restore volume |
+| `Machine.restoreMedium` | `stopKind` | restore volume %s has no unique BSD device |
 | `kextHost.contextProc` | `stopKind` | kext host: a device is opened or asked for a context of the kernel's own making (%#x) |
 | `kextHost.deviceNode` | `stopKind` | kext host: cannot read the disk device number |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch |
@@ -975,7 +975,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.mediaString` | `stopKind` | kext host: cannot read disk string |
 | `kextHost.vnodeAt` | `stopKind` | kext %s of %#x, which is not a vnode the host made |
 | `kpiVnodeLookup` | `stopKind` | kext vnode_lookup(%q, flags %#x): the kernel has no files of its own here but the disks' device nodes |
-| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): only an open to read or write is known |
+| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): only an open to read or write, with a lock or not, is known |
 | `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): the kernel has no files of its own here but the disks' device nodes |
 
 </details>
@@ -2042,6 +2042,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/build.go`](emulator/build.go) | Preboot contains only the cryptex graft and files created by the guest. Other boot-generated contents are absent. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | the Data and Preboot volumes added to the restore disk are empty: the guest's files on them are the host's (Run.Data), not in their blocks; a Mac's Recovery, Update and VM volumes are not added, so Data is disk1s3, not the disk3s5 of a Mac. |
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
@@ -2168,6 +2169,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
 | `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
+| `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a build's trailing letter (26A5288a) has no place in a key's OS version and is left out. |
+| `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a volume group is its volumes' apfs_volume_group_id, which macOS 27.3's APFS reads back as one (diskutil apfs listVolumeGroups); whether Apple's tools set more in either superblock when they make one was not read, as making one needs root. |
+| `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | the fields after apfs_superblock_t's reserved_oid are as newfs_apfs of macOS 27.3 writes them in an empty volume of each role, not as the release's own; what they are is not known. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS thresholds use the levels read on a Mac's system and data volumes. iOS volume status assumes the same thresholds. Setter ordering follows APFS and was not changed on the host. |
@@ -2184,6 +2188,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | a newly installed Mac's Preboot and Data volumes are taken to be made by the release's own newfs_apfs, named with its apfs.fs SourceVersion as newfs_apfs of macOS 27.3 names itself; an installed virtual Mac's were not read. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
@@ -2201,7 +2206,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Preboot write access as root was not measured. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
-| `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Data and Preboot have no media on the restore system disk. This case was not measured on APFS. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Without an identity no Data or Preboot volume is added to the restore system disk, and they have no media. This case was not measured on APFS. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
@@ -2548,5 +2553,5 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | `everyday` | `differs` | `ps \| wc -l` | ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells |
 | `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks a name server, and there is none to reach: no network beyond the machine |
 | `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. |
-| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output, even on VirtualMac with the read-only restore disk. |
+| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start, and the run has no media but on VirtualMac with --restore-disk. |
 

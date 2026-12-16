@@ -4714,6 +4714,28 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migCode(ioReturnBadArgument), true
 	case 2800: // io_object_get_class
 		return migName(s.class), true
+	case 2832: // io_service_wait_quiet
+		// The kernel waits until the service is not busy, or the time given is up
+		// (IOService::waitQuietWithOptions): one that is not busy is quiet at once. Waiting for
+		// one that is is not done here, and is left to the caller of an unhandled request.
+		r.u32() // the time to wait: seconds,
+		r.u32() // and nanoseconds
+		if r.failed || r.at != len(body) {
+			return migCode(migBadArguments), true
+		}
+		busy := s.k.virtualMethod(s.obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
+		if busy == 0 {
+			return migReply{}, false
+		}
+		prev := s.k.caller
+		s.k.caller = p
+		state := s.k.call(busy, s.obj)
+		s.k.caller = prev
+		if state != 0 {
+			p.note("  IOKit wait for %s to be quiet, which is busy (%d)", s.class, state)
+			return migReply{}, false
+		}
+		return migCode(0), true
 	case 2882: // io_service_match_property_table_bin
 		data := r.bytes(int(r.u32()))
 		if r.failed || len(data) > ioInbandMax || r.at != len(body) {

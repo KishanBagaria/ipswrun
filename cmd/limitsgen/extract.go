@@ -87,7 +87,7 @@ func Extract(root string) (*Inventory, error) {
 	migSeen := map[int64]string{}
 	objectMIGMap := map[string]*ObjectMIGGroup{}
 
-	// First pass: parse all non-test Go files under cmd/, dyldcache/, emulator/, rangefs/.
+	// First pass: parse all non-test Go files under apfsdisk/, cmd/, dyldcache/, emulator/, rangefs/.
 	type parsedFile struct {
 		rel  string
 		file *ast.File
@@ -96,7 +96,7 @@ func Extract(root string) (*Inventory, error) {
 	var parsed []parsedFile
 	fset := token.NewFileSet()
 
-	scanDirs := []string{"cmd", "dyldcache", "emulator", "rangefs"}
+	scanDirs := []string{"apfsdisk", "cmd", "dyldcache", "emulator", "rangefs"}
 	for _, dir := range scanDirs {
 		base := filepath.Join(root, dir)
 		if _, err := os.Stat(base); err != nil {

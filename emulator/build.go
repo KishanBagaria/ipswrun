@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KishanBagaria/ipswrun/apfsdisk"
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"github.com/KishanBagaria/ipswrun/rangefs"
 	"github.com/blacktop/go-plist"
@@ -874,6 +875,13 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 		removeOverlay()
 		return nil, err
 	}
+	var added []*volume
+	if disk != nil && identity != nil {
+		if disk, added, err = addRestoreVolumes(image, disk, identity); err != nil {
+			removeOverlay()
+			return nil, fmt.Errorf("restore disk: %w", err)
+		}
+	}
 	cfg := pb.machineConfig(image, run, mounts)
 	cfg.Identity = identity
 	cfg.RestoreDisk = disk
@@ -887,7 +895,70 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 	}
 	*pb.overrides = m.overrides
 	m.restoreRoot = root
+	if added != nil {
+		m.restorePreboot, m.restoreData = added[0], added[1]
+	}
 	return m, nil
+}
+
+// apfsVersionPlist says which release of APFS's tools a system has (its SourceVersion).
+const apfsVersionPlist = "/System/Library/Filesystems/apfs.fs/Contents/version.plist"
+
+// addRestoreVolumes adds to the restore image's system disk a Preboot and a Data volume, empty,
+// as a newly installed Mac has them beside its system volume in one container: the Data volume
+// of the system's group, both of the device's identity, made when it says. The image is left as
+// it is; the volumes' blocks are in memory. It gives back the disk, and the Preboot and Data
+// volumes, which are bound to their media with the root.
+// limit(diverge): the Data and Preboot volumes added to the restore disk are empty: the guest's files on them are the host's (Run.Data), not in their blocks; a Mac's Recovery, Update and VM volumes are not added, so Data is disk1s3, not the disk3s5 of a Mac.
+func addRestoreVolumes(image *rangefs.Image, disk *io.SectionReader, id *Identity) (*io.SectionReader, []*volume, error) {
+	group, prebootID := parseUUID(id.BootUUID), parseUUID(id.PrebootUUID)
+	if group == nil || prebootID == nil {
+		return nil, nil, errors.New("the identity has no boot-uuid or preboot-uuid")
+	}
+	key, err := apfsdisk.KeyOSVersion(image.Build())
+	if err != nil {
+		return nil, nil, err
+	}
+	f := apfsdisk.Format{KeyOSVersion: key, Time: time.Unix(0, id.Formatted)}
+	copy(f.Group[:], group)
+	// limit(unmeasured): a newly installed Mac's Preboot and Data volumes are taken to be made by the release's own newfs_apfs, named with its apfs.fs SourceVersion as newfs_apfs of macOS 27.3 names itself; an installed virtual Mac's were not read.
+	if file, err := image.Open(rangefs.FileSystem, apfsVersionPlist); err == nil && file != nil {
+		data, err := file.ReadAll()
+		var v struct{ SourceVersion string }
+		if err == nil {
+			_, err = plist.Unmarshal(data, &v)
+		}
+		if version, ok := sourceVersion(v.SourceVersion); err == nil && ok {
+			f.By = "newfs_apfs (" + version + ")"
+		}
+	}
+	vols := []apfsdisk.Volume{{Name: "Preboot", Role: apfsdisk.RolePreboot}, {Name: "Data", Role: apfsdisk.RoleData, InGroup: true}}
+	copy(vols[0].UUID[:], prebootID)
+	copy(vols[1].UUID[:], group)
+	d, _, err := apfsdisk.AddVolumes(disk, disk.Size(), f, vols)
+	if err != nil {
+		return nil, nil, err
+	}
+	pv, dv := volumeOf(preboot), dataFiles
+	pv.device, pv.uuid = "", string(vols[0].UUID[:])
+	dv.device, dv.uuid = "", string(vols[1].UUID[:])
+	return io.NewSectionReader(d, 0, d.Size()), []*volume{&pv, &dv}, nil
+}
+
+// sourceVersion is a project's version from its SourceVersion, whose digits are its five parts
+// with three digits for each but the first (3288060011000001 is 3288.60.11.0.1).
+func sourceVersion(s string) (string, bool) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || len(s) < 13 {
+		return "", false
+	}
+	parts := make([]string, 5)
+	for i := 4; i > 0; i-- {
+		parts[i] = strconv.FormatUint(n%1000, 10)
+		n /= 1000
+	}
+	parts[0] = strconv.FormatUint(n, 10)
+	return strings.Join(parts, "."), true
 }
 
 func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {

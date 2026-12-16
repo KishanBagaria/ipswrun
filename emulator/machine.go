@@ -26,7 +26,11 @@ type Machine struct {
 	dyld        []byte      // the build's dyld, as the emulated CPU runs it
 	mounts      []mounted   // the home among them; longest guest path first
 	restoreRoot *volume     // selected system APFS volume, bound to its IOMedia before starting jobs
-	procs       []*Process
+	// The Preboot and Data volumes added to the restore disk (addRestoreVolumes), bound with the
+	// root; nil when none were.
+	restorePreboot, restoreData *volume
+
+	procs []*Process
 	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
 	dumpAsked atomic.Bool
 	// The pages of a shared cache that a process has read from the build (see cachePages).

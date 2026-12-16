@@ -4351,7 +4351,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			// apfs-preboot-uuid, by xnu's source), which of a Mac is the group of volumes its
 			// system is of, and that the number of its data volume, as measured on macOS 27.2.1
 			// and in a virtual Mac. Of iOS it was not measured, and is left out.
-			u := []byte(dataFiles.uuid)
+			u := []byte(p.mountedVolume(dataFiles).uuid)
 			boot := strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:16]))
 			p.sysctls["kern.bootuuid"], p.sysctls["kern.apfsprebootuuid"] = boot, boot
 		}

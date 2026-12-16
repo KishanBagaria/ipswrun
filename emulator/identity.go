@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Identity is what makes a device itself and no other, which no restore image has: its serial
@@ -28,6 +29,11 @@ type Identity struct {
 	// MACs are its network addresses, by the name of the property of /chosen the boot loader
 	// puts each in (mac-address-wifi0), as many as a device of its kind has (macForm).
 	MACs map[string][]byte
+	// PrebootUUID is its Preboot volume's, and Formatted when its volumes were made (Unix
+	// nanoseconds), for the volumes added to the restore image's disk (the data volume's UUID
+	// is BootUUID, which a Mac's group of volumes takes from it: measured on macOS 27.3).
+	PrebootUUID string
+	Formatted   int64
 }
 
 // identityFile is where in the data volume's directory its identity is kept.
@@ -56,7 +62,10 @@ func DataIdentity(dir, model string) (Identity, error) {
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			return Identity{}, err
 		}
-		return id, keepMACs(path, &id, model)
+		if err := keepMACs(path, &id, model); err != nil {
+			return Identity{}, err
+		}
+		return id, keepVolumes(path, &id)
 	}
 	if err != nil {
 		return Identity{}, err
@@ -79,6 +88,17 @@ func DataIdentity(dir, model string) (Identity, error) {
 			id.BoardSerial = value
 		case "boot-uuid":
 			id.BootUUID = value
+		case "preboot-uuid":
+			if parseUUID(value) == nil {
+				return Identity{}, fmt.Errorf("%s: preboot-uuid: not a UUID", path)
+			}
+			id.PrebootUUID = value
+		case "volumes-formatted":
+			ns, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || ns <= 0 {
+				return Identity{}, fmt.Errorf("%s: volumes-formatted: not a time in nanoseconds", path)
+			}
+			id.Formatted = ns
 		case "unique-chip-id":
 			if id.ECID, err = strconv.ParseUint(value, 0, 64); err != nil {
 				return Identity{}, fmt.Errorf("%s: unique-chip-id: %v", path, err)
@@ -88,7 +108,40 @@ func DataIdentity(dir, model string) (Identity, error) {
 	if len(id.Serial) == 0 || len(id.Serial) > 31 || len(id.BoardSerial) == 0 || len(id.BoardSerial) > 31 || id.ECID == 0 || parseUUID(id.BootUUID) == nil {
 		return Identity{}, fmt.Errorf("%s: a serial-number, an mlb-serial-number (each at most 31 letters), a unique-chip-id and a boot-uuid are wanted", path)
 	}
-	return id, keepMACs(path, &id, model)
+	if err := keepMACs(path, &id, model); err != nil {
+		return Identity{}, err
+	}
+	return id, keepVolumes(path, &id)
+}
+
+// keepVolumes gives the identity kept at path a Preboot volume's UUID and the time its
+// volumes were made, if it has none, and keeps them with it.
+func keepVolumes(path string, id *Identity) error {
+	var lines string
+	if id.PrebootUUID == "" {
+		u, err := newUUID()
+		if err != nil {
+			return err
+		}
+		id.PrebootUUID = u
+		lines += "preboot-uuid " + u + "\n"
+	}
+	if id.Formatted == 0 {
+		id.Formatted = time.Now().UnixNano()
+		lines += fmt.Sprintf("volumes-formatted %d\n", id.Formatted)
+	}
+	if lines == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(lines); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // keepMACs gives the identity kept at path the network addresses a device of the model has, if
@@ -181,13 +234,22 @@ func newIdentity() (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	var u [16]byte
-	if _, err := rand.Read(u[:]); err != nil {
+	boot, err := newUUID()
+	if err != nil {
 		return Identity{}, err
 	}
-	u[6] = u[6]&0x0F | 0x40 // random (version 4), as APFS makes them
+	return Identity{Serial: serial, BoardSerial: board, ECID: 1<<52 | ecid.Uint64(), BootUUID: boot}, nil
+}
+
+// newUUID is a random UUID (version 4), as APFS makes a volume's.
+func newUUID() (string, error) {
+	var u [16]byte
+	if _, err := rand.Read(u[:]); err != nil {
+		return "", err
+	}
+	u[6] = u[6]&0x0F | 0x40
 	u[8] = u[8]&0x3F | 0x80
-	return Identity{Serial: serial, BoardSerial: board, ECID: 1<<52 | ecid.Uint64(), BootUUID: uuidText(u[:])}, nil
+	return uuidText(u[:]), nil
 }
 
 // uuidText is a UUID as the kernel writes one: in capitals, with dashes.

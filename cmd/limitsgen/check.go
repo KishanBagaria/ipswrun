@@ -13,7 +13,7 @@ import (
 var (
 	mdLinkRe    = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
 	htmlIDRe    = regexp.MustCompile(`<a\s+id="([^"]+)"`)
-	codePathRe  = regexp.MustCompile("`((?:emulator|rangefs|dyldcache|cmd|tests|examples)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)`")
+	codePathRe  = regexp.MustCompile("`((?:apfsdisk|emulator|rangefs|dyldcache|cmd|tests|examples)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)`")
 	cmdCountRe  = regexp.MustCompile(`(\d+)\s+of\s+(\d+)\s+commands\s+in\s+\[tests/commands\]`)
 	slugStripRe = regexp.MustCompile(`[^a-z0-9 _-]`)
 )

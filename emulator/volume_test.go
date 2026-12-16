@@ -83,6 +83,61 @@ func TestRestoreRootMounts(t *testing.T) {
 	}
 }
 
+// TestRestoreAddedVolumes checks that the Preboot and Data volumes added to the restore disk
+// name their own devices and UUIDs to statfs and the volume's attributes, as the root does.
+func TestRestoreAddedVolumes(t *testing.T) {
+	p := testMountsProcess(t, "", nil)
+	root, pv, dv := volumeOf("/"), volumeOf(preboot), dataFiles
+	root.uuid, root.device = "0123456789abcdef", "/dev/disk1s1"
+	pv.uuid, pv.device = "preboot uuid    ", "/dev/disk1s2"
+	dv.uuid, dv.device = "data volume uuid", "/dev/disk1s3"
+	p.m.restoreRoot, p.m.restorePreboot, p.m.restoreData = &root, &pv, &dv
+	for path, want := range map[string]volume{"/": root, preboot: pv, dataMount: dv, dataMount + "/Users": dv} {
+		got := p.volumeAt(path)
+		if got.device != want.device || got.uuid != want.uuid {
+			t.Errorf("%s: device %q uuid %q, want %q %q", path, got.device, got.uuid, want.device, want.uuid)
+		}
+		b := p.statfsAt(path)
+		if string(b[1112:1112+len(want.device)+1]) != want.device+"\x00" {
+			t.Errorf("%s: statfs mount source is not %s", path, want.device)
+		}
+	}
+	for _, v := range p.mounted() {
+		if v.mount != "/dev" && v.device == "" {
+			t.Errorf("getfsstat lists %s with no device", v.mount)
+		}
+	}
+}
+
+func TestSourceVersion(t *testing.T) {
+	// apfs.fs's version.plist of macOS 27.3, whose newfs_apfs says it is 3288.60.11.0.1.
+	if v, ok := sourceVersion("3288060011000001"); !ok || v != "3288.60.11.0.1" {
+		t.Fatalf("%q, %v", v, ok)
+	}
+	for _, bad := range []string{"", "12", "x288060011000001"} {
+		if _, ok := sourceVersion(bad); ok {
+			t.Errorf("%q taken for a version", bad)
+		}
+	}
+}
+
+// TestIdentityVolumes checks that an identity is given a Preboot volume's UUID and the time
+// its volumes were made once, and keeps them.
+func TestIdentityVolumes(t *testing.T) {
+	dir := t.TempDir()
+	first, err := DataIdentity(dir, "VirtualMac2,1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parseUUID(first.PrebootUUID) == nil || first.PrebootUUID == first.BootUUID || first.Formatted == 0 {
+		t.Fatalf("identity %+v", first)
+	}
+	again, err := DataIdentity(dir, "VirtualMac2,1")
+	if err != nil || again.PrebootUUID != first.PrebootUUID || again.Formatted != first.Formatted {
+		t.Fatalf("kept %+v, %v; made %+v", again, err, first)
+	}
+}
+
 func TestFirmlinkNames(t *testing.T) {
 	host := t.TempDir()
 	p := testMountsProcess(t, "", []Mount{
