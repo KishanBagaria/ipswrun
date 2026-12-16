@@ -4995,7 +4995,7 @@ func (s *strippedIdx) resolveROZoneCalls() {
 		base := s.afterBTI(fn)
 		for i := uint64(4); i <= 56 && s.mapped4(base+i+8); i += 4 {
 			w := s.u32(base + i)
-			if w == 0xD503237F || isReturnInsn(w) {
+			if isPrologueStart(w) || isReturnInsn(w) {
 				break
 			}
 			if i == 16 && w == 0xB100045F { // cmn x2, #1

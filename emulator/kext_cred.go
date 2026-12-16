@@ -133,7 +133,7 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 		return 0
 	}
 	if with == 0 || slot == 0 {
-		if k.isIOS { // k.stripped is not kept in a snapshot
+		if k.isIOS {
 			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements was not found in a kernel without names, and %s's are asked for", p.name)
 		}
 		return 0

@@ -23,46 +23,40 @@ func checkSymbols(t *testing.T, k *kextHost, want map[string]uint64) {
 	}
 }
 
+// Each function begins with its pacibsp, and then with a bti c before it.
 func TestStrippedROZoneCalls(t *testing.T) {
-	for _, bti := range []bool{false, true} {
-		testStrippedROZoneCalls(t, bti)
-	}
-}
-
-// testStrippedROZoneCalls has each function begin with a bti c before its pacibsp where bti.
-func testStrippedROZoneCalls(t *testing.T, bti bool) {
-	k := newTestKextHost(t, newProcess(t))
-	onMain(func() {
-		const (
-			page  = kextImageBase + 0x80000
-			alloc = page + 0x100
-			free  = page + 0x200
-			set   = page + 0x300
-			other = page + 0x400 // indexes by its second argument
-			mut   = page + 0x500
-			clear = page + 0x600
-			ext   = page + 0x700
-		)
-		k.mapZero(page, pageSize, protAll)
-		// pacibsp; umaddl x0, w0, w9, x8; ldr x1, [x0, #8]; bl zalloc_ext; ret
-		k.write(alloc, le32(0xD503237F, 0x9BA92000, 0xF9400401, blTo(alloc+12, ext), 0xD65F03C0))
-		// pacibsp; umaddl x20, w0, w9, x8; ldr x21, [x20, #8]; bl zalloc_ro_clear; bl zfree_ext; ret
-		k.write(free, le32(0xD503237F, 0x9BA92014, 0xF9400695, blTo(free+12, clear), blTo(free+16, ext), 0xD65F03C0))
-		// pacibsp; nop (3); cmn x2, #1; mov w4, #8; bl zalloc_ro_mut; ret
-		k.write(set, le32(0xD503237F, 0xD503201F, 0xD503201F, 0xD503201F, 0xB100045F, 0x52800104, blTo(set+24, mut), 0xD65F03C0))
-		k.write(other, le32(0xD503237F, 0x9BA92020, 0xF9400401, blTo(other+12, ext), 0xD65F03C0))
-		start := func(fn uint64) uint64 { return fn }
-		if bti {
-			start = func(fn uint64) uint64 { return fn - 4 }
-			for _, fn := range []uint64{alloc, free, set, other} {
-				k.write(fn-4, le32(0xD503245F))
+	for _, off := range []uint64{0, 4} {
+		k := newTestKextHost(t, newProcess(t))
+		onMain(func() {
+			const (
+				page  = kextImageBase + 0x80000
+				alloc = page + 0x100
+				free  = page + 0x200
+				set   = page + 0x300
+				other = page + 0x400 // indexes by its second argument
+				mut   = page + 0x500
+				clear = page + 0x600
+				ext   = page + 0x700
+			)
+			k.mapZero(page, pageSize, protAll)
+			// pacibsp; umaddl x0, w0, w9, x8; ldr x1, [x0, #8]; bl zalloc_ext; ret
+			k.write(alloc, le32(0xD503237F, 0x9BA92000, 0xF9400401, blTo(alloc+12, ext), 0xD65F03C0))
+			// pacibsp; umaddl x20, w0, w9, x8; ldr x21, [x20, #8]; bl zalloc_ro_clear; bl zfree_ext; ret
+			k.write(free, le32(0xD503237F, 0x9BA92014, 0xF9400695, blTo(free+12, clear), blTo(free+16, ext), 0xD65F03C0))
+			// pacibsp; nop (3); cmn x2, #1; mov w4, #8; bl zalloc_ro_mut; ret
+			k.write(set, le32(0xD503237F, 0xD503201F, 0xD503201F, 0xD503201F, 0xB100045F, 0x52800104, blTo(set+24, mut), 0xD65F03C0))
+			k.write(other, le32(0xD503237F, 0x9BA92020, 0xF9400401, blTo(other+12, ext), 0xD65F03C0))
+			if off != 0 {
+				for _, fn := range []uint64{alloc, free, set, other} {
+					k.write(fn-off, le32(0xD503245F))
+				}
 			}
-		}
-		strippedTestIdx(k, page, start(alloc), start(free), start(set), start(other)).resolveROZoneCalls()
-		checkSymbols(t, k, map[string]uint64{
-			"_zalloc_ro": start(alloc), "_zfree_ro": start(free), "_zalloc_ro_clear": clear, "_zalloc_ro_mut": mut, "_mac_label_set": start(set),
+			strippedTestIdx(k, page, alloc-off, free-off, set-off, other-off).resolveROZoneCalls()
+			checkSymbols(t, k, map[string]uint64{
+				"_zalloc_ro": alloc - off, "_zfree_ro": free - off, "_zalloc_ro_clear": clear, "_zalloc_ro_mut": mut, "_mac_label_set": set - off,
+			})
 		})
-	})
+	}
 }
 
 func TestStrippedROZoneCallsAmbiguous(t *testing.T) {

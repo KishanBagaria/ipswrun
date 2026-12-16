@@ -538,12 +538,14 @@ func (k *kextHost) installKPITraps() error {
 	}
 	// A kernel with names runs its own work loops, event sources and command gates, on threads
 	// of the host's. limit(diverge): in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread.
-	if k.stripped != nil {
+	if k.isIOS {
 		k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
 		k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
 		k.patchAny([]string{"__ZN10IOWorkLoop19signalWorkAvailableEv"}, kpiWorkLoopSignal)
 		k.patchAny([]string{"__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateAlloc)
 		k.patchAny([]string{"__ZN13IOCommandGate4initEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateInit)
+		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
+		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
 	}
 	if !k.bootsIOKit() {
 		if fn := k.symByName["__ZNK11IOResources11getWorkLoopEv"]; fn != 0 {
@@ -552,10 +554,6 @@ func (k *kextHost) installKPITraps() error {
 		k.patchSymbol("__ZN9IOService15getPMRootDomainEv", kpiGetPMRootDomain)
 		k.patchSymbol("_registerSleepWakeInterest", kpiRegisterSleepWakeInterest)
 		k.patchSymbol("_registerPrioritySleepWakeInterest", kpiRegisterPrioritySleepWakeInterest)
-	}
-	if k.stripped != nil {
-		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
-		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
 	}
 	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
@@ -4029,12 +4027,6 @@ func kpiWorkLoopAlloc(k *kextHost) {
 	k.setX(0, obj)
 }
 
-// Of IOKit/IOReturn.h.
-const (
-	kIOReturnBadArgument = 0xE00002C2
-	kIOReturnNotReady    = 0xE00002D8
-)
-
 type kextCmdGate struct {
 	owner  uint64
 	action uint64
@@ -4078,10 +4070,10 @@ func (k *kextHost) runGated(gate kextCmdGate, action uint64, args ...uint64) {
 	closes, opens := k.symByName["__ZN10IOWorkLoop9closeGateEv"], k.symByName["__ZN10IOWorkLoop8openGateEv"]
 	switch {
 	case action == 0:
-		k.setX(0, kIOReturnBadArgument)
+		k.setX(0, ioReturnBadArgument)
 		return
 	case gate.loop == 0:
-		k.setX(0, kIOReturnNotReady)
+		k.setX(0, ioReturnNotReady)
 		return
 	case closes == 0 || opens == 0:
 		stopKind(StopUnimplemented, "kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names")
@@ -4379,14 +4371,10 @@ func kpiWorkLoopEventSource(k *kextHost) {
 	check := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource12checkForWorkEv")
 	tell := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource11setWorkLoopEP10IOWorkLoop")
 	if check == 0 || tell == 0 || k.traps[k.symByName["__ZN10IOWorkLoop19signalWorkAvailableEv"]] == nil {
-		if k.isIOS {
-			// A kernelcache with no symbols in which the source's methods were not found (see
-			// eventSourceMethods): it is taken and never run, which limits.md says.
-			k.setX(0, 0)
-			return
-		}
-		trace := k.backtrace()
-		stopKind(StopUnimplemented, "kext %s of an event source the host cannot run (%s)\n%s", what, k.objectClassName(source), trace)
+		// A kernelcache with no symbols in which the source's methods were not found (see
+		// eventSourceMethods): it is taken and never run, which limits.md says.
+		k.setX(0, 0)
+		return
 	}
 	had := slices.Index(k.eventSources, source)
 	switch {

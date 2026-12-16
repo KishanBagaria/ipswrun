@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 773 sites across 130 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 130 files |
 | Structured `// limit(...)` annotations | 296 |
 | Source-comment epistemic caveats | 172 (75 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
@@ -109,7 +109,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 37 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 36 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -818,7 +818,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (37)</summary>
+<summary><code>emulator/kext_kpi.go</code> (36)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -858,7 +858,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiWorkLoopAlloc` | `stopKind` | kext IOWorkLoop::workLoop: allocClass(IOWorkLoop) returned NULL |
 | `kpiWorkLoopAlloc` | `stopKind` | kext IOWorkLoop::workLoop: cannot determine IOWorkLoop::ExpansionData size |
 | `kpiWorkLoopAlloc` | `stopKind` | kext IOWorkLoop::workLoop: cannot determine IOWorkLoop::gateLock offset |
-| `kpiWorkLoopEventSource` | `stopKind` | kext %s of an event source the host cannot run (%s) |
 
 </details>
 
