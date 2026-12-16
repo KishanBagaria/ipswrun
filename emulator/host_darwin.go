@@ -119,7 +119,9 @@ func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 	}
 	var names []string
 	kinds := map[string]listedEntry{}
-	buf := make([]byte, 1<<16)
+	pooled := dirListBuffers.Get().(*[]byte)
+	defer dirListBuffers.Put(pooled)
+	buf := *pooled
 	for {
 		var position int64
 		n, _, errno := syscall.Syscall6(344, f.Fd(), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&position)), 0, 0)
@@ -144,13 +146,6 @@ func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 			b = b[length:]
 		}
 	}
-}
-
-// hostDirEntries is the inode and kind (DT_*) the host's listing has by each name of an open
-// directory (see hostDirList).
-func hostDirEntries(f *os.File) map[string]listedEntry {
-	_, kinds, _ := hostDirList(f)
-	return kinds
 }
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.

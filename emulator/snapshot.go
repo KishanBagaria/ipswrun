@@ -6514,7 +6514,6 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		if rs.MapsFile != (snapHostFile{}) {
 			r.mapsFile = d.remapHF(rs.MapsFile, rs.MapsFileLoc)
-			d.m.mappedPrivately(r.mapsFile)
 		}
 
 		switch rs.DataKind {

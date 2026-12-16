@@ -155,7 +155,6 @@ type Machine struct {
 	tcpLow, udpLow       uint16                   // the last port below 1024 it chose, of each
 	fifoPipes            map[hostFile]*pipe       // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles          map[hostFile]*mappedFile // the files that are mapped to be shared (see mappedfiles.go)
-	privatelyMapped      map[hostFile]bool        // the host files that were ever mapped privately, of which a region may be a copy (see openonce.go)
 	vnodeWatched         bool                     // a kqueue has watched a file for its changes (see kqvnode.go)
 	vnodeFiles           map[hostFile]bool        // every host file a watch was made of, never fewer; nil until asked (see everWatched)
 	// handed is what the multi-core coordinator took from events while a thread that holds the

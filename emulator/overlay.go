@@ -558,13 +558,9 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 			return err
 		}
 		defer f.Close()
-		ns, err := f.Readdirnames(-1)
+		ns, lk, err := hostDirList(f)
 		if err != nil {
 			return err
-		}
-		var lk map[string]listedEntry
-		if includeKinds {
-			lk = hostDirEntries(f)
 		}
 		for _, name := range ns {
 			if seen[name] {
@@ -581,7 +577,7 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 			}
 			seen[name] = true
 			names = append(names, name)
-			if includeKinds && lk != nil {
+			if includeKinds {
 				if k, ok := lk[name]; ok {
 					kinds[name] = k
 				}
@@ -909,13 +905,10 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			newF.Close()
 		}
 	}
-	if mach.privatelyMapped[oldID] { // a private mapping of the base's file keeps the copy in use (see openonce.go)
-		mach.privatelyMapped[newID] = true
-		for _, p := range mach.procs {
-			for _, r := range p.regions {
-				if r.mapsFile == oldID {
-					r.mapsFile = newID
-				}
+	for _, p := range mach.procs { // a private mapping of the base's file keeps the copy in use (see openonce.go)
+		for _, r := range p.regions {
+			if r.mapsFile == oldID {
+				r.mapsFile = newID
 			}
 		}
 	}

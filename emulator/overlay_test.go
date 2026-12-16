@@ -354,8 +354,8 @@ func TestIdentityAfterCopyUp(t *testing.T) {
 		}
 		defer p.closeFD(uint64(r))
 		hf := p.fds[uint64(r)].(*hostFileFD)
-		before, ok := hf.identity()
-		if !ok {
+		before, errno := hf.identity()
+		if errno != 0 {
 			t.Fatal("no identity")
 		}
 		w := p.doOpen("/Library/OverlayTest/f", 2, 0) // O_RDWR: copied up
@@ -391,7 +391,7 @@ func TestFileIDAndPrivateMappingAfterCopyUp(t *testing.T) {
 		}
 		defer p.closeFD(uint64(r))
 		hf := p.fds[uint64(r)].(*hostFileFD)
-		before, errno := hf.fileID()
+		before, errno := hf.identity()
 		if errno != 0 {
 			t.Fatal("no file id")
 		}
@@ -411,11 +411,11 @@ func TestFileIDAndPrivateMappingAfterCopyUp(t *testing.T) {
 		if now == before {
 			t.Skip("the open to write did not copy the file up")
 		}
-		if got, _ := hf.fileID(); got != now {
-			t.Errorf("fileID after copy-up = %v, want %v (was %v)", got, now, before)
+		if got, _ := hf.identity(); got != now {
+			t.Errorf("identity after copy-up = %v, want %v (was %v)", got, now, before)
 		}
-		if got := p.findRegion(uint64(mapped)).mapsFile; got != now || !p.m.privatelyMapped[now] {
-			t.Errorf("private mapping after copy-up of %v (known mapped %v), want %v", got, p.m.privatelyMapped[now], now)
+		if got := p.findRegion(uint64(mapped)).mapsFile; got != now {
+			t.Errorf("private mapping after copy-up of %v, want %v", got, now)
 		}
 	})
 }

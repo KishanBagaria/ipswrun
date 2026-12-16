@@ -26,7 +26,7 @@ func (p *Process) onlyOpenOnce(f fd, kind ctlKind, data uint64, a []uint64) int6
 		p.unimplemented("fsctl FSIOC_FD_ONLY_OPEN_ONCE of what is no regular file of the home or a mount", a)
 		return -eNOSYS
 	default:
-		id, errno := hf.fileID()
+		id, errno := hf.identity()
 		if errno != 0 {
 			return errno
 		}
@@ -42,45 +42,19 @@ func (p *Process) onlyOpenOnce(f fd, kind ctlKind, data uint64, a []uint64) int6
 // inUseMoreThanOnce is whether a file is open by another open file than this one, or mapped.
 // limit(diverge): Only the guests' opens and mappings are counted, not those of the host's processes, a process's own executable, a working directory, nor an open file held only by a fileport or a message.
 func (p *Process) inUseMoreThanOnce(this *status, id hostFile) bool {
+	if p.m.fileOpen(id, this) {
+		return true
+	}
 	shared := p.m.mappedFiles[id]
-	private := p.m.privatelyMapped[id]
 	for _, q := range p.m.procs {
 		if q.exited {
 			continue
 		}
-		for _, g := range q.fds {
-			hg, ok := g.(*hostFileFD)
-			if !ok || hg.status() == this {
-				continue
-			}
-			if of, errno := hg.fileID(); errno == 0 && of == id {
-				return true
-			}
-		}
-		if shared == nil && !private {
-			continue // no region of any process can map it
-		}
 		for _, r := range q.regions {
-			if shared != nil && r.shared == shared.shared || private && r.mapsFile == id {
+			if shared != nil && r.shared == shared.shared || r.mapsFile == id {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// fileID is the host file an open file is of (see identity), or the errno of asking.
-func (f *hostFileFD) fileID() (hostFile, int64) {
-	if id, ok := f.identity(); ok {
-		return id, 0
-	}
-	return hostFileOfFD(f)
-}
-
-// mappedPrivately notes that a host file was mapped privately.
-func (m *Machine) mappedPrivately(id hostFile) {
-	if m.privatelyMapped == nil {
-		m.privatelyMapped = map[hostFile]bool{}
-	}
-	m.privatelyMapped[id] = true
 }

@@ -417,26 +417,32 @@ func (m *Machine) reloadMapped(mf *mappedFile, lo, hi int64) {
 	}
 }
 
-// mappedAt is the mapping of the file a path of the host's root names, if it has one.
+// mappedAt is the mapping of the file a host path names, if it has one.
 func (m *Machine) mappedAt(t target) *mappedFile {
+	if len(m.mappedFiles) == 0 {
+		return nil
+	}
 	var st syscall.Stat_t
-	if len(m.mappedFiles) == 0 || t.root == nil || t.statRaw(true, &st) != nil {
+	if t.root != nil {
+		if t.statRaw(true, &st) != nil {
+			return nil
+		}
+	} else if syscall.Stat(t.host, &st) != nil {
 		return nil
 	}
 	return m.mappedFiles[hostFileOf(&st)]
 }
 
-// afterWrite brings a file's mappings up to the file, after [lo, hi) of it was written, or it was
-// cut or grown (wholeFile).
-func (m *Machine) afterWrite(host int, lo, hi int64) {
-	if mf := m.mappedOf(host); mf != nil {
+// afterWrite brings the mappings of a file, mf as beforeRead found it before the write, up to the
+// file, after [lo, hi) of it was written, or it was cut or grown (wholeFile).
+func (m *Machine) afterWrite(mf *mappedFile, lo, hi int64) {
+	if mf != nil {
 		m.reloadMapped(mf, lo, hi)
 	}
 }
 
 // afterWriteHere is afterWrite of n bytes a descriptor's write wrote, which end where its offset now is.
-func (m *Machine) afterWriteHere(host int, n int) {
-	mf := m.mappedOf(host)
+func (m *Machine) afterWriteHere(mf *mappedFile, host int, n int) {
 	switch {
 	case mf == nil:
 	case n <= 0: // nothing was written
@@ -480,18 +486,7 @@ func (m *Machine) storeMapped() {
 
 // beforeReadAt is beforeRead of the file a path names, for what reads it by its name: an exec.
 func (m *Machine) beforeReadAt(t target) {
-	if len(m.mappedFiles) == 0 {
-		return
-	}
-	var st syscall.Stat_t
-	if t.root != nil {
-		if t.statRaw(true, &st) != nil {
-			return
-		}
-	} else if syscall.Stat(t.host, &st) != nil {
-		return
-	}
-	if mf := m.mappedFiles[hostFileOf(&st)]; mf != nil {
+	if mf := m.mappedAt(t); mf != nil {
 		mf.store(false)
 	}
 }

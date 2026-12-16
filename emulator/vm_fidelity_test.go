@@ -169,14 +169,14 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 			t.Fatalf("initial read = %q, want head", got)
 		}
 		// Grow the file past mappedInitialRoom (2 pages -> 4 pages) and write at page 3.
-		p.m.beforeRead(host)
+		mf := p.m.beforeRead(host)
 		if err := syscall.Ftruncate(host, 4*pageSize); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := syscall.Pwrite(host, []byte("tail"), 3*pageSize); err != nil {
 			t.Fatal(err)
 		}
-		p.m.afterWrite(host, 0, wholeFile)
+		p.m.afterWrite(mf, 0, wholeFile)
 		if got := string(p.read(addr+3*pageSize, 4)); got != "tail" {
 			t.Fatalf("after growth read page 3 = %q, want tail", got)
 		}
@@ -498,16 +498,16 @@ func TestMappedFileWriteKeepsStores(t *testing.T) {
 		}
 		addr := uint64(mapped)
 		for _, whole := range []bool{false, true} {
-			p.m.beforeRead(host)
+			mf := p.m.beforeRead(host)
 			p.write(addr+5, []byte{0xa5})          // the same word as the write
 			p.write(addr+pageSize+8, []byte{0x5a}) // another page
 			if _, err := syscall.Pwrite(host, []byte("abc"), 0); err != nil {
 				t.Fatal(err)
 			}
 			if whole {
-				p.m.afterWrite(host, 0, wholeFile)
+				p.m.afterWrite(mf, 0, wholeFile)
 			} else {
-				p.m.afterWrite(host, 0, 3)
+				p.m.afterWrite(mf, 0, 3)
 			}
 			if got := p.read(addr, 6); string(got[:3]) != "abc" || got[5] != 0xa5 {
 				t.Errorf("whole=%v: the mapping after the write = %q, want abc with 0xa5 at 5", whole, got)

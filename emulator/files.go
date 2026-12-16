@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
@@ -373,16 +374,16 @@ type hostFileFD struct {
 	idKnown bool
 }
 
-// identity is the host's file a descriptor is of.
-func (f *hostFileFD) identity() (hostFile, bool) {
+// identity is the host's file a descriptor is of, or the errno of asking.
+func (f *hostFileFD) identity() (hostFile, int64) {
 	if !f.idKnown {
 		var st syscall.Stat_t
-		if syscall.Fstat(f.host, &st) != nil {
-			return hostFile{}, false
+		if err := syscall.Fstat(f.host, &st); err != nil {
+			return hostFile{}, hostErrno(err)
 		}
 		f.id, f.idKnown = hostFileOf(&st), true
 	}
-	return f.id, true
+	return f.id, 0
 }
 
 func (f *hostFileFD) accessMode() uint64 { return hostAccessMode(f.host) }
@@ -523,10 +524,10 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	p.m.beforeRead(f.host)
+	mf := p.m.beforeRead(f.host)
 	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Pwrite(f.host, p.read(a[1], room), int64(a[3]))
-	p.m.afterWrite(f.host, int64(a[3]), int64(a[3])+int64(max(n, 0)))
+	p.m.afterWrite(mf, int64(a[3]), int64(a[3])+int64(max(n, 0)))
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -582,9 +583,9 @@ func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
 }
 
 func (f *hostFileFD) truncateWith(p *Process, writer int, length uint64) int64 {
-	p.m.beforeRead(f.host)
+	mf := p.m.beforeRead(f.host)
 	r := hostCall(syscall.Ftruncate(writer, int64(length)))
-	p.m.afterWrite(f.host, 0, wholeFile)
+	p.m.afterWrite(mf, 0, wholeFile)
 	if r == 0 {
 		p.m.openedForWrite(f.path, f.host)
 		p.trimWrittenPages(f.host)
@@ -1233,6 +1234,10 @@ func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) (names [
 	mode, odd := said[hostFileOf(&st)]
 	return names, listed, st.Mode&0o100 != 0 && (!odd || mode&0o100 != 0), err
 }
+
+// dirListBuffers are hostDirList's buffers, which a listing fills from the host anew before it
+// reads them.
+var dirListBuffers = sync.Pool{New: func() any { b := make([]byte, 1<<16); return &b }}
 
 func closeHost(fd int) { syscall.Close(fd) }
 
@@ -3018,10 +3023,10 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 		return -ePERM
 	}
 	data := p.read(addr, size)
-	p.m.beforeRead(f.host)
+	mf := p.m.beforeRead(f.host)
 	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Write(f.host, data)
-	p.m.afterWriteHere(f.host, n)
+	p.m.afterWriteHere(mf, f.host, n)
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -3979,19 +3984,18 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 func sysUnlink(p *Process, a []uint64) int64 { return p.doUnlink(p.cstr(a[0]), false) }
 
 // fileOpen reports whether any live process in the machine currently holds an open descriptor
-// referring to host file id.
-func (m *Machine) fileOpen(id hostFile) bool {
+// referring to host file id, by an open file other than except (nil for any).
+func (m *Machine) fileOpen(id hostFile, except *status) bool {
 	for _, proc := range m.procs {
 		if proc.exited {
 			continue
 		}
 		for _, f := range proc.fds {
 			hf, ok := f.(*hostFileFD)
-			if !ok {
+			if !ok || hf.status() == except {
 				continue
 			}
-			var st syscall.Stat_t
-			if syscall.Fstat(hf.host, &st) == nil && hostFileOf(&st) == id {
+			if of, errno := hf.identity(); errno == 0 && of == id {
 				return true
 			}
 		}
@@ -4004,7 +4008,7 @@ func (m *Machine) fileOpen(id hostFile) bool {
 // on macOS 27.2.1.
 func sysDelete(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	if _, id, errno := p.changeableMeta(path, false); errno == 0 && p.m.fileOpen(id) {
+	if _, id, errno := p.changeableMeta(path, false); errno == 0 && p.m.fileOpen(id, nil) {
 		return -eBUSY
 	}
 	return p.doUnlink(path, false)

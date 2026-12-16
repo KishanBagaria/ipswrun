@@ -479,8 +479,8 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 		if !ok {
 			return nil
 		}
-		id, ok := hf.identity()
-		if !ok {
+		id, errno := hf.identity()
+		if errno != 0 {
 			return nil
 		}
 		if !p.m.everWatched(id) {
