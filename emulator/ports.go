@@ -490,8 +490,8 @@ func (p *Process) reap() {
 		t.exc, t.excFallback = nil, nil
 		t.releaseExcPorts()
 	}
-	for k, a := range p.excPorts {
-		if a.port != nil {
+	for _, k := range slices.Sorted(maps.Keys(p.excPorts)) { // in the same order every time: a release may send a notification
+		if a := p.excPorts[k]; a.port != nil {
 			release(a.port)
 		}
 		delete(p.excPorts, k)
@@ -981,7 +981,8 @@ func (p *Process) fireTimers(now time.Time, still bool) (next time.Time) {
 			next = earlier(next, q.due)
 		}
 	}
-	slices.SortFunc(due, func(a, b *port) int { return a.due.Compare(b.due) })
+	// Those due together send in the order of their names, the same every time.
+	slices.SortFunc(due, func(a, b *port) int { return cmp.Or(a.due.Compare(b.due), cmp.Compare(p.named[a], p.named[b])) })
 	for _, q := range due {
 		q.due = time.Time{}
 		enqueue(q, moveSend<<8, 0, make([]byte, 24), 0)

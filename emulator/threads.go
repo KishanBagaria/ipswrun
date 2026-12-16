@@ -3,6 +3,7 @@ package emulator
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -596,8 +597,8 @@ func (p *Process) adopt(t *thread, pthread uint64) {
 }
 
 func (t *thread) releaseExcPorts() {
-	for k, a := range t.excPorts {
-		if a.port != nil {
+	for _, k := range slices.Sorted(maps.Keys(t.excPorts)) { // in the same order every time: a release may send a notification
+		if a := t.excPorts[k]; a.port != nil {
 			release(a.port)
 		}
 		delete(t.excPorts, k)

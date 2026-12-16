@@ -868,7 +868,9 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 }
 
 // kqueueTimers makes an event of every timer of a kqueue that is due, and reports when the next
-// is (zero: none is armed). One that came due while it was disabled fires once it is enabled.
+// is (zero: none is armed). Those due are told in the order they came due, and those due
+// together in the order of their idents, the same every time; one that came due while it was
+// disabled fires once it is enabled.
 func (p *Process) kqueueTimers(q *kqueue, now time.Time) (next time.Time) {
 	var due []uint64
 	for ident, t := range q.timers {
@@ -883,6 +885,9 @@ func (p *Process) kqueueTimers(q *kqueue, now time.Time) (next time.Time) {
 			due = append(due, ident)
 		}
 	}
+	slices.SortFunc(due, func(a, b uint64) int {
+		return cmp.Or(q.timers[a].deadline.Compare(q.timers[b].deadline), cmp.Compare(a, b))
+	})
 	for _, ident := range due {
 		t := q.timers[ident]
 		fired := t.event

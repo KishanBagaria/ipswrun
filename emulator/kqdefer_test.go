@@ -145,3 +145,30 @@ func TestDeleteTakesReadyProcEvent(t *testing.T) {
 		}
 	})
 }
+
+// Timers of a kqueue that are due together are told in the order of their idents, and those
+// due earlier first, the same every time, whatever the order of the map they are kept in.
+func TestDueTimersInOrder(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q := p.kqueue(0x7200)
+		now := p.m.clock.now()
+		for i := range 40 {
+			ident := uint64(40 - i)
+			p.change(q, []kevent{{ident: ident, filter: filterTimer, flags: evAdd | evOneshot, data: 1000}})
+			q.timers[ident].deadline = now.Add(time.Second) // due together
+			if ident == 7 {
+				q.timers[ident].deadline = now // due before the rest
+			}
+		}
+		p.kqueueTimers(q, now.Add(2*time.Second))
+		if len(q.ready) != 40 || q.ready[0].ident != 7 {
+			t.Fatalf("%d told, the first %d, want 40, 7 first", len(q.ready), q.ready[0].ident)
+		}
+		for i := 2; i < len(q.ready); i++ {
+			if q.ready[i-1].ident == 7 || q.ready[i].ident <= q.ready[i-1].ident {
+				t.Fatalf("told out of order: %d after %d", q.ready[i].ident, q.ready[i-1].ident)
+			}
+		}
+	})
+}
