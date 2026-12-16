@@ -2075,7 +2075,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
-| `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
+| `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write. An exited process keeps its memory until the run ends on Unicorn engines, as the run's own program does on every engine. |
 | `diverge` | [`emulator/spawnports.go`](emulator/spawnports.go) | Ports watched for a task's importance are checked and not kept: threads have no priorities here, and so a POSIX_SPAWN_SETEXEC with watched ports by a task that still has a boost from its own is not EINVAL, as the source has it. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest TCP delivers data and ACK wakeups synchronously. Native SIGIO can arrive later and coalesce differently. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest loopback completes both sides of the handshake synchronously. Native TCP_PEER_PID can briefly return EHOSTUNREACH before the server PCB is visible. |

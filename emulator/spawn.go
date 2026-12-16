@@ -1304,7 +1304,7 @@ func sysVfork(p *Process, a []uint64) int64 {
 // called, with memory of its own that starts as the parent's, the parent's descriptors and what
 // it has said of signals, and no other of its threads, ports, timers or locks. The parent is
 // answered with the copy's pid, and the copy is told that it is the copy.
-// limit(diverge): fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends.
+// limit(diverge): fork eagerly copies all touched pages instead of copy-on-write. An exited process keeps its memory until the run ends on Unicorn engines, as the run's own program does on every engine.
 func sysFork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
