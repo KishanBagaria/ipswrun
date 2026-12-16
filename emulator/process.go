@@ -1318,27 +1318,29 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			p.cpu.spun = 0
 		}
 	}()
+	page := addr &^ (pageSize - 1)
 	for a := b0; a < b1; {
 		if p.isMapped(a) {
 			a += pageSize
 			continue
 		}
-		b := b1
+		b := a
+		for b < b1 && !p.isMapped(b) {
+			b += pageSize
+		}
 		// What a file's pages hold is read before they are the process's: a read that fails
 		// leaves them out (see readfail.go).
 		var fileData []byte
 		if r.kind == fileRegion && r.file != nil {
-			for b = a; b < b1 && !p.isMapped(b); b += pageSize {
-			}
 			o := r.off + (a - r.start)
 			var err error
 			fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
-			if page := addr &^ (pageSize - 1); err != nil && page >= a && page < b && b-a > pageSize {
+			if err != nil && page >= a && page < b && b-a > pageSize {
 				// The pages read along with the one touched are left for faults of their own.
 				a, b, b1, o = page, page+pageSize, page+pageSize, r.off+(page-r.start)
 				fileData, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
 			}
-			switch page := addr &^ (pageSize - 1); {
+			switch {
 			case err != nil && page >= a && page < b:
 				p.pageFailed = fmt.Sprintf("page in %s: %v", r.name, err)
 				return false
@@ -1349,8 +1351,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 				continue
 			}
 		}
-		c := a
-		for ; c < b && !p.isMapped(c); c += pageSize {
+		for c := a; c < b; c += pageSize {
 			if source == namedPage || source == ownedPage {
 				r.shared.owner.fault(p, r.off+(c-r.start), writing)
 			}
@@ -1364,7 +1365,6 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 				p.along[c/pageSize] = struct{}{}
 			}
 		}
-		b = c
 		prot := p.pageProt(a/pageSize, r.prot())
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
