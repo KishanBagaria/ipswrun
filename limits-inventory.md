@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 760 sites across 127 files |
-| Structured `// limit(...)` annotations | 286 |
+| Structured `// limit(...)` annotations | 287 |
 | Source-comment epistemic caveats | 170 (74 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -2059,6 +2059,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number. |
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | Time constraints affect policy and priority reporting. The guest scheduler does not enforce deadlines, budgets or real-time preemption. |
+| `diverge` | [`emulator/threads.go`](emulator/threads.go) | Kept work queue requests are served by the next turn's threads, not by the returning thread itself, and without the constrained and cooperative pools' admission checks. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |

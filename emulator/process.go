@@ -604,6 +604,7 @@ type Process struct {
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread        uint64
+	wqPending       []uint64 // the priorities of work queue thread requests no thread could be had for (servePending)
 	wqOpen          bool
 	wqAllowSigmask  uint32
 	pthreadSize     uint64

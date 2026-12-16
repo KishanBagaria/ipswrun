@@ -801,6 +801,7 @@ func (p *Process) signalled(number uint64) bool {
 // the next timer is due (zero: none is armed).
 func (p *Process) serve(now time.Time) (next time.Time) {
 	p.cpuLook()
+	p.servePending()
 	// A process nothing has touched since it was last served (see stir) has the queues and the
 	// timers it had then, so they are not looked for again; and of its queues only those are
 	// looked at that time, or the state of a descriptor, a file or another queue, can make

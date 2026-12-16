@@ -1489,9 +1489,12 @@ func sysWorkqKernreturn(p *Process, a []uint64) int64 {
 		if p.wqThread == 0 {
 			return -eINVAL
 		}
-		for i := uint64(0); i < a[2]&0xFFFF; i++ {
-			if p.startWorker(a[3], nil, nil) == nil {
-				break
+		// A request no thread can be had for now is kept, as XNU's workq_reqthreads keeps it
+		// (workq_threadreq_enqueue), and served as threads come free: libdispatch counts what it
+		// asked for as asked, and does not ask again.
+		for i, n := uint64(0), a[2]&0xFFFF; i < n; i++ {
+			if len(p.wqPending) > 0 || p.startWorker(a[3], nil, nil) == nil {
+				p.wqPending = append(p.wqPending, a[3])
 			}
 		}
 	case 0x04, 0x40, 0x100: // WQOPS_THREAD_RETURN, and for kevents and workloops: nothing left to do
@@ -1505,6 +1508,36 @@ func sysWorkqKernreturn(p *Process, a []uint64) int64 {
 		p.finish(p.current, a[1], a[2]&0xFFFF)
 	}
 	return 0
+}
+
+// servePending sends work queue threads to the requests that found none (wqPending), for as long
+// as threads can be had, in the order XNU's workq_threadreq_select takes them: the event
+// manager's first, then by quality of service, the cooperative pool's before an overcommit one's
+// before a constrained one's of the same class, and the older first.
+// limit(diverge): Kept work queue requests are served by the next turn's threads, not by the returning thread itself, and without the constrained and cooperative pools' admission checks.
+func (p *Process) servePending() {
+	if len(p.wqPending) == 0 {
+		return
+	}
+	rank := func(priority uint64) int {
+		flags := workerFlags(priority)
+		switch {
+		case flags&wqEventManager != 0:
+			return 1 << 8
+		case flags&wqCooperative != 0:
+			return int(flags&0xf)<<2 | 2
+		case flags&wqOvercommit != 0:
+			return int(flags&0xf)<<2 | 1
+		}
+		return int(flags&0xf) << 2
+	}
+	slices.SortStableFunc(p.wqPending, func(a, b uint64) int { return rank(b) - rank(a) })
+	for len(p.wqPending) > 0 && p.startWorker(p.wqPending[0], nil, nil) != nil {
+		p.wqPending = p.wqPending[1:]
+	}
+	if len(p.wqPending) == 0 {
+		p.wqPending = nil
+	}
 }
 
 // startWorker sends a work queue thread, a parked one if there is one, to libpthread's entry

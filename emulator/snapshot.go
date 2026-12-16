@@ -1009,6 +1009,7 @@ type snapProcess struct {
 	ThreadStart     uint64
 	WQThread        uint64
 	WQOpen          bool
+	WQPending       []uint64 `json:",omitempty"`
 	WQAllowSigmask  uint32
 	PthreadSize     uint64
 	TSDOffset       uint64
@@ -3255,6 +3256,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		ThreadStart:     p.threadStart,
 		WQThread:        p.wqThread,
 		WQOpen:          p.wqOpen,
+		WQPending:       slices.Clone(p.wqPending),
 		WQAllowSigmask:  p.wqAllowSigmask,
 		PthreadSize:     p.pthreadSize,
 		TSDOffset:       p.tsdOffset,
@@ -6349,7 +6351,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
 	p.managed = ps.Managed
 	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
-	p.wqOpen = ps.WQOpen
+	p.wqOpen, p.wqPending = ps.WQOpen, slices.Clone(ps.WQPending)
 	p.wqAllowSigmask = ps.WQAllowSigmask
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
 	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset
