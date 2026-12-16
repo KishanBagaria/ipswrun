@@ -1,0 +1,20 @@
+a file of one's own, flags 0: 12 fields; there 01; storage class 01
+a file of one's own, flags 0x2: 12 fields; there 01; storage class 01
+a file of one's own, flags 0x40: 12 fields; there 01; storage class 00
+a file of one's own, flags 0x42: 12 fields; there 01; storage class 00
+/private/tmp, flags 0: 12 fields; there 01; storage class 01
+/private/tmp, flags 0x2: 12 fields; there 01; storage class 01
+/private/tmp, flags 0x40: 12 fields; there 01; storage class 00
+/private/tmp, flags 0x42: 12 fields; there 01; storage class 00
+a file of the system volume, flags 0: 12 fields; there 01; storage class 03
+a file of the system volume, flags 0x2: 12 fields; there 01; storage class 03
+a file of the system volume, flags 0x40: 12 fields; there 01; storage class 00
+a file of the system volume, flags 0x42: 12 fields; there 01; storage class 00
+a file that is not there, flags 0: 12 fields; there 00; storage class 01
+a file that is not there, flags 0x2: 12 fields; there 00; storage class 01
+a file that is not there, flags 0x40: 12 fields; there 00; storage class 00
+a file that is not there, flags 0x42: 12 fields; there 00; storage class 00
+/private/tmp, for itself by its audit token, flags 0: 12 fields; there 01; storage class 01
+/private/tmp, for itself by its audit token, flags 0x2: 12 fields; there 01; storage class 01
+/private/tmp, for itself by its audit token, flags 0x40: 12 fields; there 01; storage class 00
+/private/tmp, for itself by its audit token, flags 0x42: 12 fields; there 01; storage class 00

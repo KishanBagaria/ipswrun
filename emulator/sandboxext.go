@@ -244,6 +244,12 @@ const toProcess = 0x30000
 // It is not said in the token (as measured).
 const canonicalPath = 0x2
 
+// noStorageClass is the flag (0x40, which iconservicesagent gives) that leaves the file's storage
+// class out of the token: its field is 00, of a file of the data volume, the system volume, an
+// app, Documents and one that is not there, for the caller and for a process by its audit token,
+// as measured (macOS 27.3, tests/kernel/system/sandboxflags.c).
+const noStorageClass = 0x40
+
 // systemClassNumber is the class field of a token for a file of the system volume (see
 // firstClassNumber).
 const systemClassNumber = 3
@@ -327,7 +333,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	class, kind, subject, flags, buffer, pid, version := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:]), le.Uint64(w[48:])
 	flags &^= 0x20 // changes nothing of the token, alone or with any of the others: as measured
 	asWritten := flags&canonicalPath != 0
-	flags &^= canonicalPath
+	unclassed := flags&noStorageClass != 0
+	flags &^= canonicalPath | noStorageClass
 	byPid := flags&^0x10 == toPid
 	switch {
 	case kind == 9, class == 0, subject == 0:
@@ -414,7 +421,11 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if buffer == 0 {
 			return -eFAULT
 		}
-		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, uint32(systemFSID), info.ino, systemClassNumber, strings.ToLower(whole)))
+		number := systemClassNumber
+		if unclassed {
+			number = 0
+		}
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
 		p.write(buffer, str(token))
 		return 0
 	}
@@ -426,7 +437,10 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		p.unimplemented("a sandbox extension for what is in the Trash: "+path, a)
 		return -eNOSYS
 	}
-	number, numbered := p.storageClass(whole, of, a)
+	number, numbered := 0, true
+	if !unclassed {
+		number, numbered = p.storageClass(whole, of, a)
+	}
 	if !numbered {
 		return -eNOSYS
 	}
