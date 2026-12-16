@@ -203,8 +203,6 @@ func (s *strippedIdx) mapped4(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+3)/pageSize] != 0
 }
 
-func (s *strippedIdx) afterBTI(fn uint64) uint64 { return s.k.afterBTI(fn) }
-
 func (s *strippedIdx) mapped8(addr uint64) bool {
 	return s.k.mapped[addr/pageSize] != 0 && s.k.mapped[(addr+7)/pageSize] != 0
 }
@@ -4961,7 +4959,7 @@ func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
 	if fns := s.findStrFuncs(b, "%s called with NULL cred"); len(fns) == 1 {
 		s.k.registerSymbol("__Z17getOSEntitlementsP5ucred", fns[0])
 		for _, call := range s.scanFuncBLs(fns[0], 24) {
-			at := s.afterBTI(call.dst)
+			at := s.k.afterBTI(call.dst)
 			if !s.mapped4(at) || !s.mapped4(at+8) {
 				continue
 			}
@@ -4986,7 +4984,7 @@ func (s *strippedIdx) resolveAMFIBundle(b *strippedBundle) {
 func (s *strippedIdx) resolveROZoneCalls() {
 	found := map[string][]uint64{}
 	for _, fn := range s.kernB.funcs {
-		base := s.afterBTI(fn)
+		base := s.k.afterBTI(fn)
 		for i := uint64(4); i <= 56 && s.mapped4(base+i+8); i += 4 {
 			w := s.u32(base + i)
 			if isPrologueStart(w) || isReturnInsn(w) {

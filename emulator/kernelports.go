@@ -634,15 +634,15 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	}
 	state, flags := uint32(running), uint32(0)
 	switch {
-	case t.suspendCount > 0: // as measured on macOS 27.2.1 (suspended running, waiting, or self-suspended)
-		state, flags = waitingState, swapped
-	case t.state == parked: // as measured (threadwaits.c)
+	// As measured on macOS 27.2.1 of one suspended (running, waiting, or self-suspended), and of a
+	// worker parked in its work queue (threadwaits.c).
+	case t.suspendCount > 0, t.state == parked:
 		state, flags = waitingState, swapped
 	case t.state == waiting:
 		// One that waits is said to wait, and of most calls to have its stack in the kernel put
-		// away, as measured of each of these: for a lock of any kind, a condition, a child (wait4), a time (sleep
-		// and usleep), a message, kevent, select and sigsuspend, with a time to give up at or
-		// none. Not so in a send to a full port, pipe I/O, poll or sigwait.
+		// away, as measured of each of these: for a lock of any kind, a condition, a child
+		// (wait4), a time (sleep and usleep), a message, kevent, select and sigsuspend, with a time
+		// to give up at or none. Not so in a send to a full port, pipe I/O, poll or sigwait.
 		// A wait of any other kind was not measured.
 		state = waitingState
 		switch {

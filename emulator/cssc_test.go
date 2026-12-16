@@ -28,13 +28,13 @@ func TestCSSCInsn(t *testing.T) {
 		{"abs x3, x4", 0xdac02083, neg(-7), 0, 7},
 		{"abs x3, x4 of the least", 0xdac02083, 1 << 63, 0, 1 << 63},
 	} {
-		rd, v, ok := csscInsn(c.insn, func(n uint32) uint64 { return map[uint32]uint64{4: c.a, 5: c.b}[n] })
-		if !ok || rd != 3 || v != c.v {
-			t.Errorf("%s of %#x and %#x: x%d = %#x, %v; want x3 = %#x", c.name, c.a, c.b, rd, v, ok, c.v)
+		v, ok := csscInsn(c.insn, func(n uint32) uint64 { return map[uint32]uint64{4: c.a, 5: c.b}[n] })
+		if !ok || v != c.v {
+			t.Errorf("%s of %#x and %#x: %#x, %v; want %#x", c.name, c.a, c.b, v, ok, c.v)
 		}
 	}
 	for _, insn := range []uint32{0xD538D080, 0x9ac50883 /* udiv */, 0x91000083 /* add */, 0xdac01083 /* clz */, 0xdac01483 /* cls */} {
-		if _, _, ok := csscInsn(insn, func(uint32) uint64 { return 0 }); ok {
+		if _, ok := csscInsn(insn, func(uint32) uint64 { return 0 }); ok {
 			t.Errorf("%#x is taken for one of FEAT_CSSC", insn)
 		}
 	}

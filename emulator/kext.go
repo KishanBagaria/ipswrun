@@ -573,6 +573,12 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	}
 	insn := le.Uint32(raw)
 	rt := insn & 0x1F
+	xreg := func(n uint32) uint64 { // 31 is the zero register
+		if n == 31 {
+			return 0
+		}
+		return k.uc.reg(xrID(n))
+	}
 	setRt := func(v uint64) {
 		if rt != 31 {
 			k.uc.setReg(xrID(rt), v)
@@ -582,24 +588,12 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	if insn == 0xD4000002 {
 		return k.hvc()
 	}
-	if rd, v, ok := csscInsn(insn, func(n uint32) uint64 {
-		if n == 31 {
-			return 0
-		}
-		return k.uc.reg(xrID(n))
-	}); ok {
-		if rd != 31 {
-			k.uc.setReg(xrID(rd), v)
-		}
+	if v, ok := csscInsn(insn, xreg); ok {
+		setRt(v)
 		return true
 	}
 	// The GIC's CPU interface (MRS/MSR S3_0_C4_C6_0 and S3_0_C12_C8..C12_*).
-	if k.gic != nil && insn&0xFFD80000 == 0xD5180000 && k.gic.sysReg(insn, func() uint64 {
-		if rt == 31 {
-			return 0
-		}
-		return k.uc.reg(xrID(rt))
-	}, setRt) {
+	if k.gic != nil && insn&0xFFD80000 == 0xD5180000 && k.gic.sysReg(insn, func() uint64 { return xreg(rt) }, setRt) {
 		return true
 	}
 	switch {
@@ -617,11 +611,7 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 		setRt(k.tpidrro)
 		return true
 	case insn&0xFFFFFFE0 == 0xD51BD060:
-		if rt == 31 {
-			k.tpidrro = 0
-		} else {
-			k.tpidrro = k.uc.reg(xrID(rt))
-		}
+		k.tpidrro = xreg(rt)
 		return true
 	// MRS Xt, DAIF (debug exceptions masked in kernel mode: D=1<<9; and A, I and F too while an
 	// interrupt is taken)
