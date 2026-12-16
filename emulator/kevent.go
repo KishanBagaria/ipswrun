@@ -400,6 +400,9 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 			q.refuse(c, eINVAL)
 			continue
 		}
+		if c.flags&evDisable != 0 { // disabling overrules enabling (xnu's kevent_register)
+			c.flags &^= evEnable
+		}
 		switch c.filter {
 		case filterTimer:
 			p.changeTimer(q, c)

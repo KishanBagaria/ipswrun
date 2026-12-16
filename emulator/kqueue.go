@@ -258,6 +258,9 @@ func (p *Process) registerNote(q *userKqueue, c kevent) int64 {
 		// filter (xnu's kevent_register, and measured, tests/kernel/io/kqvanish.c).
 		return -eINVAL
 	}
+	if c.flags&evDisable != 0 { // disabling overrules enabling (xnu's kevent_register)
+		c.flags &^= evEnable
+	}
 	if c.filter == filterMachport {
 		c.ident = uint64(uint32(c.ident)) // mach_port_name_t is 32-bit, as measured on macOS 27.2.1
 	}

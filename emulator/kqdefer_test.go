@@ -209,3 +209,25 @@ func TestRepeatingTimerDisabledThenEnabledLate(t *testing.T) {
 		}
 	})
 }
+
+// EV_ENABLE with EV_DISABLE disables (xnu's kevent_register), on a workloop and on a kqueue of a
+// program's own.
+func TestEnableWithDisableDisables(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q := p.kqueue(0x7400)
+		p.change(q, []kevent{{ident: 5, filter: filterUser, flags: evAdd | evClear}})
+		p.change(q, []kevent{{ident: 5, filter: filterUser, flags: evEnable | evDisable}})
+		p.change(q, []kevent{{ident: 5, filter: filterUser, fflags: noteTrigger}})
+		if len(q.ready) != 0 || q.users[5].flags&evDisable == 0 {
+			t.Errorf("workloop: %d ready, flags %#x; want none, disabled", len(q.ready), q.users[5].flags)
+		}
+		uq := &userKqueue{}
+		if errno := p.registerNote(uq, kevent{ident: 5, filter: filterUser, flags: evAdd | evClear}); errno != 0 {
+			t.Fatalf("added: %d", errno)
+		}
+		if errno := p.registerNote(uq, kevent{ident: 5, filter: filterUser, flags: evEnable | evDisable}); errno != 0 || !uq.notes[0].disabled {
+			t.Errorf("kqueue: %d, disabled %v; want 0, disabled", errno, uq.notes[0].disabled)
+		}
+	})
+}
