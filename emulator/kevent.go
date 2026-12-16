@@ -544,9 +544,12 @@ func (p *Process) changeTimer(q *kqueue, c kevent) {
 		t.event.flags &^= evDisable
 	case c.flags&evDisable != 0:
 		t.event.flags |= evDisable
-		if q.unready(filterTimer, c.ident, 0, true) {
-			t.event.pending = 1 // it fired, which is told once it is enabled (xnu's knote_disable)
+		for _, e := range q.ready {
+			if e.filter == filterTimer && e.ident == c.ident {
+				t.event.pending += uint32(e.data) // it fired, which is told once it is enabled (xnu's knote_disable)
+			}
 		}
+		q.unready(filterTimer, c.ident, 0, true)
 	}
 }
 
@@ -894,18 +897,43 @@ func (p *Process) kqueueTimers(q *kqueue, now time.Time) (next time.Time) {
 	})
 	for _, ident := range due {
 		t := q.timers[ident]
-		fired := t.event
-		fired.data, fired.pending = 1, 0 // how many times it fired
-		q.ready = append(q.ready, fired)
-		if t.event.pending == 0 {
-			t.armed, t.deadline = t.event.fflags&noteAbsolute == 0, p.timerDeadline(t.event)
-		}
+		// How many times it fired: what it had before its event was taken back as it was
+		// disabled, and every period that has passed since it was due, from which it is due
+		// again, as xnu's filt_timerprocess counts a repeating timer's intervals.
+		fired := int64(t.event.pending)
 		t.event.pending = 0
+		if t.armed && !t.deadline.After(now) {
+			fired++
+			if period := timerPeriod(t.event); period > 0 {
+				late := int64(now.Sub(t.deadline) / period)
+				fired += late
+				t.deadline = t.deadline.Add(time.Duration(late+1) * period)
+			} else {
+				t.armed = false
+			}
+		}
+		if i := slices.IndexFunc(q.ready, func(e kevent) bool { return e.filter == filterTimer && e.ident == ident }); i >= 0 {
+			q.ready[i].data += fired // its event is not out yet: one event, of every time
+			continue
+		}
+		event := t.event
+		event.data, event.pending = fired, 0
+		q.ready = append(q.ready, event)
 		if !handedOut(&t.event) {
 			delete(q.timers, ident)
 		}
 	}
 	return next
+}
+
+// timerPeriod is how far apart a timer of a workloop or the work queue's kqueue fires again:
+// one that is due at a time, set to fire once or not after a time to come, fires once (xnu's
+// filt_timervalidate).
+func timerPeriod(c kevent) time.Duration {
+	if d := timerDuration(c); c.fflags&noteAbsolute == 0 && c.flags&evOneshot == 0 && d > 0 {
+		return d
+	}
+	return 0
 }
 
 // changeKQ handles EVFILT_READ (and rejects EVFILT_WRITE with EINVAL) on a user kqueue()

@@ -172,3 +172,40 @@ func TestDueTimersInOrder(t *testing.T) {
 		}
 	})
 }
+
+// A repeating timer of a workloop disabled after it fired, with its event taken back, and enabled
+// after it was due again gives one event of every time it fired (xnu's filt_timerprocess), and
+// is due next a period on from when it was last due; a time it is due while its event is not
+// out yet is counted in that event.
+func TestRepeatingTimerDisabledThenEnabledLate(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q := p.kqueue(0x7300)
+		const ident = 3
+		p.change(q, []kevent{{ident: ident, filter: filterTimer, flags: evAdd, fflags: noteSeconds, data: 1}})
+		start := q.timers[ident].deadline
+		p.kqueueTimers(q, start)
+		if len(q.ready) != 1 || q.ready[0].data != 1 {
+			t.Fatalf("first firing: %+v, want one event of 1", q.ready)
+		}
+		p.kqueueTimers(q, start.Add(1500*time.Millisecond))
+		if len(q.ready) != 1 || q.ready[0].data != 2 {
+			t.Fatalf("due again before its event is out: %+v, want one event of 2", q.ready)
+		}
+		p.change(q, []kevent{{ident: ident, filter: filterTimer, flags: evDisable}})
+		if len(q.ready) != 0 {
+			t.Fatalf("disabled: %d ready, want none", len(q.ready))
+		}
+		late := start.Add(3500 * time.Millisecond) // due at +2 and +3 while disabled
+		p.kqueueTimers(q, late)
+		p.change(q, []kevent{{ident: ident, filter: filterTimer, flags: evEnable}})
+		p.kqueueTimers(q, late)
+		p.kqueueTimers(q, late)
+		if len(q.ready) != 1 || q.ready[0].data != 4 {
+			t.Fatalf("enabled late: %+v, want one event of 4", q.ready)
+		}
+		if got, want := q.timers[ident].deadline, start.Add(4*time.Second); !got.Equal(want) {
+			t.Errorf("due next at %v, want %v", got.Sub(start), want.Sub(start))
+		}
+	})
+}
