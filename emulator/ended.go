@@ -40,7 +40,7 @@ func (m *Machine) giveBackEnded() {
 }
 
 // giveBackMemory closes p's engine, which gives back its pages, and lets go of what its regions
-// share.
+// share, and of the files it was the last to map.
 func (p *Process) giveBackMemory() {
 	if p.uc == nil {
 		return
@@ -54,10 +54,15 @@ func (p *Process) giveBackMemory() {
 		}
 	}
 	p.uc.close()
+	settle := false
 	for _, r := range p.regions {
 		if r.shared != nil {
+			settle = settle || len(p.m.mappedFiles) != 0 && p.m.mappedOwner(r.shared) != nil
 			r.shared.release() // once the engine no longer maps it
 		}
 	}
 	p.regions, p.mapped = nil, map[uint64]pageSource{}
+	if settle { // a file this was the last to map is written out and let go, as at a munmap
+		p.m.deferred = append(p.m.deferred, p.m.settleMapped)
+	}
 }

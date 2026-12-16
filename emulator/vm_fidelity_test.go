@@ -538,3 +538,34 @@ func TestMergeFile(t *testing.T) {
 		t.Errorf("merged = %q, want %q", got, want)
 	}
 }
+
+func TestMappedFileLetGoWhenEndedMemoryIsGivenBack(t *testing.T) {
+	// A process that ends still mapping a file is the last to map it: the file is written out
+	// and let go once its memory is given back, not only at the next munmap of anything.
+	m, p := newOverlayTestMachine(t, nil)
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "ended.bin")
+		if err := os.WriteFile(path, make([]byte, pageSize), 0600); err != nil {
+			t.Fatal(err)
+		}
+		host, err := syscall.Open(path, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: host})
+		at := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, n, 0})
+		if at < 0 {
+			t.Fatalf("mmap shared: %d", at)
+		}
+		p.write(uint64(at), []byte("DONE"))
+		p.closeFD(n)
+		p.giveBackMemory()
+		m.runDeferred()
+		if len(m.mappedFiles) != 0 {
+			t.Errorf("%d mapped files kept after the last mapping's memory was given back", len(m.mappedFiles))
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got[:4]) != "DONE" {
+			t.Errorf("the file = %q (%v), want DONE", got[:4], err)
+		}
+	})
+}
