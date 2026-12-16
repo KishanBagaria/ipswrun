@@ -53,7 +53,7 @@ func migTaskGetSpecialPort(p *Process, body []byte) migReply {
 
 // migTaskSetSpecialPort is task_set_special_port(task, which, port): where it finds launchd (4)
 // and the debugger's (10) may be set, to a port it may send to or to none, and are then what it
-// is given back and what a copy of it has. Those the kernel keeps to itself (1, 2 and 9) are
+// is given back; a task made from it has the first (see spawnports.go). Those the kernel keeps to itself (1, 2 and 9) are
 // KERN_NO_ACCESS, and the rest KERN_INVALID_ARGUMENT. A name that is no right to send is refused
 // as the message is sent.
 func migTaskSetSpecialPort(p *Process, body []byte) migReply {
