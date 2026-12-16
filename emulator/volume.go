@@ -3,6 +3,7 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -51,7 +52,18 @@ func (t target) parent() (*os.File, string, error) {
 
 // renameHost moves a file to another name of its volume.
 func (p *Process) renameHost(t1, t2 target) int64 {
-	p.m.changed()
+	// A regular file moved to a new name or onto another regular file changes no directory's
+	// way through (see searchable); a directory or a link moved, or one moved onto, may change any.
+	var from, onto syscall.Stat_t
+	plain := t1.root != nil && t1.statRaw(false, &from) == nil && from.Mode&syscall.S_IFMT == syscall.S_IFREG
+	if plain && t2.root != nil && t2.statRaw(false, &onto) == nil {
+		plain = onto.Mode&syscall.S_IFMT == syscall.S_IFREG
+	}
+	if plain {
+		p.m.changedLinks()
+	} else {
+		p.m.changed()
+	}
 	var errno int64
 	if t1.root == t2.root {
 		errno = hostCall(t1.root.Rename(t1.rel, t2.rel))
@@ -71,6 +83,7 @@ func (p *Process) renameHost(t1, t2 target) int64 {
 
 // linkHost gives a file another name on its volume.
 func (p *Process) linkHost(t1, t2 target) int64 {
+	p.m.changedLinks() // a name given a file, where a link may lead
 	if t1.root == t2.root {
 		return hostCall(t1.root.Link(t1.rel, t2.rel))
 	}

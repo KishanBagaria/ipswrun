@@ -1513,14 +1513,18 @@ func (p *Process) searchable(dir string) bool {
 	m := p.m
 	if m.passSeen != m.passChanges {
 		clear(m.pass)
+		clear(m.passFragile)
 		m.passSeen = m.passChanges
 	}
 	key := passKey{p.uid, p.gid, string(le32(p.groups...)), dir}
 	if ok, known := m.pass[key]; known {
+		if passCheck && p.searching == 0 {
+			p.checkPass(dir, ok)
+		}
 		return ok
 	}
 	if m.pass == nil {
-		m.pass = map[passKey]bool{}
+		m.pass, m.passFragile = map[passKey]bool{}, map[passKey]bool{}
 	}
 	// Taken to be passable while it is looked at, which may come back here, and where looking
 	// has led through several links already: a link that leads under itself, or two that
@@ -1540,23 +1544,59 @@ func (p *Process) searchable(dir string) bool {
 	// A link on the way is passed by the way to what it leads to: one under the home or a
 	// mount, which the host follows with nothing said, as measured, and one that leads out of
 	// there.
-	beyond := false
+	beyond, linked := false, false
 	if t, ok := p.lookup(dir); ok && t.leads != "" {
 		_, beyond = p.leadsBehind(dir, t.leads)
+		linked = true
 	} else if ok && t.root != nil {
 		if text, err := t.readlink(); err == nil {
 			_, beyond = p.leadsBehind(dir, text)
+			linked = true
 		}
 	}
 	p.searching--
 	p.blocked = was
-	m.pass[key] = !beyond && (errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFDIR || p.permits(info, 1))
-	return m.pass[key]
+	passes := !beyond && (errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFDIR || p.permits(info, 1))
+	m.pass[key] = passes
+	// What a directory or a link made since could change is let go when one is made
+	// (changedLinks): what was found of a link, which leads where one may be made, and of a name
+	// that is not there or is no directory, which may become one.
+	if linked || errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFDIR {
+		m.passFragile[key] = true
+	}
+	return passes
 }
 
-// changed is a mode, an owner or a name having changed: what was found of which directories
-// may be passed is found anew.
+// passCheck (IPSWRUN_PASSCHECK=1) has searchable find anew, beside each answer it kept, what it
+// would find with nothing kept, and stop the run where the two differ.
+var passCheck = os.Getenv("IPSWRUN_PASSCHECK") == "1"
+
+func (p *Process) checkPass(dir string, kept bool) {
+	m := p.m
+	pass, fragile := m.pass, m.passFragile
+	m.pass, m.passFragile = map[passKey]bool{}, map[passKey]bool{}
+	fresh := p.searchable(dir)
+	m.pass, m.passFragile = pass, fragile
+	if fresh != kept {
+		stopf("IPSWRUN_PASSCHECK: pid %d (uid %d) may pass %s: %v as kept, %v as found anew", p.pid, p.uid, dir, kept, fresh)
+	}
+}
+
+// changed is what decides who may pass a directory having changed, by xnu's lookup: a
+// directory's search bits, owner or access control list, or its flags here (see flagVault), or
+// a directory or a link removed or moved: what was found of which directories may be passed
+// is found anew.
 func (m *Machine) changed() { m.passChanges++ }
+
+// changedLinks is a directory or a link made, or a name given a file: of what was found, only
+// what was of links and of names that were no directory or not there may differ (see
+// searchable).
+func (m *Machine) changedLinks() {
+	for key := range m.passFragile {
+		delete(m.pass, key)
+	}
+	clear(m.passFragile)
+}
 
 // place is where a path leads, for the calls that make and move names: whether something is
 // there, whether its directory is, whether that is the system volume, and if so why it is not
@@ -4033,7 +4073,7 @@ func (p *Process) doSymlink(text, path string) int64 {
 	if t.mt.hasOverlay() {
 		t.mt.clearWhiteout(t.rel)
 	}
-	p.m.changed() // a name that may lead to a directory
+	p.m.changedLinks() // a name that may lead to a directory
 	p.created(t)
 	return 0
 }

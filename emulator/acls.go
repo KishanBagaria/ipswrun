@@ -102,7 +102,14 @@ func (p *Process) readCreateFilesec(addr uint64) (*acl, int64) {
 // setACL gives a host file a list, or takes its list off: a list of no entries is none, as a
 // Mac says of a file that was given one.
 func (m *Machine) setACL(id hostFile, list *acl) {
-	m.changed() // invalidate cached directory search permissions
+	if m.acls[id] != nil || list != nil && len(list.entries) != 0 { // who may pass may differ (see permits)
+		m.changed()
+	}
+	m.setNewACL(id, list)
+}
+
+// setNewACL is setACL of a file just made (see ownNew).
+func (m *Machine) setNewACL(id hostFile, list *acl) {
 	if list == nil || len(list.entries) == 0 {
 		delete(m.acls, id)
 	} else {
@@ -156,7 +163,7 @@ func (p *Process) inheritACL(t target, st *syscall.Stat_t) {
 		le.PutUint32(entry[16:], flags)
 		list.entries = append(list.entries, entry)
 	}
-	p.m.setACL(hostFileOf(st), list)
+	p.m.setNewACL(hostFileOf(st), list)
 }
 
 // What an entry is, and the rights it is of (bsd/sys/kauth.h).

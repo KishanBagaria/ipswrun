@@ -192,6 +192,7 @@ type Machine struct {
 	powerUserAssertions uint32                   // kPMSetUserAssertionLevels bitmask
 	powerClamshellState uint32                   // kPMSetClamshellSleepState state
 	pass                map[passKey]bool         // which directories who may search, as found until something changes (see searchable)
+	passFragile         map[passKey]bool         // of those, what a name made may change: links, and names that are no directory or not there (see changedLinks)
 	passChanges         uint64                   // how many times a mode, an owner or a name has changed
 	passSeen            uint64                   // and how many of those pass was found after
 	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)

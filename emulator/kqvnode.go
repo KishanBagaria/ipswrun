@@ -673,8 +673,14 @@ func (v vnodeTeller) opened(path string, flags uint64) func(int64) {
 	if flags&(create|truncate) == 0 || path == "" {
 		return nil
 	}
-	st, id, there := v.p.vnodeNamed(path, openFollows(path, flags))
-	_, _, link := v.p.vnodeNamed(path, false)
+	// The name as it is, and, only if it is a link that is followed, what it leads to: of any
+	// other name, which is there or not whether it is followed or not, the two are the same,
+	// and each is a walk of the whole path.
+	st, id, link := v.p.vnodeNamed(path, false)
+	there := link
+	if link && st.Mode&syscall.S_IFMT == syscall.S_IFLNK && openFollows(path, flags) {
+		st, id, there = v.p.vnodeNamed(path, true)
+	}
 	parent, ok := v.p.vnodeParent(path)
 	return func(r int64) {
 		switch {

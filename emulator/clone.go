@@ -171,6 +171,7 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 	if err := t2.root.Mkdir(t2.rel, 0o700); err != nil {
 		return hostErrno(err)
 	}
+	p.m.changedLinks() // a directory made (see searchable)
 	if t2.mt.hasOverlay() {
 		t2.mt.setOpaque(t2.rel)
 	}

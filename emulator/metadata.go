@@ -563,6 +563,10 @@ func (p *Process) chmodFD(host int, mode uint32) int64 {
 // Never apply the guest's set-ID bits to the backing file.
 func (p *Process) applyMode(st *syscall.Stat_t, mode uint32, chmod func(uint32) error) int64 {
 	id := hostFileOf(st)
+	was := uint32(st.Mode) & 0o7777
+	if said, ok := p.m.said[id]; ok {
+		was = uint32(said)
+	}
 	host := mode &^ 0o6000
 	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 		// os.Root needs owner read and search permission to traverse a
@@ -581,7 +585,10 @@ func (p *Process) applyMode(st *syscall.Stat_t, mode uint32, chmod func(uint32) 
 	} else {
 		delete(p.m.said, id)
 	}
-	p.m.changed()
+	// Only who may search a directory decides who may pass it (see searchable).
+	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR && (was^mode)&0o111 != 0 {
+		p.m.changed()
+	}
 	return 0
 }
 
@@ -591,8 +598,7 @@ func (p *Process) wroteRegular(f *hostFileFD, id hostFile) {
 	if p.m.said[id]&0o6000 == 0 {
 		return
 	}
-	delete(p.m.said, id)
-	p.m.changed()
+	delete(p.m.said, id) // of a regular file, whose mode lets nobody pass a directory or not
 	if t, ok := p.writableTarget(f.path); ok {
 		var st syscall.Stat_t
 		if t.statRaw(true, &st) == nil && hostFileOf(&st) == id {
@@ -756,6 +762,12 @@ func (m *Machine) own(id hostFile, owner Owner) {
 	if m.owned(id) != owner {
 		m.changed()
 	}
+	m.ownNew(id, owner)
+}
+
+// ownNew is own of a file just made: what was found of its name was found of a name that was
+// not there, which changedLinks lets go of a directory or a link made.
+func (m *Machine) ownNew(id hostFile, owner Owner) {
 	if owner == (Owner{m.user.uid, m.user.gid}) {
 		delete(m.owners, id)
 	} else {
@@ -780,7 +792,10 @@ func (p *Process) created(t target) {
 		p.inheritClass(&st, &dir)
 		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
 	}
-	p.m.own(hostFileOf(&st), owner)
+	p.m.ownNew(hostFileOf(&st), owner)
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG { // a directory or a link, where a link may lead
+		p.m.changedLinks()
+	}
 	if owner != (Owner{p.m.user.uid, p.m.user.gid}) || p.m.flags[hostFileOf(&st)] != 0 {
 		p.m.recordOwner(t, hostFileOf(&st))
 	}
