@@ -102,7 +102,9 @@ func (p *Process) punchHole(f fd, arg uint64, a []uint64) int64 {
 		return hostErrno(err)
 	}
 	if mf != nil {
-		clear(mf.shared.data[off:end])
+		// The hole is zeros in the mapping too, but for what the guest stored there meanwhile
+		// (see load).
+		mergeFile(mf.shared.data, mf.shadow[off:end], make([]byte, end-off), int(off))
 		clear(mf.shadow[off:end])
 	}
 	p.m.fileChangedHost(hf.host)
