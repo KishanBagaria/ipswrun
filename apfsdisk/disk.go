@@ -4,7 +4,6 @@ package apfsdisk
 
 import (
 	"io"
-	"sort"
 	"sync"
 )
 
@@ -16,21 +15,6 @@ type Disk struct {
 	size   int64
 	mu     sync.Mutex
 	blocks map[uint64][]byte // by block number, each blockSize bytes
-}
-
-// Size is the original's size: the container is no larger for the volumes added.
-func (d *Disk) Size() int64 { return d.size }
-
-// Changed is the numbers of the blocks that differ from the original, in order.
-func (d *Disk) Changed() []uint64 {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	n := make([]uint64, 0, len(d.blocks))
-	for b := range d.blocks {
-		n = append(n, b)
-	}
-	sort.Slice(n, func(i, j int) bool { return n[i] < n[j] })
-	return n
 }
 
 // ReadAt reads the original, with the blocks this disk has in their place.

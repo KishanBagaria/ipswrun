@@ -757,7 +757,7 @@ func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, err
 	// An identity kept in a copy-on-write base and not yet in the upper is copied up, as the
 	// guest's own writes to it are: what is kept with it later goes to the upper, and the base
 	// is not changed.
-	if run.DataBase != "" && dataDir != "" {
+	if run.DataBase != "" {
 		if _, err := os.Stat(filepath.Join(dataDir, identityFile)); errors.Is(err, os.ErrNotExist) {
 			if text, err := os.ReadFile(filepath.Join(run.DataBase, identityFile)); err == nil {
 				if err := os.MkdirAll(dataDir, 0o755); err != nil {

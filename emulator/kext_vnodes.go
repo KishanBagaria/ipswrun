@@ -145,8 +145,8 @@ func kpiVnodeOpen(k *kextHost) {
 	}
 	// FREAD and FWRITE, and O_SHLOCK and O_EXLOCK, which vn_open_auth hands the device's own
 	// open as they are (it is open1, for a descriptor, that takes the lock they ask for).
-	const fread, fwrite, oShlock, oExlock = 0x1, 0x2, 0x10, 0x20
-	if mode&^(fread|fwrite|oShlock|oExlock) != 0 {
+	const fread, fwrite = 0x1, 0x2
+	if mode&^(fread|fwrite|oSharedLock|oExclusiveLock) != 0 {
 		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): only an open to read or write, with a lock or not, is known\n%s", path, mode, k.backtrace())
 	}
 	if err := k.openDevice(v, mode, ctx); err != 0 {

@@ -24,9 +24,7 @@ const (
 	typeFSTree    = 0x0e
 	typeExtentRef = 0x0f
 	typeSnapMeta  = 0x10
-	typeFreeQueue = 0x09
 	physical      = 0x40000000
-	ephemeral     = 0x80000000
 	typeMask      = 0xffff
 
 	nxBlockSize   = 36
@@ -46,7 +44,6 @@ const (
 	cpmLast       = 1
 	omapTree      = 48
 	smDev0        = 48
-	smChunkCount  = smDev0 + 8
 	smCIBCount    = smDev0 + 16
 	smCABCount    = smDev0 + 20
 	smFreeCount   = smDev0 + 24

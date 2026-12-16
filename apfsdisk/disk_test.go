@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -143,7 +144,7 @@ func TestAddVolumes(t *testing.T) {
 		t.Fatal("block 0 is not the checkpoint's superblock")
 	}
 	bitmaps := bitmapBlocks(t, c)
-	for _, b := range d.Changed() {
+	for _, b := range slices.Sorted(maps.Keys(d.blocks)) {
 		data, _ := d.block(b)
 		_, _, typ, sub := object(data)
 		if bitmaps[b] {

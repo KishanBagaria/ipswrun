@@ -2,6 +2,7 @@ package apfsdisk
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -165,12 +166,14 @@ func AddVolumes(base io.ReaderAt, size int64, f Format, vols []Volume) (*Disk, [
 		d.put(system[0], v)
 	}
 	// The container's object map gains the volumes, in its one node.
-	slices.SortFunc(recs, func(x, y record) int { return bytes.Compare(omapSortKey(x.key), omapSortKey(y.key)) })
-	// A full table of contents grows by eight entries (BTREE_TOC_ENTRY_INCREMENT).
+	slices.SortFunc(recs, func(x, y record) int {
+		return cmp.Or(cmp.Compare(le.Uint64(x.key), le.Uint64(y.key)), cmp.Compare(le.Uint64(x.key[8:]), le.Uint64(y.key[8:])))
+	})
+	// A full table of contents grows by BTREE_TOC_ENTRY_INCREMENT entries.
 	// limit(unmeasured): a container object map's table of contents grows eight entries at a time when full, as Apple's APFS reference names the increment; no full one was seen.
 	toc := int(le.Uint16(leaf[42:]))
 	for len(recs)*4 > toc {
-		toc += 8 * 4
+		toc += types.BTREE_TOC_ENTRY_INCREMENT * 4
 	}
 	node, err := leafNode(recs, true, toc, nil, le.Uint32(leaf[blockSize-infoSize:]))
 	if err != nil {
@@ -209,15 +212,6 @@ func omapKey(oid, xid uint64) []byte {
 	le.PutUint64(k, oid)
 	le.PutUint64(k[8:], xid)
 	return k
-}
-
-// omapSortKey orders object map keys by object, then transaction.
-func omapSortKey(k []byte) []byte {
-	s := make([]byte, 16)
-	for i := range 8 {
-		s[i], s[8+i] = k[7-i], k[15-i]
-	}
-	return s
 }
 
 // Offsets in apfs_superblock_t.
