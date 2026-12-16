@@ -14,12 +14,17 @@ import (
 // paBitsByIPS maps TCR_EL1.IPS encodings (0..5) to physical address widths in bits.
 var paBitsByIPS = [...]int{32, 36, 40, 42, 44, 48}
 
-// stage1Config computes TCR_EL1 for 4 KiB Stage-1 translation on both TTBR0 (48-bit EL0 user space
-// with TBI0) and TTBR1 (48-bit EL1 kernel space) and returns the usable IPA upper bound.
-// Returns ok=false if 4 KiB Stage-1 translation is unsupported or the IPA space is too small.
-func stage1Config(ipaBits int, mmfr0 uint64, ipaBase uint64) (tcr, ipaLimit uint64, ok bool) {
-	if (mmfr0>>28)&0xF == 0xF {
-		return 0, 0, false // 4 KiB Stage-1 granule not supported
+// stage1Config computes TCR_EL1 for Stage-1 translation of TTBR0 (EL0 user space, with TBI0)
+// and TTBR1 (EL1 kernel space) with the 16 KiB granule if gran16 and the core has it, else the
+// 4 KiB granule, and returns the usable IPA upper bound and whether it is the 16 KiB granule.
+// With 16 KiB, the two spaces are 47 bits each (T0SZ = T1SZ = 17): three levels of tables,
+// the first of 2048 entries, a 16 KiB page to an entry. With 4 KiB, they are 48 bits: four
+// levels, a 16 KiB page to four entries. Returns ok=false if no granule it can use is there or
+// the IPA space is too small.
+func stage1Config(ipaBits int, mmfr0 uint64, ipaBase uint64, gran16 bool) (tcr, ipaLimit uint64, is16, ok bool) {
+	is16 = gran16 && (mmfr0>>20)&0xF != 0 // ID_AA64MMFR0_EL1.TGran16: 0 is none
+	if !is16 && (mmfr0>>28)&0xF == 0xF {
+		return 0, 0, false, false // 4 KiB Stage-1 granule not supported
 	}
 	paRange := min(int(mmfr0&0xF), len(paBitsByIPS)-1)
 	reqIPS := len(paBitsByIPS) - 1
@@ -32,7 +37,7 @@ func stage1Config(ipaBits int, mmfr0 uint64, ipaBase uint64) (tcr, ipaLimit uint
 	ips := min(reqIPS, paRange)
 	effectiveBits := min(ipaBits, paBitsByIPS[ips])
 	if effectiveBits < 32 {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	if effectiveBits >= 63 {
 		ipaLimit = ^uint64(0)
@@ -40,15 +45,18 @@ func stage1Config(ipaBits int, mmfr0 uint64, ipaBase uint64) (tcr, ipaLimit uint
 		ipaLimit = uint64(1) << effectiveBits
 	}
 	if ipaBase >= ipaLimit {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	// T0SZ=16 (48-bit VA), IRGN0=1, ORGN0=1, SH0=3, TG0=0 (4 KiB),
-	// T1SZ=16 (48-bit VA), A1=0 (TTBR0 ASID), EPD1=0, IRGN1=1, ORGN1=1, SH1=3, TG1=2 (4 KiB),
-	// IPS=ips, AS=0 (8-bit ASID), TBI0=1 (ignore top byte on user addresses).
-	tcr = 16 | 1<<8 | 1<<10 | 3<<12 | 0<<14 |
-		16<<16 | 1<<24 | 1<<26 | 3<<28 | 2<<30 |
-		uint64(ips)<<32 | 1<<37
-	return tcr, ipaLimit, true
+	// IRGN0=1, ORGN0=1, SH0=3, A1=0 (TTBR0 ASID), EPD1=0, IRGN1=1, ORGN1=1, SH1=3,
+	// IPS=ips, AS=0 (8-bit ASID), TBI0=1 (ignore top byte on user addresses); and
+	// T0SZ=16, TG0=0, T1SZ=16, TG1=2 (4 KiB) or T0SZ=17, TG0=2, T1SZ=17, TG1=1 (16 KiB).
+	tcr = 1<<8 | 1<<10 | 3<<12 | 1<<24 | 1<<26 | 3<<28 | uint64(ips)<<32 | 1<<37
+	if is16 {
+		tcr |= 17 | 2<<14 | 17<<16 | 1<<30
+	} else {
+		tcr |= 16 | 0<<14 | 16<<16 | 2<<30
+	}
+	return tcr, ipaLimit, is16, true
 }
 
 // asidAllocator tracks 8-bit ASIDs (1..255, reserving 0) across guest engines.

@@ -6,12 +6,15 @@ package emulator
 // (macOS arm64) or Linux /dev/kvm (Linux arm64).
 //
 // Guest code runs natively at EL0 of a single process-wide VM with one or more vCPUs, each bound
-// to a dedicated pinned OS thread. Stage-1 page tables use the 4 KiB granule (supported by both
-// Apple Silicon and every arm64 Linux host), mapping each 16 KiB Darwin guest page as four
-// contiguous 4 KiB L3 entries with 8-bit ASIDs in TTBR0_EL1. TTBR1_EL1 maps EL1 kernel pages at
-// the top of virtual memory: the exception vector table (filled with BRK traps), a helper-routine
-// page (TLBI/IC flush + eret, and SIMD Q0..Q31 load/save), and 32 KiB of per-vCPU SIMD staging
-// buffers (512 bytes per vCPU, supporting up to 64 vCPUs).
+// to a dedicated pinned OS thread. Stage-1 page tables use the 16 KiB granule on Hypervisor.framework
+// (every Apple core has it), a 16 KiB Darwin guest page to one L3 entry in three levels of tables,
+// and the 4 KiB granule on KVM (some arm64 Linux hosts have only 4 KiB and 64 KiB), a guest page
+// to four contiguous L3 entries in four levels; with 8-bit ASIDs in TTBR0_EL1. A TLB entry of 4 KiB
+// covers a quarter of what one of 16 KiB does, and guest code walking much memory missed it the
+// more. TTBR1_EL1 maps EL1 kernel memory at the top of virtual memory, in 4 KiB parts of 16 KiB
+// frames: the exception vector table (filled with BRK traps), a helper-routine part (TLBI/IC
+// flush + eret, and SIMD Q0..Q31 load/save), and 32 KiB of per-vCPU SIMD staging buffers (512
+// bytes per vCPU, supporting up to 64 vCPUs).
 
 import (
 	"errors"
@@ -26,8 +29,8 @@ import (
 )
 
 const (
-	vmPageSize  = pageSize // 16 KiB Darwin guest page
-	vmTableSize = 0x1000   // 4 KiB Stage-1 page table granule
+	vmPageSize = pageSize // 16 KiB Darwin guest page
+	vmPartSize = 0x1000   // a 4 KiB part of an EL1 frame (code, vectors, SIMD staging)
 
 	vmRAMBase         uint64 = 0x1_0000_0000 // 4 GiB IPA base for private RAM + page tables
 	vmMaxRAMSize      uint64 = 32 << 30      // cap private RAM arena at 32 GiB
@@ -36,13 +39,14 @@ const (
 	vmMaxVCPUs     = 64
 	vmSIMDSlotSize = 512 // 32 * 16 bytes (Q0..Q31)
 
-	// TTBR1_EL1 kernel virtual addresses (48-bit VA, 4 KiB granule, L0[511]->L1[511]->L2[511]).
-	//   L3[511]      = vmKernelCode: EL1 RO+X helper stubs
-	//   L3[509]      = vmVectors:    EL1 RO+X exception vectors (2 KiB aligned)
-	//   L3[501..508] = vmKernelData: 8 x 4 KiB EL1 RW+XN SIMD staging (64 x 512 B slots)
+	// TTBR1_EL1 kernel virtual addresses, in the 16 KiB frame at 0x...C000 (code and vectors,
+	// EL1 RO+X) and the two at 0x...4000 (SIMD staging, EL1 RW+XN):
+	//   vmKernelCode: helper stubs (part 3 of its frame)
+	//   vmVectors:    exception vectors (part 1, 2 KiB aligned)
+	//   vmKernelData: 8 x 4 KiB SIMD staging (64 x 512 B slots)
 	vmKernelCode      uint64 = 0xFFFF_FFFF_FFFF_F000
 	vmVectors         uint64 = 0xFFFF_FFFF_FFFF_D000
-	vmKernelData      uint64 = 0xFFFF_FFFF_FFFF_5000
+	vmKernelData      uint64 = 0xFFFF_FFFF_FFFF_4000
 	vmKernelDataPages        = 8
 
 	// Offsets inside vmKernelCode.
@@ -274,7 +278,8 @@ var vm struct {
 
 	tcr        uint64
 	kernelRoot uint64
-	dataPages  [vmKernelDataPages]uint64 // IPA of each 4 KiB SIMD staging page
+	gran       uint64                    // Stage-1 translation granule: 4 or 16 KiB (stage1Config)
+	dataPages  [vmKernelDataPages]uint64 // IPA of each 4 KiB SIMD staging part
 	hostPage   uint64
 	idRegs     map[[2]uint32]uint64 // the vCPUs' ID registers (op0 3, op1 0, CRn 0) by CRm and op2
 
@@ -322,8 +327,8 @@ func vmMaxHostVCPUs() int {
 }
 
 func vmSpawnVCPU(index int) (*vmVCPU, error) {
-	pageIdx := index / (vmTableSize / vmSIMDSlotSize)
-	offInPage := (index % (vmTableSize / vmSIMDSlotSize)) * vmSIMDSlotSize
+	pageIdx := index / (vmPartSize / vmSIMDSlotSize)
+	offInPage := (index % (vmPartSize / vmSIMDSlotSize)) * vmSIMDSlotSize
 	c := &vmVCPU{
 		index:         index,
 		work:          make(chan vmWorkItem),
@@ -332,7 +337,7 @@ func vmSpawnVCPU(index int) (*vmVCPU, error) {
 		seenICacheGen: map[uint64]uint64{},
 	}
 	if vm.ram != nil {
-		c.simdData = vmTableAt(vm.dataPages[pageIdx])[offInPage : offInPage+vmSIMDSlotSize]
+		c.simdData = vmPartAt(vm.dataPages[pageIdx])[offInPage : offInPage+vmSIMDSlotSize]
 	}
 	initCh := make(chan error, 1)
 	go func() {
@@ -446,9 +451,13 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 
 	mmfr0 := c0.be.getSys(vmSysIDAA64MMFR0)
 	vm.idRegs = map[[2]uint32]uint64{{7, 0}: mmfr0, {6, 0}: c0.be.getSys(vmSysIDAA64ISAR0), {4, 0}: c0.be.getSys(vmSysIDAA64PFR0)}
-	tcr, ipaLimit, ok := stage1Config(vm.host.ipaBits(), mmfr0, vmRAMBase)
+	tcr, ipaLimit, gran16, ok := stage1Config(vm.host.ipaBits(), mmfr0, vmRAMBase, runtime.GOOS == "darwin")
 	if !ok {
 		return fmt.Errorf("virtualization: 4 KiB Stage-1 granule or %d-bit IPA space is unsupported", vm.host.ipaBits())
+	}
+	vm.gran = 0x1000
+	if gran16 {
+		vm.gran = 0x4000
 	}
 
 	avail := ipaLimit - vmRAMBase
@@ -475,25 +484,22 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 	vm.slots = newMemslotAllocator(1, vm.host.maxMemslots())
 	vm.shared = map[uintptr]*vmSharedChunk{}
 
-	// Kernel TTBR1_EL1 address space (4 KiB tables):
-	// Allocate four 16 KiB frames (16 x 4 KiB sub-pages):
-	//   chunk0: [0] L0, [1] L1, [2] L2, [3] L3
-	//   chunk1: [0] code (vmKernelCode), [1] vectors (vmVectors)
-	//   chunk2: [0..3] SIMD staging pages 0..3 (L3[501..504])
-	//   chunk3: [0..3] SIMD staging pages 4..7 (L3[505..508])
-	tblChunk := vmAllocPageLocked()
+	// Kernel TTBR1_EL1 address space: three 16 KiB frames of 4 KiB parts,
+	//   pgChunk:    [1] vectors (vmVectors), [3] code (vmKernelCode)
+	//   dataChunk0: [0..3] SIMD staging parts 0..3 (vmKernelData)
+	//   dataChunk1: [0..3] SIMD staging parts 4..7
+	// and the tables that map them (below).
 	pgChunk := vmAllocPageLocked()
 	dataChunk0 := vmAllocPageLocked()
 	dataChunk1 := vmAllocPageLocked()
-	l0, l1, l2, l3 := tblChunk, tblChunk+vmTableSize, tblChunk+2*vmTableSize, tblChunk+3*vmTableSize
-	code, vectors := pgChunk, pgChunk+vmTableSize
+	code, vectors := pgChunk+3*vmPartSize, pgChunk+vmPartSize
 
 	for i := range 4 {
-		vm.dataPages[i] = dataChunk0 + uint64(i)*vmTableSize
-		vm.dataPages[4+i] = dataChunk1 + uint64(i)*vmTableSize
+		vm.dataPages[i] = dataChunk0 + uint64(i)*vmPartSize
+		vm.dataPages[4+i] = dataChunk1 + uint64(i)*vmPartSize
 	}
 
-	codeWords := make([]uint32, vmTableSize/4)
+	codeWords := make([]uint32, vmPartSize/4)
 	put := func(at int, w ...uint32) { copy(codeWords[at/4:], w) }
 	// Flush TLB across Inner Shareable domain (vCPU thread can migrate across host cores).
 	put(vmStubFlush, 0xD508831F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0)              // tlbi vmalle1is; dsb sy; isb; eret
@@ -508,42 +514,56 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 	}
 	put(vmStubLoad+64, arm64BRK(vmTrapStub))
 	put(vmStubSave+64, arm64BRK(vmTrapStub))
-	codeSlice := vmTableAt(code)
+	codeSlice := vmPartAt(code)
 	copy(codeSlice, le32(codeWords...))
-	vm.host.icacheInvalidate(unsafe.Pointer(&codeSlice[0]), vmTableSize)
+	vm.host.icacheInvalidate(unsafe.Pointer(&codeSlice[0]), vmPartSize)
 
 	vecWords := make([]uint32, 0x800/4)
 	vecTrap := arm64BRK(vmTrapVector)
 	for i := range vecWords {
 		vecWords[i] = vecTrap
 	}
-	vecSlice := vmTableAt(vectors)
+	vecSlice := vmPartAt(vectors)
 	copy(vecSlice, le32(vecWords...))
-	vm.host.icacheInvalidate(unsafe.Pointer(&vecSlice[0]), vmTableSize)
+	vm.host.icacheInvalidate(unsafe.Pointer(&vecSlice[0]), vmPartSize)
 
-	// Wire L0[511] -> L1[511] -> L2[511] -> L3[501..511].
 	// Global EL1 descriptors (nG=0): AF=1<<10, SH=3<<8, AttrIndx=0, valid page=3.
 	const (
 		el1ROX  = 3 | 1<<7 | 3<<8 | 1<<10 | 1<<54  // AP=10 (EL1 RO), UXN=1, PXN=0
 		el1RWXN = 3 | 3<<8 | 1<<10 | 1<<53 | 1<<54 // AP=00 (EL1 RW), PXN=1, UXN=1
 	)
-	le.PutUint64(vmTableAt(l0)[511*8:], l1|3)
-	le.PutUint64(vmTableAt(l1)[511*8:], l2|3)
-	le.PutUint64(vmTableAt(l2)[511*8:], l3|3)
-	le.PutUint64(vmTableAt(l3)[511*8:], code|el1ROX)
-	le.PutUint64(vmTableAt(l3)[509*8:], vectors|el1ROX)
-	for i := range vmKernelDataPages {
-		le.PutUint64(vmTableAt(l3)[(501+i)*8:], vm.dataPages[i]|el1RWXN)
+	put64 := func(table uint64, idx int, desc uint64) { le.PutUint64(vmTableAt(table)[idx*8:], desc) }
+	if gran16 {
+		// L1[2047] -> L2[2047] -> L3[2045..2047], a 16 KiB frame each.
+		l1, l2, l3 := vmAllocPageLocked(), vmAllocPageLocked(), vmAllocPageLocked()
+		put64(l1, 2047, l2|3)
+		put64(l2, 2047, l3|3)
+		put64(l3, 2047, pgChunk|el1ROX)
+		put64(l3, 2045, dataChunk0|el1RWXN)
+		put64(l3, 2046, dataChunk1|el1RWXN)
+		vm.kernelRoot = l1
+	} else {
+		// L0[511] -> L1[511] -> L2[511] -> L3[500..511], four 4 KiB tables in one frame.
+		tblChunk := vmAllocPageLocked()
+		l0, l1, l2, l3 := tblChunk, tblChunk+vm.gran, tblChunk+2*vm.gran, tblChunk+3*vm.gran
+		put64(l0, 511, l1|3)
+		put64(l1, 511, l2|3)
+		put64(l2, 511, l3|3)
+		put64(l3, 511, code|el1ROX)
+		put64(l3, 509, vectors|el1ROX)
+		for i := range vmKernelDataPages {
+			put64(l3, 500+i, vm.dataPages[i]|el1RWXN)
+		}
+		vm.kernelRoot = l0
 	}
-
-	vm.kernelRoot = l0
-	c0.simdData = vmTableAt(vm.dataPages[0])[:vmSIMDSlotSize]
+	c0.simdData = vmPartAt(vm.dataPages[0])[:vmSIMDSlotSize]
 	c0.configureEL1(tcr, vm.kernelRoot)
 	return nil
 }
 
 func vmPageAt(ipa uint64) []byte  { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vmPageSize] }
-func vmTableAt(ipa uint64) []byte { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vmTableSize] }
+func vmTableAt(ipa uint64) []byte { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vm.gran] }
+func vmPartAt(ipa uint64) []byte  { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vmPartSize] }
 
 // vmAllocPageLocked allocates a zeroed 16 KiB guest page frame from the main RAM arena (caller holds vm.memMu).
 func vmAllocPageLocked() uint64 {
@@ -860,8 +880,8 @@ type vmEngine struct {
 	// Address space memory state (protected by memMu).
 	memMu      sync.Mutex
 	root       uint64
-	tablePages []uint64 // 16 KiB backing frames for 4 KiB page tables
-	freeTables []uint64 // unused 4 KiB sub-pages carved from tablePages
+	tablePages []uint64 // 16 KiB backing frames for page tables
+	freeTables []uint64 // unused 4 KiB tables carved from tablePages (4 KiB granule)
 	pages      map[uint64]*vmPage
 
 	tlbGen    atomic.Uint64
@@ -912,7 +932,9 @@ func (e *vmEngine) allocTableLocked() uint64 {
 	}
 	chunk := vmAllocPage()
 	e.tablePages = append(e.tablePages, chunk)
-	e.freeTables = append(e.freeTables, chunk+3*vmTableSize, chunk+2*vmTableSize, chunk+vmTableSize)
+	for t := chunk + vmPageSize - vm.gran; t > chunk; t -= vm.gran {
+		e.freeTables = append(e.freeTables, t)
+	}
 	return chunk
 }
 
@@ -1194,18 +1216,23 @@ func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	stopf("virtualization: system register %d %d %d %d %d", op0, op1, crn, crm, op2)
 }
 
-// ---- memory (4-level 4 KiB Stage-1 page tables) ----
+// ---- memory (Stage-1 page tables: 3 levels of 16 KiB or 4 levels of 4 KiB) ----
 
 func storeDesc(table []byte, idx uint64, val uint64) {
 	atomic.StoreUint64((*uint64)(unsafe.Pointer(&table[idx*8])), val)
 }
 
-// l3TableLocked returns the L3 page table slice (512 x 8 bytes) covering the 16 KiB guest page vpn.
+// l3TableLocked returns the L3 page table covering the 16 KiB guest page vpn.
 // Caller must hold e.memMu.
 func (e *vmEngine) l3TableLocked(vpn uint64, create bool) []byte {
 	va := vpn * vmPageSize
+	shifts, levels, mask := [3]uint64{39, 30, 21}, 3, uint64(0x1FF) // 4 KiB: L0, L1, L2
+	if vm.gran == vmPageSize {
+		shifts, levels, mask = [3]uint64{36, 25}, 2, 0x7FF // 16 KiB: L1, L2
+	}
 	table := e.root
-	for _, idx := range [3]uint64{(va >> 39) & 0x1FF, (va >> 30) & 0x1FF, (va >> 21) & 0x1FF} {
+	for _, shift := range shifts[:levels] {
+		idx := (va >> shift) & mask
 		tbl := vmTableAt(table)
 		next := le.Uint64(tbl[idx*8:])
 		if next&1 == 0 {
@@ -1215,21 +1242,22 @@ func (e *vmEngine) l3TableLocked(vpn uint64, create bool) []byte {
 			next = e.allocTableLocked() | 3
 			storeDesc(tbl, idx, next)
 		}
-		table = next &^ 0xFFF
+		table = next &^ (vm.gran - 1)
 	}
 	return vmTableAt(table)
 }
 
-// pointLocked writes the 4 contiguous 4 KiB L3 leaf descriptors for the 16 KiB guest page vpn.
-// PROT_NONE (prot == 0) is marked invalid so all accesses fault; execute-only (prot == 4) uses
-// AP[2:1]=00 with UXN=0 so EL0 instruction fetch succeeds while EL0 data reads/writes fault.
+// pointLocked writes the L3 leaf descriptors for the 16 KiB guest page vpn: one of 16 KiB, or
+// four contiguous ones of 4 KiB. PROT_NONE (prot == 0) is marked invalid so all accesses fault;
+// execute-only (prot == 4) uses AP[2:1]=00 with UXN=0 so EL0 instruction fetch succeeds while EL0
+// data reads/writes fault.
 func (e *vmEngine) pointLocked(vpn uint64, pg *vmPage) {
 	l3 := e.l3TableLocked(vpn, pg != nil)
 	if l3 == nil {
 		return
 	}
 	va := vpn * vmPageSize
-	baseIdx := (va >> 12) & 0x1FF // always a multiple of 4 since vmPageSize == 16 KiB
+	baseIdx := (va / vm.gran) & (vm.gran/8 - 1) // a multiple of 4 with 4 KiB
 	var baseBits uint64
 	if pg != nil && pg.common && pg.prot&2 != 0 {
 		stopf("virtualization: %#x would be written in a frame others point at", vpn*vmPageSize)
@@ -1247,10 +1275,10 @@ func (e *vmEngine) pointLocked(vpn uint64, pg *vmPage) {
 			baseBits |= 1 << 54 // UXN=1: non-executable
 		}
 	}
-	for k := range uint64(vmPageSize / vmTableSize) {
+	for k := range vmPageSize / vm.gran {
 		var desc uint64
 		if baseBits != 0 {
-			desc = (pg.ipa + k*vmTableSize) | baseBits
+			desc = (pg.ipa + k*vm.gran) | baseBits
 		}
 		storeDesc(l3, baseIdx+k, desc)
 	}

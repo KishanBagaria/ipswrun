@@ -31,25 +31,34 @@ func TestParseBackend(t *testing.T) {
 
 func TestStage1Config(t *testing.T) {
 	// 40-bit IPA host with 40-bit PARange (2) and TGran4=0 (supported).
-	tcr, limit, ok := stage1Config(40, 2, 0x1_0000_0000)
-	if !ok || limit != 1<<40 {
-		t.Fatalf("stage1Config(40, PARange=2): ok=%v limit=%#x", ok, limit)
+	tcr, limit, is16, ok := stage1Config(40, 2, 0x1_0000_0000, false)
+	if !ok || is16 || limit != 1<<40 {
+		t.Fatalf("stage1Config(40, PARange=2): ok=%v 16K=%v limit=%#x", ok, is16, limit)
 	}
-	if (tcr>>32)&7 != 2 || (tcr>>14)&3 != 0 || (tcr>>30)&3 != 2 || (tcr>>37)&1 != 1 {
-		t.Errorf("unexpected TCR_EL1 %#x", tcr)
+	if (tcr>>32)&7 != 2 || tcr&0x3F != 16 || (tcr>>14)&3 != 0 || (tcr>>16)&0x3F != 16 || (tcr>>30)&3 != 2 || (tcr>>37)&1 != 1 {
+		t.Errorf("unexpected 4 KiB TCR_EL1 %#x", tcr)
 	}
 	// Host with PARange=1 (36-bit) clamps 40-bit request down to 36-bit.
-	tcr, limit, ok = stage1Config(40, 1, 0x1_0000_0000)
+	tcr, limit, _, ok = stage1Config(40, 1, 0x1_0000_0000, false)
 	if !ok || limit != 1<<36 || (tcr>>32)&7 != 1 {
 		t.Errorf("stage1Config clamp to 36-bit: ok=%v limit=%#x tcr=%#x", ok, limit, tcr)
 	}
 	// TGran4 = 0xF (unsupported).
-	if _, _, ok := stage1Config(40, 0xF<<28|2, 0x1_0000_0000); ok {
+	if _, _, _, ok := stage1Config(40, 0xF<<28|2, 0x1_0000_0000, false); ok {
 		t.Errorf("stage1Config succeeded when TGran4=0xF")
 	}
 	// IPA base past limit fails.
-	if _, _, ok := stage1Config(32, 0, 1<<32); ok {
+	if _, _, _, ok := stage1Config(32, 0, 1<<32, false); ok {
 		t.Errorf("stage1Config succeeded when ipaBase >= ipaLimit")
+	}
+	// TGran16 = 1: 16 KiB, 47-bit spaces, even with no 4 KiB granule.
+	tcr, _, is16, ok = stage1Config(40, 0xF<<28|1<<20|2, 0x1_0000_0000, true)
+	if !ok || !is16 || tcr&0x3F != 17 || (tcr>>14)&3 != 2 || (tcr>>16)&0x3F != 17 || (tcr>>30)&3 != 1 || (tcr>>32)&7 != 2 {
+		t.Errorf("16 KiB: ok=%v 16K=%v TCR_EL1 %#x", ok, is16, tcr)
+	}
+	// TGran16 = 0: 4 KiB, though 16 KiB was wanted.
+	if _, _, is16, ok = stage1Config(40, 2, 0x1_0000_0000, true); !ok || is16 {
+		t.Errorf("no TGran16: ok=%v 16K=%v", ok, is16)
 	}
 }
 
