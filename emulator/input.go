@@ -19,6 +19,7 @@ import (
 //	20 key a                  a key is pressed and let go; "key shift down" and "key shift up" hold one
 //	21 type Hello             the keys that type the rest of the line on a US keyboard
 //	30 still 5                the script waits until the display has been still for 5 seconds
+//	31 end                    the run ends, as at its timeout but with its stop said to be the script's
 //
 // "still" is for what is to be done once the machine shows something and waits, as a person
 // waits for a window to be up before they type into it: from its time on, the script waits
@@ -43,6 +44,7 @@ type InputEvent struct {
 	Usage   uint32        // a key's usage on the keyboard's page
 	Down    bool          // the key is pressed, and not let go
 	Still   time.Duration // nothing is done: the script waits for the display to be still this long
+	End     bool          // nothing is done: the run ends
 }
 
 // How long a key or a button is held by "key", "click" and "type", and what is left between
@@ -213,8 +215,13 @@ func ParseInput(script string) ([]InputEvent, error) {
 				return nil, bad("still takes a number of seconds")
 			}
 			events = append(events, InputEvent{At: at, Still: time.Duration(seconds * float64(time.Second))})
+		case "end":
+			if len(words) != 1 {
+				return nil, bad("end takes nothing")
+			}
+			events = append(events, InputEvent{At: at, End: true})
 		default:
-			return nil, bad("it is not move, button, click, key, type or still")
+			return nil, bad("it is not move, button, click, key, type, still or end")
 		}
 	}
 	slices.SortStableFunc(events, func(a, b InputEvent) int { return int(a.At - b.At) })
@@ -295,6 +302,7 @@ func (m *Machine) startInput() {
 	m.ensureEvents()
 	m.inputLeft = len(events)
 	start := m.clock.now()
+	began := start
 	go func() {
 		for _, e := range events {
 			if !m.waitInput(start.Add(e.At)) {
@@ -308,6 +316,13 @@ func (m *Machine) startInput() {
 				start = since.Add(-e.At)
 				m.post(func() { m.inputLeft-- })
 				continue
+			}
+			if e.End {
+				m.post(func() {
+					m.inputLeft--
+					m.triggerStop(fmt.Sprintf("input: end at %gs", m.clock.now().Sub(began).Seconds()))
+				})
+				return
 			}
 			m.post(func() { m.inputLeft--; m.input(e) })
 		}

@@ -64,7 +64,7 @@ func TestParseInput(t *testing.T) {
 			t.Errorf("event %d is %+v, not %+v", i, events[i], want[i])
 		}
 	}
-	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a", "1 still 1e-10", "1 still 1e20", "1 still NaN", "1 still Inf"} {
+	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a", "1 still 1e-10", "1 still 1e20", "1 still NaN", "1 still Inf", "1 end now"} {
 		if _, err := ParseInput(bad); err == nil {
 			t.Errorf("%q was taken", bad)
 		}
@@ -72,6 +72,10 @@ func TestParseInput(t *testing.T) {
 	events, err = ParseInput("30 still 2.5\n30 key return\n")
 	if err != nil || len(events) != 3 || events[0] != (InputEvent{At: 30 * time.Second, Still: 2500 * ms}) || events[1].Usage != 0x28 {
 		t.Errorf("a wait for the display and what follows it: %+v, %v", events, err)
+	}
+	events, err = ParseInput("40 end\n30 still 2\n")
+	if err != nil || len(events) != 2 || events[1] != (InputEvent{At: 40 * time.Second, End: true}) {
+		t.Errorf("the script's end: %+v, %v", events, err)
 	}
 	for c, usage := range map[byte]uint32{'a': 0x04, 'z': 0x1d, '1': 0x1e, '0': 0x27, '-': 0x2d, '=': 0x2e, '[': 0x2f, ']': 0x30, '\\': 0x31, ';': 0x33, '\'': 0x34, '`': 0x35, ',': 0x36, '.': 0x37, '/': 0x38, ' ': 0x2c} {
 		if got, shift, ok := inputKey(c); !ok || shift || got != usage {

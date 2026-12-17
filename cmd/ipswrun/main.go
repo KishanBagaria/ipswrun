@@ -793,6 +793,9 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 		}
 		if out.StopTrigger != "" && !o.jsonOut {
 			out.stderr += fmt.Sprintf("ipswrun: %s: stopped on trigger %s\n", out.name, out.StopTrigger)
+			if running := machine.Running(); running != "" {
+				out.stderr += running + "\n"
+			}
 		}
 		if o.Stop.OnFrame > 0 && out.Frames == 0 && out.StopTrigger == "" && !o.jsonOut {
 			out.stderr += fmt.Sprintf("ipswrun: %s: --stop-on-frame=%d did not fire (0 display frames rendered)\n", out.name, o.Stop.OnFrame)
@@ -1315,7 +1318,7 @@ watchOS 26+.`)
 	planOnly := flag.Bool("plan", false, "resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit")
 	jsonOut := flag.Bool("json", false, "emit structured JSON on stdout (for single/multi runs, --bisect, --releases, --plan, and errors)")
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
-	input := flag.String("input", "", "a script of what is done at the machine's keyboard and trackpad (a VirtualMac2,1's), a line each: a time in seconds since the run started, and move <x> <y>, button <left|right|middle> <down|up>, click [button], key <name|character|usage> [down|up], type <text>, or still <seconds> to wait until the display has been still that long, what follows being put off by as much")
+	input := flag.String("input", "", "a script of what is done at the machine's keyboard and trackpad (a VirtualMac2,1's), a line each: a time in seconds since the run started, and move <x> <y>, button <left|right|middle> <down|up>, click [button], key <name|character|usage> [down|up], type <text>, still <seconds> to wait until the display has been still that long, what follows being put off by as much, or end to end the run")
 	live := flag.Int("live", 0, "a `port` of this computer's own (127.0.0.1) at which the run serves a page that shows the machine's display as it runs and takes the keyboard and the pointer over it for the machine's (a VirtualMac2,1's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge --on-demand): open http://127.0.0.1:<port>/ in a browser. For one release")
 	window := flag.Bool("window", false, "give the machine's display (a VirtualMac2,1's) a window on this Mac, which shows each frame as it is ready and whose keyboard and pointer are the machine's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge named --on-demand; closing it ends the run. For one release, on a Mac with Apple silicon and the hypervisor backend")
 	restoreDisk := flag.Bool("restore-disk", false, "present the restore image’s system disk to the VirtualMac2,1 storage drivers, with empty Preboot and Data volumes added when there is an identity; what the drivers write is kept in the --data directory (in memory without one), never in the image (cannot be combined with --disk or snapshots)")

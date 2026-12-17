@@ -65,6 +65,16 @@ func (m *Machine) StopTrigger() string {
 	return ""
 }
 
+// Running names the processes that had not ended when the run did, a line each, as a stop's
+// diagnostics name them: for a run a trigger ended, which has none.
+func (m *Machine) Running() string {
+	var out []string
+	for _, p := range m.live() {
+		out = append(out, fmt.Sprintf("  running: %s (pid %d)", p.label, p.pid))
+	}
+	return strings.Join(out, "\n")
+}
+
 // stopTriggered reports whether a stop condition has fired.
 func (m *Machine) stopTriggered() bool { return m.stopReason.Load() != nil }
 
