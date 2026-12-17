@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -190,6 +191,26 @@ func TestStartedAtLoadLeavesProvided(t *testing.T) {
 	}
 	if got, _ := startedAtLoad(loaded, nil, nil)(); got != nil {
 		t.Errorf("nothing named: got %v", got)
+	}
+}
+
+// launchservicesd is started as launchd loads it on a Mac with an identity, as keybagd is, and
+// the run's programs wait for keybagd alone.
+func TestMacIdentityAtLoad(t *testing.T) {
+	loaded := func() ([]LoadedJob, error) {
+		return []LoadedJob{
+			{Label: "com.apple.mobile.keybagd", Services: []string{"com.apple.mobile.keybagd.xpc"}},
+			{Label: "com.apple.coreservices.launchservicesd", Services: []string{"com.apple.coreservices.launchservicesd"}},
+			{Label: "test.other", Services: []string{"test.other.xpc"}},
+		}, nil
+	}
+	got, _ := atBoot(startedAtLoad(loaded, macIdentityAtLoad, nil), macIdentityBootWaited)()
+	boot := map[string]bool{}
+	for _, job := range got {
+		boot[job.Label] = job.Boot
+	}
+	if want := map[string]bool{"com.apple.mobile.keybagd": true, "com.apple.coreservices.launchservicesd": false}; !maps.Equal(boot, want) {
+		t.Errorf("started at load (and waited for): got %v, want %v", boot, want)
 	}
 }
 

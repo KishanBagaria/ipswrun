@@ -560,12 +560,12 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	for _, d := range run.Daemons {
 		provided = append(provided, d.Services...)
 	}
-	var identityNamed []string
+	var identityNamed, bootWaited []string
 	if withIdentity {
-		identityNamed = macIdentityAtLoad
+		identityNamed, bootWaited = macIdentityAtLoad, macIdentityBootWaited
 	}
-	atLoad := atBoot(startedAtLoad(loaded, append(slices.Clone(run.OnDemand), identityNamed...), provided), identityNamed)
-	identityAtLoad := atBoot(startedAtLoad(loaded, identityNamed, provided), identityNamed)
+	atLoad := atBoot(startedAtLoad(loaded, append(slices.Clone(run.OnDemand), identityNamed...), provided), bootWaited)
+	identityAtLoad := atBoot(startedAtLoad(loaded, identityNamed, provided), bootWaited)
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
 	// home: as measured of a Mac's launchd (macOS 27.2).
@@ -2862,11 +2862,18 @@ var macIdentityOnDemand = []string{
 	"com.apple.mDNSResponder*",
 }
 
-// macIdentityAtLoad names, by their labels, the jobs whose own start asks for the chip's identity
-// that launchd is to start as it loads them (RunAtLoad), and never by a message to them. keybagd
-// takes messages before it has made the queue it hands them to, so one that a client it serves
-// sent as it starts can end it by a signal; a Mac has started it at boot.
-var macIdentityAtLoad = []string{"com.apple.mobile.keybagd"}
+// macIdentityAtLoad names, by their labels, the jobs that launchd is to start as it loads them
+// (RunAtLoad), as a Mac has at boot, on a Mac with an identity and its devices. keybagd's own start
+// asks for the chip's identity. launchservicesd hands out the application numbers that an
+// application's process asks for as it starts (AppSSOAgent, coreautha and NetAuthAgent abort
+// without one); a Mac has started it at boot (launchctl print, macOS 27.2).
+var macIdentityAtLoad = []string{"com.apple.mobile.keybagd", "com.apple.coreservices.launchservicesd"}
+
+// macIdentityBootWaited names those of macIdentityAtLoad that the run's programs wait for
+// (LoadedJob.Boot). keybagd takes messages before it has made the queue it hands them to, so one
+// that a client it serves sent as it starts can end it by a signal. launchservicesd is not waited for: a message sent to it before it checks in waits for
+// it in its port, as on a Mac.
+var macIdentityBootWaited = []string{"com.apple.mobile.keybagd"}
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.
 func plistInt(v any) (int64, bool) {
