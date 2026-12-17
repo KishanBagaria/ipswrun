@@ -465,9 +465,9 @@ func (m *Machine) holdForBoot(p *Process) {
 }
 
 // booted lets the run's programs go on once each job a Mac starts at boot waits for messages:
-// it has ended or not started, or none of its threads can run, none is in a driver, and none
-// waits for the answer to what it sent, and nothing is left to be done that would start or wake
-// it. A Mac starts these before any program that is a client of theirs exists (keybagd takes
+// it has ended or not started, or none of its threads can run, none is in a driver, none waits
+// to send or for the answer to what it sent, and nothing is left to be done that would start or
+// wake it. A Mac starts these before any program that is a client of theirs exists (keybagd takes
 // messages before it has made the queue it hands them to, so one waiting as it starts can end
 // it); so are they here, before the run's programs and the user's login. It is looked at as the
 // processes are (sweep), and costs nothing once they have gone on.
@@ -484,7 +484,7 @@ func (m *Machine) booted() {
 			return
 		}
 		for _, t := range p.threads {
-			if t.state == runnable || t.runningOn != nil || t.state == waiting && t.kind == waitPort && t.receiving != nil && t.receiving.option&machSendMsg != 0 {
+			if t.state == runnable || t.runningOn != nil || t.state == waiting && (t.kind == waitSend || t.kind == waitPort && t.receiving != nil && t.receiving.option&machSendMsg != 0) {
 				return
 			}
 		}

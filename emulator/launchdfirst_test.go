@@ -266,6 +266,13 @@ func TestRunWaitsForBootJobs(t *testing.T) {
 			t.Fatal("the run's program went on while the job started at boot could run")
 		}
 		for _, th := range p.threads {
+			th.state, th.kind = waiting, waitSend // its message waits for room in a full queue
+		}
+		m.booted()
+		if held.threads[0].suspendCount != 1 || len(m.booting) != 1 {
+			t.Fatal("the run's program went on while the job started at boot waited to send")
+		}
+		for _, th := range p.threads {
 			th.state, th.kind, th.receiving = waiting, waitPort, nil
 		}
 		m.booted()
