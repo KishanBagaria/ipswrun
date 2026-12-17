@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
-| Structured `// limit(...)` annotations | 314 |
+| Structured `// limit(...)` annotations | 316 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -1689,7 +1689,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a link in it: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for what is in the Trash: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension of class %q for %q with flags %#x for the process %d, version %d |
-| `Process.sandboxIssue` | `unimplemented` | a sandbox extension of kind %d, which is not for a file |
+| `Process.sandboxIssue` | `unimplemented` | a sandbox extension of kind %d |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension that is to be of the path as written, for <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension that is to be of the path as written, for a link: <path> |
 | `Process.storageClass` | `unimplemented` | a sandbox extension for a file whose storage class is not known (<why>): <whole> |
@@ -2311,6 +2311,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a generic token with the flag 4, taken by a process that has put a profile on, is EINVAL before nowhere for the number is looked at |
+| `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | kinds 4 to 6 are EPERM to a user's process with no entitlement, after the class, the name, the flags and the pid are looked at (macOS 27.3); which entitlement or user may have them is not known, so they stop |
 | `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |
 | `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |

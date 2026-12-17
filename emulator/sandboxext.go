@@ -10,21 +10,23 @@ import (
 	"maps"
 	pathpkg "path"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 )
 
-// A sandbox extension is leave to use a file, which one process has the kernel write out as a
+// A sandbox extension is leave to use a file (or to look up a Mach service, or open an IOKit
+// class: see sandboxIssueNamed), which one process has the kernel write out as a
 // text (a token) and hands to another, and which that one gives back to the kernel to have the
 // leave (sandbox_extension_issue_file, sandbox_extension_consume, sandbox_extension_release):
 // how a program that asks cfprefsd for the preferences in a file of its own lets the daemon
 // read it. They are the sandbox extension's calls 5, 6 and 7, in no source, and were measured
 // on macOS 27.2 (tests/kernel/system/sandboxext.c).
 //
-// File access is not confined here (see limits.md), so the leave changes nothing: what is kept is
-// what a process can ask about, which is whether a token is one this kernel wrote, and, of a
-// process that has put a profile on, which tokens it holds.
+// File access is not confined here, nor looking up or opening (see limits.md), so the leave
+// changes nothing: what is kept is what a process can ask about, which is whether a token is one
+// this kernel wrote, and, of a process that has put a profile on, which tokens it holds.
 
 // extensions are the tokens a process that has put on a sandbox profile holds, each under the
 // number it was told, and how many times it holds it. A process that has put none on has
@@ -274,14 +276,29 @@ func (p *Process) linksIn(path string) (through, last bool) {
 	return through, last
 }
 
+// tokenFor is the process a token is for, by its pid and version: none of a token for whoever
+// takes it, or of one for pid 0.
+type tokenFor struct{ pid, version uint32 }
+
+// tokenTarget is the process a token is asked for by its pid, if one has it: launchd too.
+func (p *Process) tokenTarget(pid uint64) (tokenFor, bool) {
+	if pid>>32 != 0 {
+		return tokenFor{}, false
+	}
+	if uint32(pid) == launchdPID {
+		return tokenFor{launchdPID, launchdLineage.version}, true
+	}
+	if q := p.m.process(uint32(pid)); q != nil {
+		return tokenFor{q.pid, q.version}, true
+	}
+	return tokenFor{}, false
+}
+
 // tokenWhom is the token's fields of the process it is for: its flags, pid and version, or
 // nothing of a token for the caller.
-func (p *Process) tokenWhom(to *Process, byPid bool) string {
-	switch {
-	case to != nil:
+func tokenWhom(to tokenFor, forProcess bool) string {
+	if forProcess {
 		return fmt.Sprintf("%08x;%08x;%08x", toProcess, to.pid, to.version)
-	case byPid:
-		return fmt.Sprintf("%08x;%08x;%08x", toProcess, 0, 0)
 	}
 	return "00000000;00000000;00000000"
 }
@@ -295,9 +312,10 @@ const toPid = 0x10000
 // measured of a process that is not confined: any class of at most 254 bytes is taken, even
 // none (ENAMETOOLONG of a longer one); the file need not be there if the directory it would
 // be in is (ENOENT otherwise, of no path, and of a name that is not there and is written as a
-// directory); no arguments is EFAULT, no class or no path EINVAL, a kind there is not (9)
-// EINVAL, the flag 4 ENOTSUP, a path of more than 1100 bytes ENAMETOOLONG (taken to be so
-// from 1024, as of every path), and nowhere to write the token EFAULT, which is looked at last.
+// directory); no arguments is EFAULT, no class or no path EINVAL, a kind there is not (7 and
+// on) EINVAL before anything else, the flag 4 ENOTSUP, a path of more than 1100 bytes
+// ENAMETOOLONG (taken to be so from 1024, as of every path), and nowhere to write the token
+// EFAULT, which is looked at last.
 //
 // The token is a text of fields with semicolons between them, which a program hands on and
 // does not read: a signature of the rest in 64 hex digits, 00, the flags, two fields of
@@ -311,7 +329,8 @@ const toPid = 0x10000
 // flag in T is 01: the flag, not the path, as measured on macOS 27.2.1), 03 of the system volume, where the device is
 // not what stat says either, and 0a under /private/var/empty, by rules that were not found:
 // those stop, as do a path with a link in it (a Mac's token names where it leads) or with a
-// letter that is not ASCII, the other kinds (which are not of files), and other flags.
+// letter that is not ASCII, the kinds 4 to 6, and other flags. The kinds 1 to 3, which are not
+// of files, are sandboxIssueNamed's.
 //
 // A token for a process by its pid and the version of it (sandbox_extension_issue_file_to_process,
 // whose library asks with the flags 0x30000 whatever flags it is given) says those flags, the
@@ -331,20 +350,27 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	}
 	w := p.read(a[2], 56)
 	class, kind, subject, flags, buffer, pid, version := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:]), le.Uint64(w[48:])
+	switch {
+	case kind >= 7: // before anything else, as measured of 7 to 13 and of kinds past 32 bits
+		return -eINVAL
+	case kind == machExtension, kind == iokitExtension, kind == genericExtension:
+		return p.sandboxIssueNamed(kind, class, subject, flags, buffer, pid, version)
+	}
 	flags &^= 0x20 // changes nothing of the token, alone or with any of the others: as measured
 	asWritten := flags&canonicalPath != 0
 	unclassed := flags&noStorageClass != 0
 	flags &^= canonicalPath | noStorageClass
 	byPid := flags&^0x10 == toPid
 	switch {
-	case kind == 9, class == 0, subject == 0:
+	case class == 0, subject == 0:
 		return -eINVAL
 	case kind != 0:
-		p.unimplemented(fmt.Sprintf("a sandbox extension of kind %d, which is not for a file", kind), a)
+		// limit(unmeasured): kinds 4 to 6 are EPERM to a user's process with no entitlement, after the class, the name, the flags and the pid are looked at (macOS 27.3); which entitlement or user may have them is not known, so they stop
+		p.unimplemented(fmt.Sprintf("a sandbox extension of kind %d", kind), a)
 		return -eNOSYS
 	case flags == 4:
 		return -eNOTSUP
-	case byPid:
+	case byPid, flags == toProcess && pid == 0 && version == 0: // the second as measured (macOS 27.3)
 	case flags == 0x20000 && version == 0, flags == toPid|1 && pid != 0 && version == 0:
 		return -eINVAL // as measured: half of the flags of a token by an audit token, and the flag 1 with a pid
 	case pid == 0 && (flags != 0 && flags != 0x10 || version != 0), pid != 0 && flags != toProcess:
@@ -353,9 +379,10 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("a sandbox extension of class %q for %q with flags %#x for the process %d, version %d", name, named, flags, int64(pid), version), a)
 		return -eNOSYS
 	}
-	var to *Process // the process it is for, of a token for another (or by its own pid)
+	var to tokenFor // the process it is for, of a token for another (or by its own pid)
 	if pid != 0 {
-		if to = p.m.process(uint32(pid)); to == nil || !byPid && to.version != uint32(version) {
+		var found bool
+		if to, found = p.tokenTarget(pid); !found || !byPid && to.version != uint32(version) {
 			return -eSRCH
 		}
 		// Whoever's it is: a user's for root's or another user's is issued as for its own, as
@@ -425,7 +452,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if unclassed {
 			number = 0
 		}
-		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, byPid || flags == toProcess), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
 		p.write(buffer, str(token))
 		return 0
 	}
@@ -455,9 +482,110 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	if buffer == 0 {
 		return -eFAULT
 	}
-	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
+	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, byPid || flags == toProcess), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
 	p.write(buffer, str(token))
 	return 0
+}
+
+// The kinds of extension that are not of a file: leave to look up a Mach service by its name
+// (sandbox_extension_issue_mach), to open an IOKit user client by its class
+// (sandbox_extension_issue_iokit_registry_entry_class), and one of no name, which a profile's
+// every (extension "class") takes as held (sandbox_extension_issue_generic). As measured of a
+// process that put a profile on (macOS 27.3): a Mach service's is of that one name alone, in
+// its case and not as a pattern; an IOKit one is of the user client's class and not of the
+// service's; a generic one lets it look up and open what a rule with its class allows; and
+// letting go of each takes the leave away again. Looking up and opening are not confined here
+// (see limits.md), so holding one changes nothing but what the process is told it holds.
+const (
+	machExtension    = 1
+	iokitExtension   = 2
+	genericExtension = 3
+)
+
+// forProcess is the flag of a token for one process: by its pid alone, and with 0x20000 by its
+// pid and version as well.
+const forProcess = 0x10000
+
+// sandboxIssueNamed is the sandbox's call 5 of a kind that is not of a file, as measured on
+// macOS 27.3 of a user's process that is not confined (tests/kernel/system/sandboxnamed.c). In
+// order: no class is EINVAL; a class that cannot be read EFAULT, and one of 255 bytes or more
+// ENAMETOOLONG; no name EINVAL but of the generic kind, which has none and reads one only if it
+// is given; a name that cannot be read EFAULT, and one of 1024 bytes or more ENAMETOOLONG; the
+// flag 8 ENOTSUP; with the flag 0x10000, a pid no process has ESRCH, or with 0x20000 too, a
+// version that is not the process's (where pid 0 is taken with version 0 and said as it is);
+// any flag but 2, 4, 0x10, 0x20, 0x40, 0x10000 and 0x20000 with it EINVAL; the flag 4 EPERM of
+// a process that has put a profile on; and nowhere to write the token EFAULT. Without the flag
+// 0x10000 the pid and version are not looked at.
+//
+// The token is the signature, the kind in 2 hex digits, the flags it keeps (0x30000 of a token
+// for a process, and 4: the others are dropped), the pid and version of the process it is for
+// (that process's version, by its pid alone), the class's length in 16 hex digits and the class,
+// and the name as it was given, of any letters and with any semicolons in it; none of the
+// generic kind. A user's token for another user's process (launchd's) is issued as any other.
+func (p *Process) sandboxIssueNamed(kind, class, subject, flags, buffer, pid, version uint64) int64 {
+	if class == 0 {
+		return -eINVAL
+	}
+	name, errno := p.textIn(class, 255)
+	if errno != 0 {
+		return errno
+	}
+	var named []byte
+	if subject == 0 && kind != genericExtension {
+		return -eINVAL
+	} else if subject != 0 {
+		if named, errno = p.textIn(subject, 1024); errno != 0 {
+			return errno
+		}
+	}
+	if flags&8 != 0 {
+		return -eNOTSUP
+	}
+	var to tokenFor
+	if flags&forProcess != 0 && (pid != 0 || flags&0x20000 != 0 && version != 0) {
+		var found bool
+		if to, found = p.tokenTarget(pid); !found || flags&0x20000 != 0 && version != uint64(to.version) {
+			return -eSRCH
+		}
+	}
+	if flags&^(2|4|0x10|0x20|0x40|forProcess|0x20000) != 0 || flags&0x20000 != 0 && flags&forProcess == 0 {
+		return -eINVAL
+	}
+	if flags&prefixMatch != 0 && p.extensions != nil {
+		return -ePERM // of a process that has put a profile on: as measured
+	}
+	if buffer == 0 {
+		return -eFAULT
+	}
+	kept := flags & prefixMatch
+	if flags&forProcess != 0 {
+		kept |= toProcess
+	}
+	text := fmt.Sprintf("%02x;%08x;%08x;%08x;%016x;%s", kind, kept, to.pid, to.version, len(name), name)
+	if kind != genericExtension {
+		text += ";" + string(named)
+	}
+	p.write(buffer, str(signed(text)))
+	return 0
+}
+
+// textIn is a string a call is given, as the kernel copies one in: its bytes up to the one that
+// ends it, EFAULT if one before that cannot be read, and ENAMETOOLONG if none of so many ends it.
+func (p *Process) textIn(addr, most uint64) ([]byte, int64) {
+	var out []byte
+	for uint64(len(out)) < most {
+		at := addr + uint64(len(out))
+		n := min(most-uint64(len(out)), pageSize-at&(pageSize-1))
+		if !p.readableAll(at, n) {
+			return nil, -eFAULT
+		}
+		chunk := p.read(at, n)
+		if i := bytes.IndexByte(chunk, 0); i >= 0 {
+			return append(out, chunk[:i]...), 0
+		}
+		out = append(out, chunk...)
+	}
+	return nil, -eNAMETOOLONG
 }
 
 // sandboxConsume is the sandbox's call 6, {a token, its length with the byte that ends it,
@@ -468,7 +596,9 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 // the one becomes the other: such a length stops); no arguments, and nowhere for the number of
 // a token that is one, EFAULT. Whether its file is still there is not asked. A process that is
 // not confined is told 0. One that has put a profile on is told a number, from 1 and each new
-// one the next; a token it holds already is held once more under the same number.
+// one the next; a token it holds already is held once more under the same number. A token for a
+// process that is not this one is EPERM (see tokenIsFor), before nowhere for the number is
+// looked at.
 func (p *Process) sandboxConsume(a []uint64) int64 {
 	if a[2] == 0 {
 		return -eFAULT
@@ -492,13 +622,19 @@ func (p *Process) sandboxConsume(a []uint64) int64 {
 		return -eNAMETOOLONG
 	case !written(string(text)):
 		return -eINVAL
+	case !p.tokenIsFor(string(text)):
+		return -ePERM
+	case p.extensions != nil && strings.HasPrefix(string(text[65:]), "03;") && tokenFlags(string(text))&prefixMatch != 0:
+		// A generic token with the flag 4 is no leave to one confined, as measured.
+		// limit(unmeasured): a generic token with the flag 4, taken by a process that has put a profile on, is EINVAL before nowhere for the number is looked at
+		return -eINVAL
 	case out == 0:
 		return -eFAULT
 	}
 	token, number := string(text), int64(0)
 	if e := p.extensions; e != nil {
 		for n, h := range e.held {
-			if h.token == token {
+			if heldAs(h.token) == heldAs(token) {
 				number = n
 				h.times++
 			}
@@ -511,6 +647,53 @@ func (p *Process) sandboxConsume(a []uint64) int64 {
 	}
 	p.write(out, le64(uint64(number)))
 	return 0
+}
+
+// tokenIsFor says whether a token this kernel wrote may be taken by the process. One for a process
+// (by its pid, or its pid and version) is for that process as it is and not as it was: a copy of
+// it, and the program it becomes under the same pid, are refused it (EPERM), and one for pid 0
+// is refused to every process. A file's token is refused so to any process, and a token of
+// another kind only to one that has put a profile on: one that has not takes it (and is told 0),
+// as measured on macOS 27.3 of the four kinds (tests/kernel/system/sandboxnamed.c).
+func (p *Process) tokenIsFor(token string) bool {
+	field := strings.SplitN(token[65:], ";", 5) // the kind, the flags, the pid and the version
+	if len(field) < 5 || tokenFlags(token)&toProcess == 0 {
+		return true
+	}
+	return field[0] != "00" && p.extensions == nil || field[2] == fmt.Sprintf("%08x", p.pid) && field[3] == fmt.Sprintf("%08x", p.version)
+}
+
+// tokenFlags are the flags a token this kernel wrote says.
+func tokenFlags(token string) uint64 {
+	n, _ := strconv.ParseUint(token[68:min(len(token), 76)], 16, 32)
+	return n
+}
+
+// prefixMatch is the flag 4, which a token of a kind that is not of a file keeps: one confined
+// may not have it issued (EPERM), and takes a generic one with it as no token (EINVAL).
+const prefixMatch = 4
+
+// heldAs is what a confined process holds a token as: tokens that differ only in whom they are
+// for, and of a file in its storage class, are held as one, under one number, as measured
+// (macOS 27.3): of a Mach service's token for whoever takes it and for the process, and of a
+// file's with and without the flag 0x40. Its class, its name, its file (and whether that is
+// there), its kind, and of a Mach service's the flag 4, are each a token of its own.
+func heldAs(token string) string {
+	field := strings.SplitN(token[65:], ";", 6) // kind, flags, pid, version, the class's length, the rest
+	if len(field) < 6 {
+		return token
+	}
+	length, err := strconv.ParseUint(field[4], 16, 64)
+	if err != nil || length > uint64(len(field[5])) {
+		return token
+	}
+	rest := field[5][length:]
+	if field[0] == "00" { // ;there;device;number;storage class;path
+		if f := strings.SplitN(rest, ";", 6); len(f) == 6 {
+			rest = strings.Join(slices.Delete(f, 4, 5), ";")
+		}
+	}
+	return fmt.Sprintf("%s;%x;%s;%s", field[0], tokenFlags(token)&prefixMatch, field[5][:length], rest)
 }
 
 // sandboxRelease is the sandbox's call 7, {a number}: a token held under it is held once less.

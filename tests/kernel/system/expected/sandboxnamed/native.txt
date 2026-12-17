@@ -1,0 +1,189 @@
+# as a user, on macOS 27.3
+a Mach service: a signature of 64 small hex digits; kind 01, flags 00000000, for no process; then 000000000000001a;com.apple.app-sandbox.mach;com.Apple.Some;Service
+an IOKit class: a signature of 64 small hex digits; kind 02, flags 00000000, for no process; then 000000000000001b;com.apple.app-sandbox.iokit;RootDomainUserClient
+a generic one: a signature of 64 small hex digits; kind 03, flags 00000000, for no process; then 0000000000000024;com.apple.security.exception.generic
+a Mach service, with the flag 4: a signature of 64 small hex digits; kind 01, flags 00000004, for no process; then 0000000000000001;c;x
+a Mach service, with the flags 0x72: a signature of 64 small hex digits; kind 01, flags 00000000, for no process; then 0000000000000001;c;x
+a Mach service, for this process: a signature of 64 small hex digits; kind 01, flags 00030000, for this process; then 0000000000000001;c;x
+a Mach service, for this process by its pid: a signature of 64 small hex digits; kind 01, flags 00030000, for this process; then 0000000000000001;c;x
+a Mach service, for launchd by its pid: a signature of 64 small hex digits; kind 01, flags 00030000, for launchd, with a version; then 0000000000000001;c;x
+an IOKit class, for this process: a signature of 64 small hex digits; kind 02, flags 00030000, for this process; then 0000000000000001;c;x
+an IOKit class, for this process by its pid: a signature of 64 small hex digits; kind 02, flags 00030004, for this process; then 0000000000000001;c;x
+a generic one, for this process: a signature of 64 small hex digits; kind 03, flags 00030000, for this process; then 0000000000000001;c
+a generic one, for this process by its pid: a signature of 64 small hex digits; kind 03, flags 00030000, for this process; then 0000000000000001;c
+a Mach service, for this process with another version: none, No such process
+a generic one, for a pid no process has: none, No such process
+the call itself:
+kind 1, an empty class and name: a signature of 64 small hex digits; kind 01, flags 00000000, for no process; then 0000000000000000;;
+  kind 1, of no class: Invalid argument
+  kind 1, of no name: Invalid argument
+  kind 1, a name that cannot be read: Bad address
+  kind 1, a class that cannot be read: Bad address
+kind 1, a class of 254 bytes, said by its length: a signature of 64 small hex digits; kind 01, flags 00000000, for no process; then 00000000000000fe;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;x
+  kind 1, a class of 255 bytes: File name too long
+  kind 1, a class of 255 bytes and no name: File name too long
+  kind 1, a name of 1024 bytes: File name too long
+  kind 1, the flag 8: Operation not supported
+  kind 1, the flags 0x88: Operation not supported
+  kind 1, the flag 1: Invalid argument
+  kind 1, the flag 0x80: Invalid argument
+  kind 1, the flag 0x20000 alone: Invalid argument
+kind 1, the flags 0x10004 and a pid of nothing: a signature of 64 small hex digits; kind 01, flags 00030004, for no process; then 0000000000000001;c;x
+  kind 1, the flags 0x30000, no pid and a version: No such process
+  kind 1, the flags 0x10080 and a pid no process has: No such process
+  kind 1, the flags 0x10080 and its own pid: Invalid argument
+  kind 1, the flags 0x10008 and a pid no process has: Operation not supported
+  kind 1, a pid of 64 bits: No such process
+  kind 1, its pid and a version of 64 bits: No such process
+kind 1, a pid and version without the flags for one: a signature of 64 small hex digits; kind 01, flags 00000000, for no process; then 0000000000000001;c;x
+  kind 1, nowhere to write it: Bad address
+  kind 1, nowhere to write it and the flag 0x80: Invalid argument
+  kind 1, nowhere to write it and a pid no process has: No such process
+kind 2, an empty class and name: a signature of 64 small hex digits; kind 02, flags 00000000, for no process; then 0000000000000000;;
+  kind 2, of no class: Invalid argument
+  kind 2, of no name: Invalid argument
+  kind 2, a name that cannot be read: Bad address
+  kind 2, a class that cannot be read: Bad address
+kind 2, a class of 254 bytes, said by its length: a signature of 64 small hex digits; kind 02, flags 00000000, for no process; then 00000000000000fe;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;x
+  kind 2, a class of 255 bytes: File name too long
+  kind 2, a class of 255 bytes and no name: File name too long
+  kind 2, a name of 1024 bytes: File name too long
+  kind 2, the flag 8: Operation not supported
+  kind 2, the flags 0x88: Operation not supported
+  kind 2, the flag 1: Invalid argument
+  kind 2, the flag 0x80: Invalid argument
+  kind 2, the flag 0x20000 alone: Invalid argument
+kind 2, the flags 0x10004 and a pid of nothing: a signature of 64 small hex digits; kind 02, flags 00030004, for no process; then 0000000000000001;c;x
+  kind 2, the flags 0x30000, no pid and a version: No such process
+  kind 2, the flags 0x10080 and a pid no process has: No such process
+  kind 2, the flags 0x10080 and its own pid: Invalid argument
+  kind 2, the flags 0x10008 and a pid no process has: Operation not supported
+  kind 2, a pid of 64 bits: No such process
+  kind 2, its pid and a version of 64 bits: No such process
+kind 2, a pid and version without the flags for one: a signature of 64 small hex digits; kind 02, flags 00000000, for no process; then 0000000000000001;c;x
+  kind 2, nowhere to write it: Bad address
+  kind 2, nowhere to write it and the flag 0x80: Invalid argument
+  kind 2, nowhere to write it and a pid no process has: No such process
+kind 3, an empty class and name: a signature of 64 small hex digits; kind 03, flags 00000000, for no process; then 0000000000000000;
+  kind 3, of no class: Invalid argument
+kind 3, of no name: a signature of 64 small hex digits; kind 03, flags 00000000, for no process; then 0000000000000001;c
+  kind 3, a name that cannot be read: Bad address
+  kind 3, a class that cannot be read: Bad address
+kind 3, a class of 254 bytes, said by its length: a signature of 64 small hex digits; kind 03, flags 00000000, for no process; then 00000000000000fe;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  kind 3, a class of 255 bytes: File name too long
+  kind 3, a class of 255 bytes and no name: File name too long
+  kind 3, a name of 1024 bytes: File name too long
+  kind 3, the flag 8: Operation not supported
+  kind 3, the flags 0x88: Operation not supported
+  kind 3, the flag 1: Invalid argument
+  kind 3, the flag 0x80: Invalid argument
+  kind 3, the flag 0x20000 alone: Invalid argument
+kind 3, the flags 0x10004 and a pid of nothing: a signature of 64 small hex digits; kind 03, flags 00030004, for no process; then 0000000000000001;c
+  kind 3, the flags 0x30000, no pid and a version: No such process
+  kind 3, the flags 0x10080 and a pid no process has: No such process
+  kind 3, the flags 0x10080 and its own pid: Invalid argument
+  kind 3, the flags 0x10008 and a pid no process has: Operation not supported
+  kind 3, a pid of 64 bits: No such process
+  kind 3, its pid and a version of 64 bits: No such process
+kind 3, a pid and version without the flags for one: a signature of 64 small hex digits; kind 03, flags 00000000, for no process; then 0000000000000001;c
+  kind 3, nowhere to write it: Bad address
+  kind 3, nowhere to write it and the flag 0x80: Invalid argument
+  kind 3, nowhere to write it and a pid no process has: No such process
+  kind 7: Invalid argument
+  kind 7, of no class: Invalid argument
+a process that is not confined:
+  takes a file's for whoever takes it: 0
+  takes a file's for this process: 0
+  takes a file's for launchd by its pid: -1, Operation not permitted
+  takes a file's for no process: -1, Operation not permitted
+  takes a Mach service's for whoever takes it: 0
+  takes a Mach service's for this process: 0
+  takes a Mach service's for launchd by its pid: 0
+  takes a Mach service's for no process: 0
+  takes an IOKit class's for whoever takes it: 0
+  takes an IOKit class's for this process: 0
+  takes an IOKit class's for launchd by its pid: 0
+  takes an IOKit class's for no process: 0
+  takes a generic one for whoever takes it: 0
+  takes a generic one for this process: 0
+  takes a generic one for launchd by its pid: 0
+  takes a generic one for no process: 0
+  a generic one with the flag 4: 0
+  let go of 1: done
+a copy of it:
+  takes a file's for whoever takes it: 0
+  takes a file's for this process: -1, Operation not permitted
+  takes a file's for launchd by its pid: -1, Operation not permitted
+  takes a file's for no process: -1, Operation not permitted
+  takes a Mach service's for whoever takes it: 0
+  takes a Mach service's for this process: 0
+  takes a Mach service's for launchd by its pid: 0
+  takes a Mach service's for no process: 0
+  takes an IOKit class's for whoever takes it: 0
+  takes an IOKit class's for this process: 0
+  takes an IOKit class's for launchd by its pid: 0
+  takes an IOKit class's for no process: 0
+  takes a generic one for whoever takes it: 0
+  takes a generic one for this process: 0
+  takes a generic one for launchd by its pid: 0
+  takes a generic one for no process: 0
+the program a not confined process became, under the same pid:
+  a file's: -1, Operation not permitted
+  a Mach service's: 0
+  an IOKit class's: 0
+  a generic one: 0
+the program a confined process became, under the same pid:
+  a file's: -1, Operation not permitted
+  a Mach service's: -1, Operation not permitted
+  an IOKit class's: -1, Operation not permitted
+  a generic one: -1, Operation not permitted
+a copy that puts a profile on:
+  takes a file's for whoever takes it: 1
+  takes a file's for this process: -1, Operation not permitted
+  takes a file's for launchd by its pid: -1, Operation not permitted
+  takes a file's for no process: -1, Operation not permitted
+  takes a Mach service's for whoever takes it: 2
+  takes a Mach service's for this process: -1, Operation not permitted
+  takes a Mach service's for launchd by its pid: -1, Operation not permitted
+  takes a Mach service's for no process: -1, Operation not permitted
+  takes an IOKit class's for whoever takes it: 3
+  takes an IOKit class's for this process: -1, Operation not permitted
+  takes an IOKit class's for launchd by its pid: -1, Operation not permitted
+  takes an IOKit class's for no process: -1, Operation not permitted
+  takes a generic one for whoever takes it: 4
+  takes a generic one for this process: -1, Operation not permitted
+  takes a generic one for launchd by its pid: -1, Operation not permitted
+  takes a generic one for no process: -1, Operation not permitted
+and its own tokens:
+  takes a file's for whoever takes it: 1
+  takes a file's for this process: 1
+  takes a file's for launchd by its pid: -1, Operation not permitted
+  takes a file's for no process: -1, Operation not permitted
+  takes a Mach service's for whoever takes it: 2
+  takes a Mach service's for this process: 2
+  takes a Mach service's for launchd by its pid: -1, Operation not permitted
+  takes a Mach service's for no process: -1, Operation not permitted
+  takes an IOKit class's for whoever takes it: 3
+  takes an IOKit class's for this process: 3
+  takes an IOKit class's for launchd by its pid: -1, Operation not permitted
+  takes an IOKit class's for no process: -1, Operation not permitted
+  takes a generic one for whoever takes it: 4
+  takes a generic one for this process: 4
+  takes a generic one for launchd by its pid: -1, Operation not permitted
+  takes a generic one for no process: -1, Operation not permitted
+  its Mach service's again: 2
+  let go of 2: done
+  let go of 2: done
+  let go of 2: done
+  the generic one, let go of: 4
+  a Mach service's with the flag 4: 5
+  and for this process: -1, Operation not permitted
+  a generic one with the flag 4: -1, Invalid argument
+  a file's, with no storage class: 1
+  a file's of another class: 6
+  a Mach service's for another name: 7
+  an IOKit class's of the same class and name: 3
+  kind 0 with the flag 4, issued by it: Operation not supported
+  kind 1 with the flag 4, issued by it: Operation not permitted
+  kind 2 with the flag 4, issued by it: Operation not permitted
+  kind 3 with the flag 4, issued by it: Operation not permitted
