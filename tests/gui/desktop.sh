@@ -39,17 +39,36 @@ fail() {
 }
 
 # run <timeout> [flags...] <guest...>: one bounded run on the volume, logged to <out>/<step>.log,
-# its time and output capped; its status is ipswrun's: the guest's exit status, or 70 when the run
-# stopped (on a call ipswrun does not implement, or at its timeout), which names itself last.
+# its time and output capped (the log keeps the end, where ipswrun says why it stopped); its status
+# is ipswrun's: the guest's exit status, or 70 when the run stopped (on a call ipswrun does not
+# implement, or at its timeout), which names itself last. A run still going 300 seconds past its
+# timeout is killed and the step fails: Go ignores SIGALRM, so an alarm on
+# ipswrun itself would never end it.
 run() {
 	local timeout=$1
 	shift
 	echo "desktop.sh: $step" >&2
 	{
-		perl -e "alarm $((timeout + 300)); exec @ARGV" "$runner" --device VirtualMac2,1 --identity --restore-disk \
+		perl -e '
+			my $limit = shift;
+			my $pid = fork // die "desktop.sh: fork: $!\n";
+			$pid or exec(@ARGV) or do { print STDERR "desktop.sh: cannot run $ARGV[0]: $!\n"; exit 127 };
+			$SIG{ALRM} = sub {
+				kill "KILL", $pid;
+				waitpid($pid, 0);
+				print STDERR "desktop.sh: ipswrun was still running $limit seconds on and was killed\n";
+				exit 137;
+			};
+			alarm $limit;
+			waitpid($pid, 0);
+			exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+		' "$((timeout + 300))" "$runner" --device VirtualMac2,1 --identity --restore-disk \
 			--root --missing --backend hypervisor --cpus 1 --data "$volume" --cache "$cache" --timeout "$timeout" \
 			"$@" </dev/null 2>&1 && echo 0 >"$out/$step.status" || echo $? >"$out/$step.status"
-	} | head -c 5000000 >"$out/$step.log"
+	} | tail -c 5000000 >"$out/$step.log"
+	local said
+	said=$(grep -a '^desktop.sh: ' "$out/$step.log" | tail -1) || true
+	[ -z "$said" ] || fail "${said#desktop.sh: } (see $out/$step.log)"
 	return "$(cat "$out/$step.status")"
 }
 
@@ -58,9 +77,10 @@ stopped() {
 	grep -a -E '^ipswrun: ' "$out/$step.log" | grep -a -v -E 'not implemented, and answered|refused launchd|exited with status|ended by signal|every call made|--screenshot:' | tail -1
 }
 
-# ok <status>: the step's run ended with the guest's exit, not a stop.
+# ok <status>: the step's run ended with the guest's exit, not a stop or a signal.
 ok() {
 	[ "$1" != 70 ] || fail "ipswrun stopped: $(stopped) (see $out/$step.log)"
+	[ "$1" -lt 128 ] || fail "ended by signal $(($1 - 128)) (see $out/$step.log)"
 }
 
 # The services the login and the desktop need, a --on-demand for each.
