@@ -238,6 +238,30 @@ func kpiVnodeClearMountedOn(k *kextHost) {
 	k.vnodeAt(k.x(0), "vnode_clearmountedon").mountedOn = false
 }
 
+// kpiTaskUpdateLogicalWrites is task_update_logical_writes(task, size, flags, vnode): what a
+// filesystem writes for a task, counted in its logical_writes ledger (vnode_isonexternalstorage
+// is false of a device node here: the disks are the machine's own), written, or, invalidated,
+// taken back.
+//
+// limit(divergence): the kernel's own count of every task's logical writes, and the I/O telemetry it raises past a limit, are not kept; a kext's writes for the kernel's task are not counted
+func kpiTaskUpdateLogicalWrites(k *kextHost) {
+	task, size, flags, vp := k.x(0), k.x(1)&0xFFFFFFFF, k.x(2)&0xFFFFFFFF, k.x(3)
+	if task == 0 || size == 0 || vp == 0 {
+		return
+	}
+	k.vnodeAt(vp, "task_update_logical_writes")
+	p := k.procForTask(task)
+	if p == nil {
+		return
+	}
+	switch flags {
+	case 0x1, 0x2, 0x8: // TASK_WRITE_IMMEDIATE, TASK_WRITE_DEFERRED, TASK_WRITE_METADATA
+		p.usage.writes.Logical += size
+	case 0x4: // TASK_WRITE_INVALIDATED
+		p.usage.writes.Invalidated += size
+	}
+}
+
 // kpiVnopIoctl is VNOP_IOCTL(vnode, command, data, fflag, context), which for a device is the
 // device's own ioctl (spec_ioctl).
 //

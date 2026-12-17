@@ -884,28 +884,30 @@ func (h *pcieHost) newBlock(name string, device int, role uint32, store *utilSto
 	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: role}
 	v.blk = b
 	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
-	if store.restore != nil {
-		// limit(unmeasured): the read-only feature set follows virtio-blk, not measured on a native virtual Mac.
-		v.deviceFeatures |= virtioBlkRO
-	} else {
-		v.deviceFeatures |= virtioBlkFlush
-		b.punch = store.file != nil && hostPunchHole(store.file, 0, 0) == nil
-		if b.punch {
-			v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
-		}
+	v.deviceFeatures |= virtioBlkFlush
+	b.punch = store.file != nil && hostPunchHole(store.file, 0, 0) == nil
+	if b.punch {
+		v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
 	}
 	v.config = make([]byte, 0x40)
 	b.fill()
 	return b
 }
 
-// The run owns the image. Fetch sectors lazily and exclude any host
-// download or decompression from guest time.
+// newRestoreDisk is the machine's disk on the bus, over the restore image's system disk, which
+// is written as a Mac's own disk is, its writes kept apart from the image (diskWrites). The run
+// owns the image. Fetch sectors lazily and exclude any host download or decompression from
+// guest time.
 func (h *pcieHost) newRestoreDisk(src *io.SectionReader) *virtioBlock {
 	store := &utilStore{size: uint64(src.Size())}
 	store.restore = func(p []byte, at int64) (int, error) {
 		return away(h.k.m.clock, func() (int, error) { return src.ReadAt(p, at) })
 	}
+	writes, err := openDiskWrites(h.k.m.cfg.Data, h.k.m.cfg.DataBase, store.size)
+	if err != nil {
+		stopf("the machine's disk: %v", err)
+	}
+	store.writes = writes
 	return h.newBlock("disk", h.layout.diskDevice, virtioBlkRoleDisk, store)
 }
 
@@ -986,9 +988,8 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 	status, written := byte(0), uint32(1)
 	switch typ {
 	case 0, 1: // IN, OUT
-		// Guard the byte offset before multiplying. A guest cannot
-		// enable writes by omitting RO from its negotiated features.
-		if sector >= b.sectors || typ == 1 && b.store.restore != nil {
+		// Guard the byte offset before multiplying.
+		if sector >= b.sectors {
 			status = 1 // IOERR
 			break
 		}
@@ -1032,11 +1033,12 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 			}
 			at += uint64(d.len)
 		}
-	case 4: // FLUSH
-		if b.store.restore != nil || !negotiated(virtioBlkFlush) {
+	case 4, 0x10000: // FLUSH, and a barrier (Apple's, what DKIOCSYNCHRONIZE with its barrier sends)
+		// limit(unmeasured): a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured.
+		if !negotiated(virtioBlkFlush) || typ == 0x10000 && len(data) != 0 {
 			return 0, false
 		}
-		if b.store.file != nil && hostFullSync(b.store.file) != nil {
+		if b.store.sync() != nil {
 			status = 1
 		}
 	case 0xb, 0xd: // DISCARD, WRITE_ZEROES: holes punched in the store's file

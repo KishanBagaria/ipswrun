@@ -746,6 +746,10 @@ func (k *kextHost) startDriver(pers kextPersonality, provider uint64) error {
 	}
 	k.categories[pers.category] = true
 	k.drivers[pers.class] = inst
+	if pers.class == "AppleKeyStore" {
+		k.keyStore = inst
+		k.restoreKeys()
+	}
 	if os.Getenv("IPSWRUN_KEXT_SHAPES") == "fairplay" && !k.isIOS && pers.bundle == "com.apple.driver.FairPlayIOKit" {
 		return k.checkShapes()
 	}

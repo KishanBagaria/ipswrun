@@ -47,6 +47,7 @@ type kextBuf struct {
 	attrFlags   uint64
 	cpx         uint64
 	cpOff       uint64
+	issued      bool // handed to the device's strategy, and not yet done
 }
 
 func (k *kextHost) bufAt(at uint64, call string) *kextBuf {
@@ -61,14 +62,15 @@ func (k *kextHost) bufAt(at uint64, call string) *kextBuf {
 func (k *kextHost) bufOfAttr(at uint64, call string) *kextBuf { return k.bufAt(at-8, call) }
 
 // kpiBufGetblk is buf_getblk(vnode, blkno, size, slpflag, slptimeo, operation): a buffer of a
-// device's block, busy, with no valid data until it is read. Only a metadata buffer, whose
-// data is the kernel's own memory, is known (BLK_META).
+// device's block, busy, with no valid data until it is read. A device node has no file's pages
+// (no UBC), so the kernel makes a buffer to read or write of it a metadata buffer (BLK_META),
+// whose data is the kernel's own memory, and that alone is known.
 func kpiBufGetblk(k *kextHost) {
-	const blkMeta = 0x10
+	const blkRead, blkWrite, blkMeta = 0x1, 0x2, 0x10
 	vp, blkno, size, operation := k.x(0), int64(k.x(1)), k.x(2)&0xFFFFFFFF, k.x(5)&0xFFFFFFFF
 	v := k.vnodeAt(vp, "buf_getblk")
-	if operation&blkMeta == 0 || size == 0 || size > 1<<24 || v.kind != vnodeBlock {
-		stopKind(StopUnimplemented, "kext buf_getblk(/dev/%s, block %d, %d bytes, operation %#x): only a block device's metadata buffer is known\n%s", v.name, blkno, size, operation, k.backtrace())
+	if operation != blkRead && operation != blkWrite && operation != blkMeta || size == 0 || size > 1<<24 || v.kind != vnodeBlock {
+		stopKind(StopUnimplemented, "kext buf_getblk(/dev/%s, block %d, %d bytes, operation %#x): only a block device's buffer to read, write or of metadata is known\n%s", v.name, blkno, size, operation, k.backtrace())
 	}
 	for _, b := range k.bufs {
 		if b.vnode == vp && b.lblkno == blkno {
@@ -108,6 +110,7 @@ func (k *kextHost) strategy(at uint64, call string) {
 		stopKind(StopUnimplemented, "kext %s of a buffer of /dev/%s, which is not a block device\n%s", call, v.name, k.backtrace())
 	}
 	b.dev = v.dev
+	b.issued = true
 	k.call(k.deviceSwitch(v, 16, 0), at)
 }
 
@@ -145,6 +148,10 @@ func kpiBufBiodone(k *kextHost) {
 		stopf("kext buf_biodone of a buffer already done\n%s", k.backtrace())
 	}
 	b.attrFlags &^= bufAttrDelayIdleSleep
+	b.issued = false
+	if b.flags&bufRead == 0 {
+		k.wakeKernelThreads(b.vnode, false, 0) // vnode_writedone: who waits for the vnode's writes
+	}
 	if b.flags&(bufCall|bufFilter) != 0 {
 		fn, arg, callout := b.iodone, b.transaction, b.flags&bufCall != 0
 		if fn == 0 {
@@ -184,6 +191,28 @@ func (k *kextHost) bwrite(at uint64, call string) uint64 {
 	err := k.biowait(at)
 	k.releaseBuf(at)
 	return err
+}
+
+// kpiBufFlushDirtyBlks is buf_flushdirtyblks(vnode, wait, flags, message): the vnode's delayed
+// writes written, of which there are none, a buffer to be written later being kept by nothing
+// here (buf_brelse stops at one), and, to wait, the wait for its writes under way to be done
+// (vnode_waitforwrites).
+func kpiBufFlushDirtyBlks(k *kextHost) {
+	vp, wait := k.x(0), k.x(1)&0xFFFFFFFF
+	k.vnodeAt(vp, "buf_flushdirtyblks")
+	for wait != 0 && k.writing(vp) {
+		k.waitInPlace(vp, "buf_flushdirtyblks")
+	}
+}
+
+// writing is whether a write of the vnode's is under way (v_numoutput).
+func (k *kextHost) writing(vp uint64) bool {
+	for _, b := range k.bufs {
+		if b.vnode == vp && b.issued && b.flags&bufRead == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func kpiBufBwrite(k *kextHost) { k.setX(0, k.bwrite(k.x(0), "buf_bwrite")) }

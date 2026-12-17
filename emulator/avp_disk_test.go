@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
 
@@ -24,15 +23,14 @@ func TestRestoreDiskRequests(t *testing.T) {
 	if b == nil || b.role != virtioBlkRoleDisk || le.Uint64(b.v.config) != 2 {
 		t.Fatal("restore disk not attached with the section's capacity")
 	}
-	const mutable = virtioBlkFlush | virtioBlkDiscard | virtioBlkWriteZeroes
-	if b.v.deviceFeatures&(virtioBlkRO|mutable) != virtioBlkRO || b.punch {
+	if b.v.deviceFeatures&(virtioBlkRO|virtioBlkFlush) != virtioBlkFlush || b.punch {
 		t.Fatalf("restore features %#x", b.v.deviceFeatures)
-	}
-	if err := b.store.writeAt(want, 0); err != syscall.EROFS {
-		t.Fatalf("write to restore storage: %v", err)
 	}
 	if err := b.store.readAt(make([]byte, virtioBlkSector+1), virtioBlkSector); err == nil {
 		t.Fatal("read past the section")
+	}
+	if err := b.store.writeAt(make([]byte, virtioBlkSector+1), virtioBlkSector); err == nil {
+		t.Fatal("write past the section")
 	}
 	onMain(func() {
 		header, data, status := k.malloc(16), k.malloc(virtioBlkSector), k.malloc(1)
@@ -52,9 +50,75 @@ func TestRestoreDiskRequests(t *testing.T) {
 		}
 		request(0, 2, 1, 1)
 		request(0, 1<<55, 1, 1) // byte offset would wrap to zero
-		request(1, 0, 1, 1)     // RO cannot be negotiated away
+		written := bytes.Repeat([]byte{0x17}, virtioBlkSector)
+		k.write(data, written)
+		request(1, 0, 0, 1)
+		k.write(data, make([]byte, virtioBlkSector))
+		request(0, 0, 0, virtioBlkSector+1)
+		if !bytes.Equal(k.read(data, virtioBlkSector), written) {
+			t.Error("a sector written reads back otherwise")
+		}
+		request(0, 1, 0, virtioBlkSector+1)
 		if !bytes.Equal(k.read(data, virtioBlkSector), want) {
-			t.Error("failed read altered DMA buffer")
+			t.Error("a write reached the sector beside it")
+		}
+	})
+	if !bytes.Equal(source[virtioBlkSector:2*virtioBlkSector], bytes.Repeat([]byte{0xab}, virtioBlkSector)) {
+		t.Error("a write reached the restore image")
+	}
+}
+
+// TestDiskWrites: a disk's writes, in part of a block or across blocks, read back over the
+// image, last in their file from one run to the next, and are copied from a base's.
+func TestDiskWrites(t *testing.T) {
+	const size = 3*diskWritesBlock + 512 // the last block is short
+	image := bytes.Repeat([]byte{0xab}, size)
+	run := func(dir, base string, check func(w *diskWrites, read func([]byte, uint64) error)) {
+		t.Helper()
+		w, err := openDiskWrites(dir, base, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+		read := func(p []byte, at uint64) error {
+			copy(p, image[at:])
+			return w.over(p, at)
+		}
+		check(w, read)
+	}
+	a, b := t.TempDir(), t.TempDir()
+	run(a, "", func(w *diskWrites, read func([]byte, uint64) error) {
+		if err := w.write(bytes.Repeat([]byte{1}, 100), diskWritesBlock-50, read); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.write([]byte{2, 3}, size-2, read); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := bytes.Clone(image)
+	copy(want[diskWritesBlock-50:], bytes.Repeat([]byte{1}, 100))
+	copy(want[size-2:], []byte{2, 3})
+	for _, dirs := range [][2]string{{a, ""}, {b, a}, {b, "missing"}} {
+		run(dirs[0], dirs[1], func(w *diskWrites, read func([]byte, uint64) error) {
+			got := make([]byte, size)
+			if err := read(got, 0); err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%v: the disk reads otherwise than written (%v)", dirs, err)
+			}
+			if w.has(2) {
+				t.Errorf("%v: a block not written is marked so", dirs)
+			}
+		})
+	}
+	if _, err := openDiskWrites(a, "", size+diskWritesBlock); err == nil {
+		t.Error("writes to a disk of another size were taken")
+	}
+	run("", "", func(w *diskWrites, read func([]byte, uint64) error) {
+		if err := w.write([]byte{9}, 7, read); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, 9)
+		if err := read(got, 0); err != nil || got[7] != 9 || got[6] != 0xab || got[8] != 0xab {
+			t.Errorf("in memory: %x, %v", got, err)
 		}
 	})
 }

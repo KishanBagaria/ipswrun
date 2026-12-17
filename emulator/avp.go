@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // A virtual machine's own storage (Virtualization.framework's auxiliary storage): the NVRAM's
@@ -25,6 +24,7 @@ const utilStoreHeader = 0x4000
 // utilStore backs one device with a file, memory or a read-only restore image.
 type utilStore struct {
 	restore func([]byte, int64) (int, error) // range reads charged to the host clock
+	writes  *diskWrites                      // what was written over restore
 	file    *os.File
 	mem     []byte
 	size    uint64 // the device's
@@ -138,10 +138,13 @@ func (s *utilStore) readAt(b []byte, at uint64) error {
 	if s.restore != nil {
 		n, err := s.restore(b, int64(at))
 		if n == len(b) && err == io.EOF {
-			return nil
+			err = nil
 		}
 		if n != len(b) && err == nil {
 			err = io.ErrUnexpectedEOF
+		}
+		if err == nil {
+			err = s.writes.over(b, at)
 		}
 		return err
 	}
@@ -154,11 +157,11 @@ func (s *utilStore) readAt(b []byte, at uint64) error {
 }
 
 func (s *utilStore) writeAt(b []byte, at uint64) error {
-	if s.restore != nil {
-		return syscall.EROFS
-	}
 	if at+uint64(len(b)) > s.size || at+uint64(len(b)) < at {
 		return fmt.Errorf("past the storage's end")
+	}
+	if s.restore != nil {
+		return s.writes.write(b, at, s.readAt)
 	}
 	if s.file == nil {
 		copy(s.mem[at:], b)
@@ -166,6 +169,17 @@ func (s *utilStore) writeAt(b []byte, at uint64) error {
 	}
 	_, err := s.file.WriteAt(b, int64(s.head+at))
 	return err
+}
+
+// sync makes what was written to the storage's file, or its writes' file, last.
+func (s *utilStore) sync() error {
+	if s.file != nil {
+		return hostFullSync(s.file)
+	}
+	if s.writes != nil && s.writes.file != nil {
+		return hostFullSync(s.writes.file)
+	}
+	return nil
 }
 
 // avpUtilStorage is the storage's registers, as AppleVirtualPlatform's driver uses them (Apple's

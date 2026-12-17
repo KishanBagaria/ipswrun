@@ -3849,6 +3849,7 @@ func kpiRegisterService(k *kextHost) {
 		}
 		if k.objectClassName(thisObj) == "AppleNVMeEAN" {
 			k.formatEAN(thisObj)
+			k.restoreKeys()
 		}
 	}
 	if thisObj != 0 && k.busCatalogued {
@@ -3880,6 +3881,29 @@ func (k *kextHost) formatEAN(ean uint64) {
 	if ret := uint32(k.call(format, ean)); ret != 0 {
 		stopKind(StopUnimplemented, "kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x", ret)
 	}
+	k.keysPending = true
+}
+
+// restoreKeys is what a restore then has the keystore do, once there is one: make the
+// machine's keys anew (its D key, M key and the rest it keeps in the xART of the EAN just
+// formatted), as the keystore's user client does for a process entitled to obliterate the D key
+// (com.apple.keystore.obliterate-d-key, which the release's mobile_obliterator has), by the
+// keystore's own set_env with its reset. Without them the keystore can wrap no key to a class,
+// and Apple's APFS driver panics on the first unlock record it is asked to add.
+//
+// limit(unmeasured): that a restore has the keystore make its keys by the user client's call to obliterate the D key is taken from the keystore's code and mobile_obliterator's entitlement; a restore was not watched.
+func (k *kextHost) restoreKeys() {
+	if !k.keysPending || k.keyStore == 0 {
+		return
+	}
+	k.keysPending = false
+	setEnv := k.symByName["__ZN13AppleKeyStore7set_envEb"]
+	if setEnv == 0 {
+		stopKind(StopUnimplemented, "kext host: AppleKeyStore's set_env, by which a restore has the keystore make the machine's keys, is not among the kernel's")
+	}
+	saved := k.saveRegs()
+	defer k.restoreRegs(saved)
+	k.call(setEnv, k.keyStore, 1)
 }
 
 func kpiWaitForService(k *kextHost) {

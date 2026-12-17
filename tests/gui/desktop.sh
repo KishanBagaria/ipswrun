@@ -10,8 +10,8 @@
 # Each step is one run on the same data volume, with the restore image's system disk, Preboot and
 # Data volumes under Apple's APFS driver (--restore-disk --identity). The user is demo, password
 # demo, a throwaway account inside the emulated machine. A step that fails stops the script and
-# names itself and its log. Two steps are not Apple's own tools (limits.md, Login): the user's
-# password hash is written into their record from the host, and /etc/kcpassword by kcpassword.c.
+# names itself and its log. One step is not Apple's own tools (limits.md, Login): /etc/kcpassword
+# is written by kcpassword.c.
 # And the machine boots twice, as the first boot's login does not draw. The whole takes about 10
 # minutes, most of it the two boots; the second runs for 300 seconds of the machine's time and is
 # pictured then. Needs an Apple silicon Mac (the paravirtual GPU).
@@ -116,38 +116,20 @@ for s in 'system.opendirectoryd.*' authd trustd securityd SecurityServer CodeSig
 done
 users=$volume/volume/private/var/db/dslocal/nodes/Default/users
 
-step=add-user # Apple's sysadminctl makes the user's record in the local directory.
-guest 300 "${admin[@]}" $release system:/usr/sbin/sysadminctl -addUser $user -fullName "Demo User" \
-	-password $password -home /Users/$user || true
+step=add-user # Apple's sysadminctl makes the user's record in the local directory, with their password.
+must 300 "${admin[@]}" $release system:/usr/sbin/sysadminctl -addUser $user -fullName "Demo User" \
+	-password $password -home /Users/$user
 [ -f "$users/$user.plist" ] || fail "no record $users/$user.plist"
 
 step=setup-done # Setup Assistant is not to run: the machine has been set up.
 must 100 $release system:/usr/bin/touch /var/db/.AppleSetupDone
 
-# sysadminctl writes no password hash here: Open Directory's change of password stops at the
-# first unlock record, which Apple's APFS driver refuses on the restore disk's Data volume
-# (limits.md, Login). So the host writes the hash, as opendirectoryd would have: a
-# SALTED-SHA512-PBKDF2 ShadowHashData into the record.
-step=password
-python3 -I - "$users/$user.plist" "$password" <<'E' || fail "the hash was not written"
-import hashlib, os, plistlib, sys
-path, password = sys.argv[1], sys.argv[2].encode()
-raw = open(path, 'rb').read()
-record = plistlib.loads(raw)
-salt, iterations = os.urandom(32), 45000
-entropy = hashlib.pbkdf2_hmac('sha512', password, salt, iterations, 128)
-shadow = {'SALTED-SHA512-PBKDF2': {'entropy': entropy, 'salt': salt, 'iterations': iterations}}
-record['ShadowHashData'] = [plistlib.dumps(shadow, fmt=plistlib.FMT_BINARY)]
-record['authentication_authority'] = [';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>']
-fmt = plistlib.FMT_BINARY if raw.startswith(b'bplist') else plistlib.FMT_XML
-open(path, 'wb').write(plistlib.dumps(record, fmt=fmt))
-E
-
 step=check-password # Apple's dscl takes the password.
 must 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password
 
-# Apple's sysadminctl sets the user to log in by themselves; it cannot write /etc/kcpassword here
-# (limits.md, Login), and kcpassword.c does, in the machine, as root.
+# Apple's sysadminctl sets the user to log in by themselves; /etc/kcpassword it writes only from a
+# login session, as on a Mac, and there is none yet (limits.md, Login), so kcpassword.c writes it,
+# in the machine, as root.
 step=autologin
 guest 200 "${admin[@]}" $release system:/usr/sbin/sysadminctl -autologin set -userName $user -password $password || true
 [ "$(plutil -extract autoLoginUser raw "$volume/volume/Library/Preferences/com.apple.loginwindow.plist" 2>/dev/null)" = $user ] ||

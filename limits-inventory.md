@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 794 sites across 132 files |
-| Structured `// limit(...)` annotations | 325 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 795 sites across 132 files |
+| Structured `// limit(...)` annotations | 327 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -110,7 +110,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 36 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 37 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -748,7 +748,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.strategy` | `stopKind` | kext %s of a buffer of /dev/%s, which is not a block device |
 | `kpiBufBrelse` | `stopKind` | kext buf_brelse of a buffer to be written later, locked, or with a callback still to run (flags %#x) |
 | `kpiBufGetblk` | `stopKind` | kext buf_getblk(/dev/%s, block %d) while a buffer of the block is busy: the wait for it is not modelled |
-| `kpiBufGetblk` | `stopKind` | kext buf_getblk(/dev/%s, block %d, %d bytes, operation %#x): only a block device's metadata buffer is known |
+| `kpiBufGetblk` | `stopKind` | kext buf_getblk(/dev/%s, block %d, %d bytes, operation %#x): only a block device's buffer to read, write or of metadata is known |
 
 </details>
 
@@ -831,7 +831,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (36)</summary>
+<summary><code>emulator/kext_kpi.go</code> (37)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -842,6 +842,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x |
 | `kextHost.kmemAlloc` | `stopKind` | kext kmem_alloc of %#x bytes: the host has no memory for it |
 | `kextHost.processArg` | `stopKind` | kext %s for an unknown process (%#x) |
+| `kextHost.restoreKeys` | `stopKind` | kext host: AppleKeyStore's set_env, by which a restore has the keystore make the machine's keys, is not among the kernel's |
 | `kextHost.runGated` | `stopKind` | kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
@@ -2181,6 +2182,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads) |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run |
+| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's own count of every task's logical writes, and the I/O telemetry it raises past a limit, are not kept; a kext's writes for the kernel's task are not counted |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
@@ -2223,7 +2225,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
-| `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | the read-only feature set follows virtio-blk, not measured on a native virtual Mac. |
+| `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured. |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads before the driver sets it, zero here, was not found in the host, which keeps it, nor read of a virtual Mac |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
@@ -2272,6 +2274,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a spin lock's word is the first of it, and its type unchecked, on macOS 11 and 12 as xnu's source for arm has them. |
+| `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | that a restore has the keystore make its keys by the user client's call to obliterate the D key is taken from the keystore's code and mobile_obliterator's entitlement; a restore was not watched. |
 | `unmeasured` | [`emulator/kqfs.go`](emulator/kqfs.go) | Daemon and iOS mount triggers follow the Mac agent. Disabled watches and mask changes follow XNU. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
