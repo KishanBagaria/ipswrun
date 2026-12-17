@@ -1,0 +1,7 @@
+{
+  "build": "18H17",
+  "cache_uuid": "3C01FCEA-4C63-3553-8C06-31731FDB76A7",
+  "exit_code": 0,
+  "output": "the timer fired first: yes\nthe timer went on firing after each of 50 signals, and each was told\n",
+  "version": "14.8"
+}

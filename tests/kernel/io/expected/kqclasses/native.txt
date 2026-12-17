@@ -1,0 +1,2 @@
+the timer fired first: yes
+the timer went on firing after each of 50 signals, and each was told

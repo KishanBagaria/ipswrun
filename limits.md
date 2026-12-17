@@ -149,9 +149,9 @@ Other sysctl differences:
 
 [Binary surveys](tests/survey/run.sh) run each Mach-O in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` and `/usr/libexec` without arguments under `--missing` on Hypervisor.framework. Mach routine names follow XNU `.defs` without live verification.
 
-- **macOS 27.2.1** (`26B131`, `VirtualMac2,1` with `--identity`, 1,293 binaries). The image and [macOS 27.2 VM](tests/survey/native.pl) (`26B123`, SIP enabled) used fresh writable directories and a 60-second limit. Of [1,286 endings compared](tests/survey/score.py), 319 differ. [Launch constraints](#security-mac-policies-and-identity) account for 307. Of the other 12:
+- **macOS 27.2.1** (`26B131`, `VirtualMac2,1` with `--identity`, 1,293 binaries). The image and [macOS 27.2 VM](tests/survey/native.pl) (`26B123`, SIP enabled) used fresh writable directories and a 60-second limit. Of [1,286 endings compared](tests/survey/score.py), 318 differ. [Launch constraints](#security-mac-policies-and-identity) account for 307. Of the other 11:
   - 7 differ in exit status: `fsck`, `IOAccelMemory`, `du`, `DevToolsSecurity`, `ioalloccount`, `ioclasscount` and `scselect`; `traceroute6` fails at a missing call.
-  - `system_profiler` (which asks for the audio daemon, not started by default) and `ReportMemoryException` wait while the VM exits; `AssetCacheLocatorUtil` and `dhcp6d` exit while the VM waits.
+  - `ReportMemoryException` waits while the VM exits; `AssetCacheLocatorUtil` and `dhcp6d` exit while the VM waits.
   - Missing calls in programs that end alike include `Sandbox 89` and `31` in `sandboxd` and `EndpointSecurity 24` in `su`.
 - **macOS launch daemons** (397 jobs on 27.2.1, root, 20 seconds). The historical survey used lookup alone, which can leave a job idle. The current probe sends a message and records queueing separately. Neither daemon survey had a native comparison.
   - `powerd` and `containermanagerd_system` hit an AMFI panic over missing chip identity while opening AppleKeyStore. With `--identity` both stop as `AppleKeyStore` waits for the Secure Enclave.

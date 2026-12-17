@@ -852,6 +852,10 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		if q.servicer != nil || q.owner != nil || q.request == nil && len(q.ready) == 0 {
 			continue
 		}
+		if q.id == 0 {
+			p.serveBuckets(q)
+			continue
+		}
 		events, priority := q.ready, uint64(0)
 		if q.request != nil {
 			events = append([]kevent{*q.request}, events...)
@@ -861,23 +865,67 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		for _, event := range events {
 			priority = max(priority, uint64(event.qos))
 		}
-		bucket := kqBucket(priority)
-		if q.id == 0 && q.buckets[bucket] != nil {
-			continue // until the thread handling that class's returns
-		}
 		if t := p.startWorker(priority, q, events); t != nil {
-			q.ready, q.request = slices.Clone(later), nil
-			if q.id != 0 {
-				q.servicer = t
-			} else {
-				if q.buckets == nil {
-					q.buckets = map[uint64]*thread{}
-				}
-				q.buckets[bucket] = t
-			}
+			q.ready, q.request, q.servicer = slices.Clone(later), nil, t
 		}
 	}
 	return next
+}
+
+// serveBuckets starts a work queue thread for each class of service the process's own kqueue has
+// events of, with that class's events alone, as xnu's kqworkq keeps a queue of events and a
+// request for a thread for each class (kqwq_queue, by each note's kn_qos_index) and a thread it
+// starts handles the events of its own class only (kqworkq_begin_processing). libdispatch
+// handles a timer's event only on the thread that manages its events: given to a thread of
+// another class with that class's events, it is lost, and the timer never fires again, where on
+// a Mac it goes on (measured on macOS 27.3, tests/kernel/io/kqclasses.c). A class whose thread has not returned
+// waits for it; the others do not. The event manager's class is served first, then the higher
+// classes, as XNU's workq_threadreq_select takes their requests.
+func (p *Process) serveBuckets(q *kqueue) {
+	events := q.ready
+	if q.request != nil {
+		events = append([]kevent{*q.request}, events...)
+	}
+	byBucket := map[uint64][]kevent{}
+	for _, event := range events {
+		b := kqBucket(uint64(event.qos))
+		byBucket[b] = append(byBucket[b], event)
+	}
+	given := map[uint64]int{} // how many of each class's first events went to its thread
+	for _, b := range slices.Backward(slices.Sorted(maps.Keys(byBucket))) {
+		if q.buckets[b] != nil {
+			continue // until the thread handling that class's returns
+		}
+		out := byBucket[b][:min(len(byBucket[b]), workerEvents)] // more than a thread is given at once waits
+		var priority uint64
+		for _, event := range out {
+			priority = max(priority, uint64(event.qos))
+		}
+		t := p.startWorker(priority, q, out)
+		if t == nil {
+			break // no thread can be had now
+		}
+		if q.buckets == nil {
+			q.buckets = map[uint64]*thread{}
+		}
+		q.buckets[b], given[b] = t, len(out)
+	}
+	if len(given) == 0 {
+		return
+	}
+	request := q.request
+	q.ready, q.request = nil, nil
+	for i, event := range events {
+		b := kqBucket(uint64(event.qos))
+		switch {
+		case given[b] > 0:
+			given[b]--
+		case i == 0 && request != nil:
+			q.request = request
+		default:
+			q.ready = append(q.ready, event)
+		}
+	}
 }
 
 // kqueueTimers makes an event of every timer of a kqueue that is due, and reports when the next

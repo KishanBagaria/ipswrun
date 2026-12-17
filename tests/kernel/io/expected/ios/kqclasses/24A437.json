@@ -1,0 +1,7 @@
+{
+  "build": "24A437",
+  "cache_uuid": "7E3C188D-A70F-3C88-BF2C-B933C856C8F2",
+  "exit_code": 0,
+  "output": "the timer fired first: yes\nthe timer went on firing after each of 50 signals, and each was told\n",
+  "version": "27.0"
+}

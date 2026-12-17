@@ -1,0 +1,7 @@
+{
+  "build": "22G100",
+  "cache_uuid": "F4396C50-3779-3662-AFFA-0D6FA3E22FD5",
+  "exit_code": 0,
+  "output": "the timer fired first: yes\nthe timer went on firing after each of 50 signals, and each was told\n",
+  "version": "18.6.2"
+}
