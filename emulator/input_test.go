@@ -64,7 +64,7 @@ func TestParseInput(t *testing.T) {
 			t.Errorf("event %d is %+v, not %+v", i, events[i], want[i])
 		}
 	}
-	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a"} {
+	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a", "1 still 1e-10", "1 still 1e20", "1 still NaN", "1 still Inf"} {
 		if _, err := ParseInput(bad); err == nil {
 			t.Errorf("%q was taken", bad)
 		}

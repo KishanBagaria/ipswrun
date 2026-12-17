@@ -207,7 +207,9 @@ func ParseInput(script string) ([]InputEvent, error) {
 			if len(words) == 2 {
 				seconds, err = strconv.ParseFloat(words[1], 64)
 			}
-			if len(words) != 2 || err != nil || !(seconds > 0) || math.IsInf(seconds, 0) {
+			// At least a nanosecond, and no more than a Duration holds: a still of 0 would be a
+			// key's event.
+			if len(words) != 2 || err != nil || !(seconds >= 1e-9 && seconds < math.MaxInt64/float64(time.Second)) {
 				return nil, bad("still takes a number of seconds")
 			}
 			events = append(events, InputEvent{At: at, Still: time.Duration(seconds * float64(time.Second))})
@@ -333,7 +335,8 @@ const displayStill = 100
 
 // waitStill waits until the display has shown a picture, not of one colour, that changed by
 // no more than displayStill pixels in a million for a while of the machine's time, looking at
-// it every half second; it says when it had been still that long, and false if the run ended
+// it every half second and comparing it with the picture it was when it became still (a slow
+// change adds up); it says when it had been still that long, and false if the run ended
 // first.
 func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
 	var last []byte
@@ -371,7 +374,6 @@ func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
 			last, since = pixels, now
 			continue
 		}
-		last = pixels
 		if now.Sub(since) >= while {
 			return now, true
 		}
