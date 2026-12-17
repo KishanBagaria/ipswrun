@@ -134,12 +134,12 @@ Unmeasured values return `ENOENT` (implemented keys are counted in [limits-inven
 - `hw.cpufamily` / `hw.cpusubfamily` for unlisted devices (commpage family = 0).
 - Cache sizes (`hw.l1*`/`l2*`) and `hw.perflevel0` details beyond core counts on non-M1–M4 devices.
 - `kern.version` / `kern.osrelease` when the kernelcache cannot be read (`osrelease` falls back to build prefix).
-- On iOS, `kern.monotonicclock`, `kern.monotonicclock_usecs`, `vfs.generic.maxtypenum` and `vfs.generic.conf`.
+- On iOS, `kern.monotonicclock`, `kern.monotonicclock_usecs`, `vfs.generic.maxtypenum`, `vfs.generic.conf` and `vfs.generic.vfsidlist`.
 - `security.mac.amfi.developer_mode_status` / `_resolved` on iOS (macOS returns 1 on all releases, measured on 27.2 only).
 - `kern.bootuuid` / `kern.apfsprebootuuid` on iOS.
 
 Other sysctl differences:
-- The [macOS filesystem table](tests/survey/vfstable.c) uses fixed registrations from 27.2 and 27.2.1. Outside `vfs.generic`, `name2oid` numbers are local to each process.
+- The [macOS filesystem table](tests/survey/vfstable.c) uses fixed registrations from 27.2 and 27.2.1. Outside `vfs.generic`'s numbered names, `name2oid` numbers are local to each process.
 - No bridge clock supplies timestamps. The zero conversion rate on iOS follows XNU and is unmeasured on hardware.
 - Pre-A14 `chipFeatures` come from LLVM definitions; post-A14 features (`AFP`, `SME`, `SME2`) reflect the host CPU; DIT, SHA-3, and SHA-512 instructions are reported absent (`0`).
 - `kern.boottime` starts at epoch 0 of machine uptime.

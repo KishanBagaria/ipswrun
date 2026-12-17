@@ -286,3 +286,24 @@ func TestVFSIDs(t *testing.T) {
 		}
 	})
 }
+
+// vfs.generic.ctlbyfsid by name is the node with no command: nothing written is EINVAL, as by
+// its numbers, and a user is refused one (XNU sysctl_vfs_ctlbyfsid).
+func TestCtlByFSIDByName(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const size, out, input = dataAddr + 64, dataAddr + 128, dataAddr + 256
+		p.cache.Platform = dyldcache.MacOS
+		name := "vfs.generic.ctlbyfsid"
+		p.write(input, str(name))
+		p.write(size, le64(128))
+		p.uid = 0
+		if got := p.result(t, "sysctlbyname", input, uint64(len(name)), out, size, 0, 0); got != -eINVAL {
+			t.Fatalf("nothing written: %d, want EINVAL", got)
+		}
+		p.uid = 501
+		if got := p.result(t, "sysctlbyname", input, uint64(len(name)), out, size, dataAddr+512, vfsIDCtlSize); got != -ePERM {
+			t.Fatalf("by a user: %d, want EPERM", got)
+		}
+	})
+}

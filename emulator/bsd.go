@@ -3658,7 +3658,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		s := sysctlKey(p.read(newp, newlen))
 		vfsID := slices.Index(genericVFSNames[:], s)
 		isVFS := vfsID > 0 && p.hasVFSTable()
-		if _, ok := p.sysctlValue(s); !ok && !isVFS && !p.ipcsName(s) {
+		if _, ok := p.sysctlValue(s); !ok && !isVFS && !p.ipcsName(s) && s != "vfs.generic.ctlbyfsid" {
 			p.note("  sysctl name2oid ENOENT %s", s)
 			return -eNOENT
 		}
@@ -3721,7 +3721,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlName(s, oldp, oldlenp)
 	case 4:
 		f, known := sysctlFormats[s]
-		if _, ok := p.sysctlValue(s); !ok || !known {
+		if _, ok := p.sysctlValue(s); !ok && s != "vfs.generic.ctlbyfsid" || !known {
 			p.note("  sysctl format ENOENT %s", s)
 			return -eNOENT
 		}
@@ -3949,6 +3949,29 @@ func (p *Process) sysctlHostname(name string, oldp, oldlenp, newp, newlen uint64
 	return 0
 }
 
+// sysctlNumber is the bytes a number's sysctl gives a buffer of want bytes (of none, to be told
+// its size, where filled is false): XNU sysctl_io_number narrows a quad only for an actual
+// four-byte buffer, and only if it fits a signed int (ERANGE where not).
+func sysctlNumber(name string, v uint64, filled bool, want uint64) ([]byte, int64) {
+	data := le64(v)
+	switch sysctlFormats[name].kind & 0xF {
+	case 2:
+		return data[:4], 0
+	case 4:
+		if filled && want == 4 {
+			if int64(int32(v)) != int64(v) {
+				return nil, -eRANGE
+			}
+			return data[:4], 0
+		}
+	default:
+		if want == 4 || (want != 8 && v < 1<<31) {
+			return data[:4], 0
+		}
+	}
+	return data, 0
+}
+
 func sysSysctlbyname(p *Process, a []uint64) int64 {
 	if a[1] >= sysctlNameLimit {
 		return -eNAMETOOLONG
@@ -3962,6 +3985,9 @@ func sysSysctlbyname(p *Process, a []uint64) int64 {
 	}
 	if p.ipcsName(name) {
 		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
+	}
+	if name == "vfs.generic.ctlbyfsid" { // a node, with no command after it
+		return p.sysctlByFSID(nil, a[2], a[3], a[4], a[5], a)
 	}
 	if a[4] != 0 && a[5] != 0 {
 		return p.sysctlWrite(name, a)
@@ -4467,10 +4493,10 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		return p.m.clock.bridge.bytes(), true
 	}
 	if name == "vfs.generic.vfsidlist" { // all or nothing: ENOMEM and no length where it does not fit, as measured (macOS 27.3)
+		if p.cache != nil && p.cache.Platform.Embedded() { // not measured
+			return nil, false
+		}
 		return p.vfsIDList(), true
-	}
-	if name == "vfs.generic.ctlbyfsid" { // a node, which sysSysctl answers (sysctlByFSID)
-		return nil, true
 	}
 	if name == "kern.boottime" {
 		// When the machine came up, as a struct timeval: a little after the guests' time since
@@ -4483,7 +4509,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		// How often the real-time clock the monotonic clock is read from ticks, in microseconds:
 		// the virtual platform's every second, as measured in a virtual machine (macOS 27.2).
 		// limit(unmeasured): kern.monotonicclock_rate_usecs is left out but on VirtualMac2,1; a Mac15,9 answers 30 (macOS 27.3), other Macs were not measured
-		if p.os["model"] != "VirtualMac2,1" {
+		if p.cache != nil && p.cache.Platform.Embedded() || p.os["model"] != "VirtualMac2,1" {
 			return nil, false
 		}
 		return uint64(1000000), true
@@ -4546,23 +4572,9 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 		if oldlenp != 0 {
 			want = p.u64(oldlenp)
 		}
-		data = le64(v)
-		// XNU sysctl_io_number narrows a quad only for an actual
-		// four-byte buffer, and only if it fits a signed int.
-		switch sysctlFormats[name].kind & 0xF {
-		case 2:
-			data = data[:4]
-		case 4:
-			if oldp != 0 && want == 4 {
-				if int64(int32(v)) != int64(v) {
-					return -eRANGE
-				}
-				data = data[:4]
-			}
-		default:
-			if want == 4 || (want != 8 && v < 1<<31) {
-				data = data[:4]
-			}
+		var errno int64
+		if data, errno = sysctlNumber(name, v, oldp != 0, want); errno != 0 {
+			return errno
 		}
 	}
 	// Unlike scalar sysctls, the conversion parameters handler copies a

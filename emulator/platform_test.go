@@ -406,7 +406,7 @@ func TestMonotonicClockSysctl(t *testing.T) {
 		}
 	}
 	p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
-	for _, name := range []string{"kern.monotonicclock_usecs", "kern.monotonicclock"} {
+	for _, name := range []string{"kern.monotonicclock_usecs", "kern.monotonicclock", "kern.monotonicclock_rate_usecs"} {
 		if _, ok := p.sysctlValue(name); ok {
 			t.Errorf("%s should be omitted on iOS", name)
 		}

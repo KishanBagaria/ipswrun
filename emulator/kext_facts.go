@@ -114,11 +114,14 @@ func kpiKernelSysctlByName(k *kextHost) {
 	case []byte:
 		data = v
 	case uint64:
-		data = le64(v)
+		want := uint64(8)
 		if oldlenp != 0 {
-			if want := k.u64(oldlenp); want == 4 || (want != 8 && v < 1<<31) || sysctlFormats[name].kind&0xF == 2 {
-				data = data[:4]
-			}
+			want = k.u64(oldlenp)
+		}
+		var errno int64
+		if data, errno = sysctlNumber(name, v, oldp != 0, want); errno != 0 {
+			k.setX(0, uint64(-errno))
+			return
 		}
 	}
 	if name == "kern.monotonicclock_usecs" && oldlenp != 0 {
