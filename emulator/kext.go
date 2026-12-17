@@ -235,6 +235,7 @@ type kextHost struct {
 	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
 	cpuCallbacks      []kextCPUCallback    // cpu_event_register_callback's (kext_interrupts.go)
 	registersCPUs     bool                 // ml_parse_cpu_topology runs (sptmCall)
+	deviceTree        uint64               // the device tree handed to the kernel as it boots IOKit (handOverDeviceTree)
 	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
 	perfController    bool                 // a kext has registered a performance controller
 	busCatalogued     bool                 // a bus's drivers are in the catalogue, and so are each registered service's (kext_matching.go)

@@ -672,6 +672,10 @@ func (k *kextHost) installKPITraps() error {
 		}
 	}
 
+	if off := k.recountOffset(); off != 0 && k.u64(kextThreadAddr+off) == 0 {
+		k.giveThreadRecount(kextThreadAddr)
+	}
+
 	// Initialize well-known kernel global variables if mapped.
 	if addr, ok := k.symByName["_kernel_task"]; ok {
 		k.write(addr, le64(kextTaskAddr))
@@ -997,6 +1001,9 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 	postInit, regInitAt := uint64(0), uint64(0)
 	if !k.isIOS {
 		postInit, regInitAt = k.findPostConstructorInit(kern)
+	}
+	if k.bootsIOKit() {
+		k.handOverDeviceTree(kern)
 	}
 	if postInit != 0 && k.bootsIOKit() {
 		k.call(postInit)

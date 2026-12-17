@@ -41,44 +41,45 @@ const kextROSpan = 8 << 20
 const zcReadOnly = 0x00800000
 
 // findROZones reads, in current_thread_ro (the first call of current_proc), what it checks a
-// thread's read-only part against: the thread's field, the range (adrp/add, then ldp), the
-// zone's alignment magic (a 32-bit load), the page metadata base (a 64-bit load), and the zone
-// the metadata must name (cmp w, #zone).
+// thread's read-only part against: the thread's field, the range (ldp), the zone's alignment
+// magic (a 32-bit load), the page metadata base (a 64-bit load), each from a global made by
+// adrp, or adrp and add, and at an offset from it (zone_info's fields are one global on macOS
+// 15, and globals of their own on macOS 26), and the zone the metadata must name (cmp w, #zone).
 func (k *kextHost) findROZones() *kextROZones {
 	fn := k.firstBL(k.symByName["_current_proc"], 8)
 	if fn == 0 {
 		return nil
 	}
 	ro := &kextROZones{sizes: map[uint16]uint64{}, pages: map[uint16]*kextROPage{}, free: map[uint16][]uint64{}}
-	var page, addr [32]uint64
+	var at [32]uint64 // what a register holds that adrp, and an add to it, made: a global's address
 	var magicAt uint64
 	tpidr := uint32(32)
 	for i := range 40 {
 		w := k.origWord(fn + uint64(i*4))
 		rd, rn := w&0x1F, w>>5&0x1F
+		made := uint64(0)
 		switch {
 		case w&0xFFFFFFE0 == 0xD538D080: // mrs xd, tpidr_el1
 			tpidr = rd
 		case w&0xFFC00000 == 0xF9400000 && rn == tpidr && ro.threadOff == 0: // ldr x, [thread, #off]
 			ro.threadOff = uint64(w>>10&0xFFF) * 8
 		case w&0x9F000000 == 0x90000000: // adrp
-			page[rd] = uint64(int64(fn+uint64(i*4))&^0xFFF + int64((w>>29&3)|(w>>5&0x7FFFF)<<2)<<43>>31)
-			continue
-		case w&0xFFC00000 == 0x91000000 && page[rn] != 0: // add x, x, #imm
-			addr[rd] = page[rn] + uint64(w>>10&0xFFF)
+			made = uint64(int64(fn+uint64(i*4))&^0xFFF + int64((w>>29&3)|(w>>5&0x7FFFF)<<2)<<43>>31)
+		case w&0xFFC00000 == 0x91000000 && at[rn] != 0: // add x, x, #imm
+			made = at[rn] + uint64(w>>10&0xFFF)
 		case w&0xFFFFFC00 == 0xB2480C00 && ro.rangeAt == 0: // orr x, x, #0xf00000000000000
 			ro.tag = 0xF << 56
-		case w&0xFFC00000 == 0xA9400000 && addr[rn] != 0 && ro.rangeAt == 0: // ldp x, x, [x]
-			ro.rangeAt = addr[rn]
-		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0: // ldr w, [page, #off]
-			magicAt = page[rn] + uint64(w>>10&0xFFF)*4
-		case w&0xFFC00000 == 0xF9400000 && page[rn] != 0: // ldr x, [page, #off]
-			ro.metaAt = page[rn] + uint64(w>>10&0xFFF)*8
+		case w&0xFFC00000 == 0xA9400000 && at[rn] != 0 && ro.rangeAt == 0: // ldp x, x, [global, #off]
+			ro.rangeAt = at[rn] + uint64(int64(w>>15&0x7F)<<57>>57*8)
+		case w&0xFFC00000 == 0xB9400000 && at[rn] != 0: // ldr w, [global, #off]
+			magicAt = at[rn] + uint64(w>>10&0xFFF)*4
+		case w&0xFFC00000 == 0xF9400000 && at[rn] != 0: // ldr x, [global, #off]
+			ro.metaAt = at[rn] + uint64(w>>10&0xFFF)*8
 		case w&0xFFC0001F == 0x7100001F && ro.metaAt != 0: // cmp w, #zone
 			ro.threadZID = uint16(w >> 10 & 0xFFF)
 		}
-		if rd < 31 && w&0x9F000000 != 0x90000000 {
-			page[rd] = 0
+		if rd < 31 {
+			at[rd] = made
 		}
 		if ro.threadZID != 0 {
 			break

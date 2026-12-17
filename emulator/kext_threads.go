@@ -67,6 +67,7 @@ func (k *kextHost) newKernelThread(fn, param uint64) *kextKernelThread {
 	if off := k.threadRefOffset(); off != 0 {
 		k.write(t.obj+off, le32(2))
 	}
+	k.giveThreadRecount(t.obj)
 	if err := k.giveThreadRO(t.obj); err != nil {
 		stopKind(StopUnimplemented, "kext kernel_thread_start: %v\n%s", err, k.backtrace())
 	}
@@ -535,6 +536,45 @@ func (k *kextHost) threadRefOffset() uint64 {
 		if w&0xFFC003E0 == 0x91000000 { // add xd, x0, #imm
 			return uint64(w >> 10 & 0xFFF)
 		}
+	}
+	return 0
+}
+
+// giveThreadRecount gives a kernel thread the record of the time it has run (its recount
+// track, th_recount.rth_lifetime), zeroed, as thread_create's recount_thread_init does: the
+// kernel's thread_get_runtime_self reads it, which IOInterruptEventSource::checkForWork calls
+// to time an interrupt's handler (macOS 15's reads the track of every kind of processor it was
+// built for; macOS 26's as many as the topology it counted at startup has).
+//
+// limit(unmeasured): the track is given a page, more than the kinds of processor times the size of a track the kernel reads; its real size, the kernel's zone's, was not found.
+func (k *kextHost) giveThreadRecount(thread uint64) {
+	if off := k.recountOffset(); off != 0 {
+		k.write(thread+off, le64(k.mallocZero(pageSize)))
+	}
+}
+
+// recountOffset is where a thread keeps its recount track: what thread_get_runtime_self, or
+// the function it goes on to (recount_current_thread_time_mach), loads first of the current
+// thread (mrs xn, tpidr_el1, then ldr xt, [xn, #off]). thread_get_runtime_self has no name the
+// kernel exports: it is the first call of IOInterruptEventSource::checkForWork.
+func (k *kextHost) recountOffset() uint64 {
+	fn := k.firstBL(k.symByName["__ZN22IOInterruptEventSource12checkForWorkEv"], 64)
+	for range 2 {
+		if fn == 0 {
+			return 0
+		}
+		thread := uint32(32)
+		for i := range 64 {
+			w := k.origWord(fn + uint64(i*4))
+			if w&0xFFFFFFE0 == 0xD538D080 { // mrs xn, tpidr_el1
+				thread = w & 0x1F
+			} else if w&0xFFC003E0 == 0xF9400000|thread<<5 { // ldr xt, [xn, #off]
+				return uint64(w>>10&0xFFF) * 8
+			} else if w&0xFFFFFC1F == 0xD65F0C1F || w == 0xD65F03C0 { // retab, ret
+				break
+			}
+		}
+		fn = k.firstBL(fn, 64)
 	}
 	return 0
 }

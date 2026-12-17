@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 809 sites across 134 files |
-| Structured `// limit(...)` annotations | 343 |
+| Structured `// limit(...)` annotations | 344 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -764,7 +764,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.credAudit` | `stopKind` | kext host: a credential of %s, whose audit session %d the host does not know |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
-| `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for |
+| `kextHost.labelEntitlements` | `stopKind` | kext host: how AMFI makes entitlements of DER (OSEntitlements::withEntitlements) was not found, and %s's are asked for |
 | `kextHost.labelEntitlementsList` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as DER |
 | `kextHost.labelEntitlementsList` | `stopKind` | kext host: the kernel made no dictionary of the entitlements of %s's signature |
 | `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
@@ -2320,6 +2320,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a spin lock's word is the first of it, and its type unchecked, on macOS 11 and 12 as xnu's source for arm has them. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | that a restore has the keystore make its keys by the user client's call to obliterate the D key is taken from the keystore's code and mobile_obliterator's entitlement; a restore was not watched. |
+| `unmeasured` | [`emulator/kext_threads.go`](emulator/kext_threads.go) | the track is given a page, more than the kinds of processor times the size of a track the kernel reads; its real size, the kernel's zone's, was not found. |
 | `unmeasured` | [`emulator/kqfs.go`](emulator/kqfs.go) | Daemon and iOS mount triggers follow the Mac agent. Disabled watches and mask changes follow XNU. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |

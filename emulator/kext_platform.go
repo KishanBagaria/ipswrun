@@ -285,17 +285,25 @@ func (k *kextHost) loadDeviceTree(full bool) uint64 {
 	return base
 }
 
+// handOverDeviceTree is what arm_init does with the device tree before the kernel's IOKit
+// starts: the tree is handed to the kernel as the boot loader hands it (SecureDTInit), and
+// ml_parse_cpu_topology makes the kernel's record of its processors of it, which IOKit's own
+// start reads (macOS 15's IOCPUInitialize takes the boot processor's number from it). A device
+// whose tree the kernel has no place for is left without, and makeRootNub says so.
+func (k *kextHost) handOverDeviceTree(kern *macho.File) {
+	if k.deviceTree = k.loadDeviceTree(true); k.deviceTree != 0 {
+		k.parseCPUTopology(kern)
+	}
+}
+
 // makeRootNub makes the root of the service plane as StartIOKit does on a device with a
-// device tree: the tree handed to the kernel as the boot loader hands it, and the platform
-// expert's device made of it and attached as the root. It reports false, having changed
-// nothing, when the kernel or the device does not have what that takes.
+// device tree: the platform expert's device made of the tree handed to the kernel
+// (handOverDeviceTree) and attached as the root. It reports false, having changed nothing,
+// when the kernel or the device does not have what that takes.
 func (k *kextHost) makeRootNub() bool {
 	init := k.platformDeviceInit()
-	if init == 0 {
-		return false
-	}
-	base := k.loadDeviceTree(true)
-	if base == 0 {
+	base := k.deviceTree
+	if init == 0 || base == 0 {
 		return false
 	}
 	dev := k.allocClass("IOPlatformExpertDevice")
@@ -399,7 +407,6 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel")
 	}
-	k.parseCPUTopology(kern)
 	k.hookKextLoading(kern)
 	k.hookResourceMatching()
 	k.hookServiceMatching()

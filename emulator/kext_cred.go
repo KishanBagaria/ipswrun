@@ -138,12 +138,15 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 	if !k.inited[amfiBundle] {
 		return 0
 	}
-	if xml := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]; with == 0 && slot != 0 && xml != 0 {
+	// An AMFI with a class of entitlements and no withEntitlements (macOS 15.0's) makes them
+	// only of a signature it has validated (OSEntitlements::withValidationResult), and reads
+	// the slot as that class: a dictionary there is not what it reads.
+	if xml := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]; with == 0 && k.symByName["__ZTV14OSEntitlements"] == 0 && slot != 0 && xml != 0 {
 		return k.labelEntitlementsList(p, label, xml, k.u32(slot))
 	}
 	if with == 0 || slot == 0 {
 		if k.isIOS || p.entitlements != "" || len(p.entitlementsDER) != 0 {
-			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements (OSEntitlements::withEntitlements) was not found, and %s's are asked for", p.name)
+			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements of DER (OSEntitlements::withEntitlements) was not found, and %s's are asked for", p.name)
 		}
 		return 0
 	}
