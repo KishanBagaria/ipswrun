@@ -53,6 +53,7 @@ func (m *Machine) LogIn(g Guest) error {
 		return err
 	}
 	m.login, m.loginVerb = p, g.Args[0]
+	m.holdForBoot(p)
 	for _, t := range main.threads {
 		t.suspendCount++
 		main.quiet = false

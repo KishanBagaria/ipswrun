@@ -243,3 +243,39 @@ func TestStartLoadedToo(t *testing.T) {
 		}
 	})
 }
+
+// A program of the run waits while a job a Mac starts at boot can run, and goes on once the job
+// waits for messages.
+func TestRunWaitsForBootJobs(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	onMain(func() {
+		const label = "test.boot"
+		p.plist = &Job{Label: label}
+		key := jobKey(label, false)
+		held := &Process{threads: []*thread{{}}}
+		m.booting = []string{key}
+		m.holdForBoot(held)
+		if held.threads[0].suspendCount != 1 {
+			t.Fatal("the run's program did not wait for the job started at boot")
+		}
+		for _, th := range p.threads {
+			th.state = runnable
+		}
+		m.booted()
+		if held.threads[0].suspendCount != 1 || len(m.booting) != 1 {
+			t.Fatal("the run's program went on while the job started at boot could run")
+		}
+		for _, th := range p.threads {
+			th.state, th.kind, th.receiving = waiting, waitPort, nil
+		}
+		m.booted()
+		if held.threads[0].suspendCount != 0 || len(m.booting) != 0 || len(m.bootHeld) != 0 {
+			t.Fatal("the run's program still waits once the job started at boot waits for messages")
+		}
+		later := &Process{threads: []*thread{{}}}
+		m.holdForBoot(later)
+		if later.threads[0].suspendCount != 0 {
+			t.Fatal("a program waits for jobs that have already started")
+		}
+	})
+}

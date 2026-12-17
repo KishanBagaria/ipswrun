@@ -1750,6 +1750,9 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 	if m.login != nil {
 		return nil, errors.New("cannot snapshot machine while user login is in progress")
 	}
+	if len(m.booting) != 0 {
+		return nil, errors.New("cannot snapshot machine while the run's programs wait for the jobs started at boot")
+	}
 	if m.utilStore != nil && m.kext == nil {
 		return nil, errors.New("cannot snapshot a machine whose device storage is open and whose kexts are not")
 	}

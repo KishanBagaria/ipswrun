@@ -99,6 +99,8 @@ type Machine struct {
 	readFailures    atomic.Uint64 // reads of the release's files that failed (see readfail.go)
 	deferred        []func()      // what a system call left to be done between stretches of emulation (see spawn.go)
 	login           *Process      // the user's login, while the run's first program waits for it (login.go)
+	booting         []string      // the jobs a Mac starts at boot that the run's programs wait for (see booted)
+	bootHeld        []*Process    // the run's programs that wait for them
 	loginVerb       string
 	// The sandbox profiles the kernel has by name, once its kernelcache has been read for them
 	// (see kernelprofiles.go), or why they could not be.
@@ -358,6 +360,7 @@ type LoadedJob struct {
 	Services      []string
 	Agent         bool
 	Start         func() (*Guest, error) // resolve the selected plist, including jobs without services
+	Boot          bool                   // one a Mac has started at boot: the run's programs wait for it (see booted)
 }
 
 // startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
@@ -434,6 +437,9 @@ func (m *Machine) load(list func() ([]LoadedJob, error)) {
 		if m.jobRunningOrStarting(key) {
 			continue
 		}
+		if job.Boot && !m.warming {
+			m.booting = append(m.booting, key)
+		}
 		if job.Start == nil {
 			if len(job.Services) == 0 || m.cfg.Launch == nil {
 				stopf("RunAtLoad job %q requires Start or a service and Config.Launch", job.Label)
@@ -443,6 +449,57 @@ func (m *Machine) load(list func() ([]LoadedJob, error)) {
 		}
 		m.launchLoaded(job)
 	}
+}
+
+// holdForBoot has a program of the run, which has not yet run, wait while jobs a Mac starts at
+// boot are starting (see booted).
+func (m *Machine) holdForBoot(p *Process) {
+	if len(m.booting) == 0 {
+		return
+	}
+	for _, t := range p.threads {
+		t.suspendCount++
+	}
+	p.quiet = false
+	m.bootHeld = append(m.bootHeld, p)
+}
+
+// booted lets the run's programs go on once each job a Mac starts at boot waits for messages:
+// it has ended or not started, or none of its threads can run, none is in a driver, and none
+// waits for the answer to what it sent, and nothing is left to be done that would start or wake
+// it. A Mac starts these before any program that is a client of theirs exists (keybagd takes
+// messages before it has made the queue it hands them to, so one waiting as it starts can end
+// it); so are they here, before the run's programs and the user's login. It is looked at as the
+// processes are (sweep), and costs nothing once they have gone on.
+func (m *Machine) booted() {
+	if len(m.booting) == 0 || len(m.deferred) != 0 {
+		return
+	}
+	for _, key := range m.booting {
+		if !m.jobRunningOrStarting(key) {
+			continue
+		}
+		p := m.lastJob(key, nil)
+		if p == nil || p.stopped || p.inKextRPC {
+			return
+		}
+		for _, t := range p.threads {
+			if t.state == runnable || t.runningOn != nil || t.state == waiting && t.kind == waitPort && t.receiving != nil && t.receiving.option&machSendMsg != 0 {
+				return
+			}
+		}
+	}
+	m.booting = nil
+	for _, p := range m.bootHeld {
+		for _, t := range p.threads {
+			if t.suspendCount > 0 {
+				t.suspendCount--
+			}
+			p.syncThread(t)
+		}
+		p.quiet = false
+	}
+	m.bootHeld = nil
 }
 
 func (m *Machine) jobRunningOrStarting(key string) bool {
@@ -640,7 +697,10 @@ func (m *Machine) Spawn(g Guest) (p *Process, err error) {
 			return nil, fmt.Errorf("the service %s is provided by both %s and %s", name, s.provider.exePath, g.Executable)
 		}
 	}
-	return m.start(g)
+	if p, err = m.start(g); err == nil {
+		m.holdForBoot(p)
+	}
+	return p, err
 }
 
 // start makes the process of a guest, and makes it the provider of its services.
@@ -1309,6 +1369,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	if m.sfi.active() {
 		until = earlier(until, m.sweepSFI(now))
 	}
+	m.booted()
 	return until, live, stuck
 }
 

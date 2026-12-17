@@ -564,8 +564,8 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	if withIdentity {
 		identityNamed = macIdentityAtLoad
 	}
-	atLoad := startedAtLoad(loaded, append(slices.Clone(run.OnDemand), identityNamed...), provided)
-	identityAtLoad := startedAtLoad(loaded, identityNamed, provided)
+	atLoad := atBoot(startedAtLoad(loaded, append(slices.Clone(run.OnDemand), identityNamed...), provided), identityNamed)
+	identityAtLoad := atBoot(startedAtLoad(loaded, identityNamed, provided), identityNamed)
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
 	// home: as measured of a Mac's launchd (macOS 27.2).
@@ -1863,6 +1863,19 @@ func startedAtLoad(loaded func() ([]LoadedJob, error), named, provided []string)
 			return slices.ContainsFunc(job.Services, func(name string) bool { return slices.Contains(provided, name) })
 		})
 		return selectedAtLoad(all, named), err
+	}
+}
+
+// atBoot marks the jobs of list that names select as ones a Mac has started at boot, which the
+// run's programs wait for (LoadedJob.Boot).
+func atBoot(list func() ([]LoadedJob, error), names []string) func() ([]LoadedJob, error) {
+	return func() ([]LoadedJob, error) {
+		jobs, err := list()
+		boot := selectedAtLoad(jobs, names)
+		for i := range jobs {
+			jobs[i].Boot = slices.ContainsFunc(boot, func(b LoadedJob) bool { return b.Label == jobs[i].Label && b.Agent == jobs[i].Agent })
+		}
+		return jobs, err
 	}
 }
 
