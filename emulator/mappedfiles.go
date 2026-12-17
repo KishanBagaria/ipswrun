@@ -554,7 +554,7 @@ func (m *Machine) resetMappedPages(mf *mappedFile, pages []uint64, unmap bool) {
 					continue
 				}
 				p.mapped[at/pageSize] = sharedFilePage
-				p.uc.memProtect(at, pageSize, r.prot()&^protWrite)
+				p.uc.memProtect(at, pageSize, p.pageProt(at/pageSize, r.prot()))
 				changed = true
 			}
 		}

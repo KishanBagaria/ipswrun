@@ -1846,8 +1846,8 @@ func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error 
 				return prot&2 != 0
 			case 24: // fetch
 				return prot&4 != 0
-			default: // read (23)
-				return prot&1 != 0
+			default: // read (23), which a page that may be written may be (pageAccess)
+				return pageAccess(prot)&1 != 0
 			}
 		}
 		switch status := cap.esr & 0x3F; {

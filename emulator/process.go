@@ -1515,7 +1515,7 @@ func (p *Process) ensureProt(addr, n uint64, writing bool) {
 				if writing && r.deny&protWrite != 0 {
 					panic(fault{fmt.Sprintf("kernel write to read-only guest memory %#x", a)})
 				}
-				if !writing && r.deny&protRead != 0 {
+				if !writing && pageAccess(r.prot())&protRead == 0 {
 					panic(fault{fmt.Sprintf("kernel read of inaccessible guest memory %#x", a)})
 				}
 			}
@@ -1543,7 +1543,7 @@ func (p *Process) readableAll(addr, n uint64) bool {
 	end := addr + n
 	for at := addr &^ (pageSize - 1); at < end; {
 		r := p.findRegion(at)
-		if r == nil || r.deny&protRead != 0 {
+		if r == nil || pageAccess(r.prot())&protRead == 0 {
 			return false
 		}
 		at = r.end
