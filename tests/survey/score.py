@@ -46,26 +46,26 @@ def ending(text):
 
 def cause(text, why):
     """What a trap or abort ended in, the same for every run that ended in it."""
+    # Addresses go, but for a kext's where in the kernelcache it was, unslid.
     key = re.sub(r'\+0x[0-9a-f]+|\(pid \d+\)', '', why)
-    key = re.sub(r'0x[0-9a-f]+', 'X', key)
+    key = re.sub(r'0x[0-9a-f]+(?: \(orig (0x[0-9a-f]+)\))?', lambda m: m.group(1) or 'X', key)
     if why.startswith('ipswrun: kext '):
-        # Where in the kernelcache, unslid, and the first kernel function with a name it was called from.
-        pc = re.search(r'from 0x[0-9a-f]+ \(orig (0x[0-9a-f]+)\)', why)
-        frame = re.search(r'^    #\d+: 0x[0-9a-f]+ \((?!orig )([^+)]+)', text[text.find(why):], re.M)
-        key = re.sub(r' from X \(orig X\)', '', key)
-        if pc:
-            key += f' at {pc.group(1)}'
+        # The first kernel function with a name it was called from.
+        frame = FRAME.search(text, text.find(why))
         if frame:
             key += f', called from {frame.group(1)}'
     elif why.startswith('ipswrun: a trap at'):
-        # The last thing the program said as it ended itself, if it said anything.
-        said = re.search(r'ended by signal \d+\n((?:  [^ :\n]+: .*\n)+)', text)
-        if said:
-            lines = [l.split(': ', 1)[1] for l in said.group(1).splitlines()]
-            last = [l for l in lines if not l.startswith('Abort Cause ')][-1:]
-            if last: # without the folder it was built in
-                key += ': ' + re.sub(r'0x[0-9a-f]+', 'X', re.sub(r'^/\S*/Sources/', '', last[0]))[:100]
+        # The last thing the program said as it ended itself, if it said anything: a message to a
+        # line under the image that left it, its further lines indented more.
+        said = re.search(r'ended by signal \d+\n((?:  .*\n)+)', text)
+        lines = [l.split(': ', 1)[1] for l in said.group(1).splitlines() if not l.startswith('    ')] if said else []
+        lines = [l for l in lines if not l.startswith('Abort Cause ')]
+        if lines: # without the folder it was built in
+            key += ': ' + re.sub(r'0x[0-9a-f]+', 'X', re.sub(r'^/\S*/Sources/', '', lines[-1]))[:100]
     return key
+
+
+FRAME = re.compile(r'^    #\d+: 0x[0-9a-f]+ \((?!orig )([^+)]+)', re.M)
 
 
 def same(guest, real):
