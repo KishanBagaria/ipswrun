@@ -274,6 +274,7 @@ rlimitctl	tests/kernel/proc	macos,ios
 procnotes	tests/kernel/proc	macos,ios
 procdgram	tests/kernel/proc	macos,ios
 keventflags	tests/kernel/io	macos,ios
+duewake	tests/kernel/io	macos,ios	--cpus 4
 prockqueue	tests/kernel/proc	macos,ios
 knstatus	tests/kernel/proc	macos,ios
 procsocket	tests/kernel/proc	macos,ios

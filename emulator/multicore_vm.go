@@ -612,6 +612,9 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		}
 	}()
 	needArm := true
+	// runnable is whether a thread waits for a vCPU, while fresh: looked at with the lock held
+	// since and no signal taken.
+	var runnable, fresh bool
 
 	for {
 		if m.mcDone || p.exited || p.stopped || p.inKextRPC || !t.canRun() {
@@ -620,8 +623,11 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		// A remote signal can kick us between markEnterGuest and run,
 		// skipping dispatchExit. Serving timers can also queue a signal
 		// after the syscall check. Deliver before resetting the kick.
-		if len(p.pending) != 0 && (!takeSignals() || p.stopped || !t.canRun()) {
-			return
+		if len(p.pending) != 0 {
+			fresh = false
+			if !takeSignals() || p.stopped || !t.canRun() {
+				return
+			}
 		}
 		now := m.clock.now()
 		limit, settling := m.mcRunLimitLocked(), m.procs[0].exited
@@ -635,11 +641,14 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 
 		rem := limit.Sub(now)
 		remMicros := uint64(max(rem.Microseconds(), 100))
+		if !fresh {
+			runnable = m.mcHasRunnableLocked()
+		}
 		var quantumMicros uint64
 		switch {
 		case p.timed():
 			quantumMicros = min(uint64(vmQuantumMicros), remMicros)
-		case m.mcHasRunnableLocked():
+		case runnable:
 			quantumMicros = min(uint64(5000), remMicros)
 		default:
 			quantumMicros = min(uint64(100_000), remMicros)
@@ -687,6 +696,8 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 			*locked = true
 			c.markLeaveGuest()
 		}
+
+		fresh = false // the other vCPUs had the lock meanwhile
 
 		// Re-bind Process/Engine/Machine to THIS thread under m.mu.
 		e.curCtx = ctx
@@ -775,26 +786,24 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 			}
 		}
 
-		runnable := m.mcHasRunnableLocked()
+		if !t.canRun() || p.stopped || p.inKextRPC || p.yield || m.mcMaintNeeded {
+			return // the vCPU's next look (maintenance, release) serves the process and wakes the others
+		}
+		// Serve the exit, then look over the machine's threads once.
+		p.stir()
+		// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
+		if until := p.serve(m.clock.now()); !until.IsZero() {
+			m.mcUpdateWakeLocked(until)
+		}
+		runnable, fresh = m.mcHasRunnableLocked(), true
 		if runnable {
 			m.schedCond.Broadcast()
-		}
-		if !t.canRun() || p.stopped || p.inKextRPC || p.yield || m.mcMaintNeeded {
-			return
 		}
 		if cap.deadlineExpired {
 			needArm = true
 		}
 		if runnable && (cap.deadlineExpired || m.clock.now().Sub(turnStart) >= 5*time.Millisecond) {
 			return
-		}
-		p.stir()
-		// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
-		if until := p.serve(m.clock.now()); !until.IsZero() {
-			m.mcUpdateWakeLocked(until)
-		}
-		if m.mcHasRunnableLocked() {
-			m.schedCond.Broadcast()
 		}
 
 		p.account(t, false)
