@@ -17,7 +17,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 785 sites across 131 files |
 | Structured `// limit(...)` annotations | 322 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
-| Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
+| Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
@@ -2579,11 +2579,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 ## Command parity suite (`tests/commands`)
 
-4 of 533 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
+3 of 533 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
-| `everyday` | `differs` | `ps \| wc -l` | ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells |
 | `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks a name server, and there is none to reach: no network beyond the machine |
 | `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. |
 | `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start, and the run has no media but on VirtualMac with --restore-disk. |

@@ -18,7 +18,7 @@ This page ranks the main blockers and describes where guest behavior differs fro
 
 ## What to fix first
 
-1. **Everyday tools on macOS 27.2.1.** [4 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` waits for a platform expert that stays busy, `ps` depends on terminal ownership and `host` needs a name server.
+1. **Everyday tools on macOS 27.2.1.** [3 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` waits for a platform expert that stays busy and `host` needs a name server.
 2. **[Release-binary startup](#empirical-surveys).** Remaining gaps include iOS sandbox registration filters, `com.apple.network.statistics` route-dependent filters and live event reports, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
 
 ## Silent divergences and deliberate exceptions

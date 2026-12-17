@@ -67,7 +67,8 @@ one() {
 	out=$results/$list/$(name "$line").txt
 	work=$(mktemp -d "$results/work/XXXXXX") || return
 	if [ -n "$record" ]; then
-		(cd "$work" && perl -e 'alarm 20; exec @ARGV' /bin/sh -c "$setup$line" < /dev/null 2>&1 | head -c 3000) > "$out"
+		# In a session of its own, with no controlling terminal, as a run under ipswrun has none.
+		(cd "$work" && perl -MPOSIX -e 'POSIX::setsid() > 0 or die "setsid: $!"; alarm 20; exec @ARGV' /bin/sh -c "$setup$line" < /dev/null 2>&1 | head -c 3000) > "$out"
 	else
 		mkdir -p "$work/w" "$work/tmp"
 		"$results/bin/ipswrun" ${backend_flags[@]+"${backend_flags[@]}"} --timeout 60 --cache "$cache/$build" --home "$work" "$build" system:/bin/sh -c "cd \$HOME/w; $setup$line" < /dev/null 2>&1 | head -c 3000 > "$out"
