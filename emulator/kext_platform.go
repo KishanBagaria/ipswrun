@@ -406,6 +406,7 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	k.hookCPUEvents()
 	k.addDriversFn = k.functionNaming(kern, "IOCatalogue::addDrivers() encountered non-dictionary; bailing.\n")
 	k.handleRequestFn = k.functionNaming(kern, "Recieved kext request from user space with no predicate.")
+	k.tokenCancelFn = k.checkInTokenCancel(kern)
 	k.catalogPlatformExperts()
 	k.write(global, le64(k.rootNub))
 	k.call(fn)
@@ -540,6 +541,11 @@ func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
 // functionsNaming finds the kernel's functions that make the address of the C string s, the
 // first most of them in the order they are in.
 func (k *kextHost) functionsNaming(kern *macho.File, s string, most int) []uint64 {
+	return k.functionsReferencing(kern, k.cStringAddr(kern, s), most)
+}
+
+// cStringAddr is where the kernel's C string s is, or 0.
+func (k *kextHost) cStringAddr(kern *macho.File, s string) uint64 {
 	var str uint64
 	want := append([]byte(s), 0)
 	for _, sec := range kern.Sections {
@@ -565,6 +571,12 @@ func (k *kextHost) functionsNaming(kern *macho.File, s string, most int) []uint6
 			break
 		}
 	}
+	return str
+}
+
+// functionsReferencing finds the kernel's functions that make the address addr (adrp, add): the
+// first most of them in the order they are in, each by its start, the pacibsp before that.
+func (k *kextHost) functionsReferencing(kern *macho.File, str uint64, most int) []uint64 {
 	text := kern.Section("__TEXT_EXEC", "__text")
 	if str == 0 || text == nil {
 		return nil

@@ -246,6 +246,7 @@ type snapPortObject struct {
 	FileportPID     uint32
 	FileportFD      uint32
 	KextObjPtr      uint64
+	KextObjIdent    bool
 	KextObjRefs     int
 	KextSvcCls      string
 	KextSvcObj      uint64
@@ -2737,7 +2738,7 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 	case *kextRegistryIterator:
 		return snapPortObject{Kind: "kextRegistryIterator", KextObjPtr: v.obj}, nil
 	case *kextObjPort:
-		return snapPortObject{Kind: "kextObjPort", KextObjPtr: v.objAddr}, nil
+		return snapPortObject{Kind: "kextObjPort", KextObjPtr: v.objAddr, KextObjIdent: v.ident}, nil
 	case *kextInterest:
 		return snapPortObject{Kind: "kextInterest", KextIntNotifier: v.notifier}, nil
 	case kextService:
@@ -5697,7 +5698,7 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 	case "kextRegistryIterator":
 		return &kextRegistryIterator{obj: o.KextObjPtr}, nil
 	case "kextObjPort":
-		return &kextObjPort{objAddr: o.KextObjPtr}, nil // k attached via setKextServicePorts
+		return &kextObjPort{objAddr: o.KextObjPtr, ident: o.KextObjIdent}, nil // k attached via setKextServicePorts
 	case "kextInterest":
 		// The kext host, whose interests name ports, is restored after the ports: the interest is
 		// found once it is (setKextServicePorts).

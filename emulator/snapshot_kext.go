@@ -614,6 +614,7 @@ type kextHostSnap struct {
 	InterestHandler   uint64
 	AddDriversFn      uint64
 	HandleRequestFn   uint64
+	TokenCancelFn     uint64
 	PlatformIC        uint64
 	ExternalInterrupt uint64
 	CPUCallbacks      []snapKextCPUCallback
@@ -728,6 +729,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		InterestHandler:    k.interestHandler,
 		AddDriversFn:       k.addDriversFn,
 		HandleRequestFn:    k.handleRequestFn,
+		TokenCancelFn:      k.tokenCancelFn,
 		PlatformIC:         k.platformIC,
 		ExternalInterrupt:  k.externalInterrupt,
 		Tpidrro:            k.tpidrro,
@@ -1119,6 +1121,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		interestHandler:    ks.InterestHandler,
 		addDriversFn:       ks.AddDriversFn,
 		handleRequestFn:    ks.HandleRequestFn,
+		tokenCancelFn:      ks.TokenCancelFn,
 		platformIC:         ks.PlatformIC,
 		externalInterrupt:  ks.ExternalInterrupt,
 		tpidrro:            ks.Tpidrro,

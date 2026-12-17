@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 808 sites across 134 files |
-| Structured `// limit(...)` annotations | 343 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 809 sites across 134 files |
+| Structured `// limit(...)` annotations | 342 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
 | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 13 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
-| [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 1 | stopKind |
+| [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 50 | stopKind, unimplemented |
@@ -1013,11 +1013,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kextdaemon.go</code> (1)</summary>
+<summary><code>emulator/kextdaemon.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kextHost.handleKextRequest` | `stopKind` | kext host: kext_request is to be answered by the kernel, and OSKext::handleRequest (which says a request has no predicate) was not found in it |
+| `kextHost.identNoSenders` | `stopKind` | kext host: the last right to a dext's check-in token is gone, and IOUserServerCheckInToken::cancel (the call iokit_ident_no_senders makes) was not found in the… |
 
 </details>
 
@@ -2208,7 +2209,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kerneluuid.go`](emulator/kerneluuid.go) | loaded-only kext queries omit active drivers and a UUID lookup only recognizes the kernel. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | the kernel's memory has no tags on a Mac whose chip has them |
-| `divergence` | [`emulator/kext.go`](emulator/kext.go) | the last right to a dext's check-in token going does not cancel the dext's launch (iokit_ident_no_senders, IOUserServerCheckInToken::cancel), so the service it was matched to stays busy |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |

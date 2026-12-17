@@ -244,6 +244,7 @@ type kextHost struct {
 	taskROBuf         uint64
 	fakeKext          uint64
 	handleRequestFn   uint64      // the kernel's OSKext::handleRequest, once found (handleKextRequest)
+	tokenCancelFn     uint64      // the kernel's IOUserServerCheckInToken::cancel, once found (checkInTokenCancel)
 	quietWaits        []quietWait // programs' waits for services to be quiet (answerQuietWaits)
 	answeringQuiet    bool
 	auditHits         map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
@@ -369,6 +370,7 @@ type kextMemMap struct {
 type kextObjPort struct {
 	k       *kextHost
 	objAddr uint64
+	ident   bool // an ident port (IKOT_IOKIT_IDENT), as copyPortNameForObjectInTask and iokit_make_send_right make
 }
 
 func (o *kextObjPort) request(*Process, uint32, []byte) (migReply, bool) {
@@ -376,10 +378,13 @@ func (o *kextObjPort) request(*Process, uint32, []byte) (migReply, bool) {
 }
 
 func (o *kextObjPort) released() {
-	// Release the kext OSObject reference once the last send right disappears.
-	// limit(divergence): the last right to a dext's check-in token going does not cancel the dext's launch (iokit_ident_no_senders, IOUserServerCheckInToken::cancel), so the service it was matched to stays busy
+	// Release the kext OSObject reference once the last send right disappears, after what the
+	// kernel does when an ident port has no more senders (iokit_ident_no_senders).
 	if o.k != nil && o.k.uc != nil && o.objAddr != 0 {
 		delete(o.k.objPorts, o.objAddr)
+		if o.ident {
+			o.k.identNoSenders(o.objAddr)
+		}
 		o.k.releaseOSObject(o.objAddr)
 		o.objAddr = 0
 	}

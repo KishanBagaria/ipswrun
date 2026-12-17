@@ -183,11 +183,13 @@ func kpiHostPrivSelf(k *kextHost) {
 
 func kpiHostGetSpecialPort(k *kextHost) {
 	// host_get_special_port(host_priv_t host, int node, int which, ipc_port_t *port) -> kern_return_t
-	// XNU osfmk/kern/host.c reserves HOST_SECURITY_PORT (0).
+	// XNU osfmk/kern/host.c reserves HOST_SECURITY_PORT (0). Any host but none is the one host
+	// there is: the kernel's own code passes its realhost where it inlines host_priv_self (as
+	// OSKext::pingIOKitDaemon does), and a kext the host_priv_self it was given.
 	host := k.x(0)
 	which := int32(k.x(2))
 	outPort := k.x(3)
-	if host != kextHostPrivAddr || which <= 0 || which > hostMaxSpecialPort {
+	if host == 0 || which <= 0 || which > hostMaxSpecialPort {
 		k.setX(0, kernInvalidArg)
 		return
 	}

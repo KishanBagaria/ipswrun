@@ -3802,7 +3802,7 @@ func (k *kextHost) identSendRight(proc *Process, obj uint64) uint32 {
 	if q == nil || q.dead {
 		// Retain the OSObject on behalf of the Mach port right.
 		k.retainOSObject(obj)
-		q = &port{m: k.m, object: &kextObjPort{k: k, objAddr: obj}}
+		q = &port{m: k.m, object: &kextObjPort{k: k, objAddr: obj, ident: true}}
 		k.objPorts[obj] = q
 	}
 	return proc.sendRight(q)

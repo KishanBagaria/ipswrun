@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/blacktop/go-macho"
 )
 
 // The requests of the kernel's extension manager (kernelmanagerd): that it is ready, the
@@ -133,4 +135,72 @@ func (k *kextHost) endQuietWaits(now time.Time) (next time.Time) {
 		k.releaseOSObject(w.obj)
 	}
 	return next
+}
+
+// checkInTokenCancel is where IOUserServerCheckInToken::cancel is, which has no name the kernel
+// exports, or 0: the call the kernel's iokit_ident_no_senders(port, mscount) makes of what an
+// ident port stood for once it is cast to a check-in token. iokit_ident_no_senders is the
+// function that casts to IOUserServerCheckInToken and whose first call passes on its port and
+// count with the kind of the ident ports between them (IOMachPort::noMoreSenders(port,
+// IKOT_IOKIT_IDENT, mscount)), iokit/Kernel/IOUserClient.cpp.
+func (k *kextHost) checkInTokenCancel(kern *macho.File) uint64 {
+	meta := k.symByName["__ZN24IOUserServerCheckInToken10gMetaClassE"]
+	_, ident := k.makeSendRight()
+	if meta == 0 || ident == 0 {
+		return 0
+	}
+	for _, fn := range k.functionsReferencing(kern, meta, 64) {
+		if cancel := k.callAfterIdentCast(fn, ident, meta); cancel != 0 {
+			return cancel
+		}
+	}
+	return 0
+}
+
+// callAfterIdentCast is, for iokit_ident_no_senders, the first call fn makes after it makes the
+// address of meta, where fn's first call is given its own second argument as the third and ident
+// as the second (mov x2, x1; mov w1, #ident); 0 for any other function.
+func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint64 {
+	const most = 64
+	fn = k.afterBTI(fn)
+	sawIdent, sawCount, sawMeta := false, false, false
+	for i := range most {
+		pc := fn + uint64(i*4)
+		w := k.origWord(pc)
+		switch {
+		case w == 0x52800001|ident<<5: // mov w1, #ident
+			sawIdent = true
+		case w == 0xAA0103E2 && !sawIdent: // mov x2, x1
+			sawCount = true
+		case w&0x9F000000 == 0x90000000 && i+1 < most: // adrp, add
+			page := uint64(int64(pc&^0xFFF) + int64((w>>29&3)|(w>>5&0x7FFFF)<<2)<<43>>31)
+			add := k.origWord(pc + 4)
+			if add&0xFFC00000 == 0x91000000 && add>>5&0x1F == w&0x1F && page+uint64(add>>10&0xFFF) == meta {
+				sawMeta = true
+			}
+		case w>>26 == 0x25: // bl
+			if !sawIdent || !sawCount {
+				return 0
+			}
+			if sawMeta {
+				return uint64(int64(pc) + int64(int32(w<<6)>>4))
+			}
+		}
+	}
+	return 0
+}
+
+// identNoSenders is the kernel's iokit_ident_no_senders for an object whose ident port has lost
+// its last send right: a dext's check-in token is cancelled (IOUserServerCheckInToken::cancel),
+// which wakes the kernel's wait for the dext to check in, as it does when kernelmanagerd lets go
+// of the token it was handed for a launch.
+func (k *kextHost) identNoSenders(obj uint64) {
+	if k.objectClassName(obj) != "IOUserServerCheckInToken" {
+		return
+	}
+	cancel := k.tokenCancelFn
+	if cancel == 0 {
+		stopKind(StopUnimplemented, "kext host: the last right to a dext's check-in token is gone, and IOUserServerCheckInToken::cancel (the call iokit_ident_no_senders makes) was not found in the kernel")
+	}
+	k.call(cancel, obj)
 }
