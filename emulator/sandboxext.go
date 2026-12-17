@@ -335,7 +335,8 @@ const toPid = 0x10000
 // A token for a process by its pid and the version of it (sandbox_extension_issue_file_to_process,
 // whose library asks with the flags 0x30000 whatever flags it is given) says those flags, the
 // pid and the version, in 8 hex digits each, where a token for the caller has nothing; a
-// version that is not the process's is ESRCH. As measured, of the caller itself and of a child,
+// version that is not the process's is ESRCH, in all its 64 bits (macOS 27.3: its own version
+// with 1<<32 added is ESRCH, as is its pid so). As measured, of the caller itself and of a child,
 // for a user and for root (tests/kernel/system/sandboxto.c). Taken to be ESRCH too, and not
 // measured: a pid no process has. Stopping: a user's token for another user's process.
 //
@@ -382,7 +383,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	var to tokenFor // the process it is for, of a token for another (or by its own pid)
 	if pid != 0 {
 		var found bool
-		if to, found = p.tokenTarget(pid); !found || !byPid && to.version != uint32(version) {
+		if to, found = p.tokenTarget(pid); !found || !byPid && uint64(to.version) != version {
 			return -eSRCH
 		}
 		// Whoever's it is: a user's for root's or another user's is issued as for its own, as
@@ -693,7 +694,7 @@ func heldAs(token string) string {
 			rest = strings.Join(slices.Delete(f, 4, 5), ";")
 		}
 	}
-	return fmt.Sprintf("%s;%x;%s;%s", field[0], tokenFlags(token)&prefixMatch, field[5][:length], rest)
+	return fmt.Sprintf("%s;%x;%s;%s%s", field[0], tokenFlags(token)&prefixMatch, field[4], field[5][:length], rest)
 }
 
 // sandboxRelease is the sandbox's call 7, {a number}: a token held under it is held once less.

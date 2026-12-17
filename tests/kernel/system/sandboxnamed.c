@@ -184,6 +184,8 @@ int main(int argc, char **argv) {
 		CALL("nowhere to write it and the flag 0x80", "c", k, name, 0x80, 1, 0, 0);
 		CALL("nowhere to write it and a pid no process has", "c", k, name, 0x10000, 1, 99998, 0);
 	}
+	call("a file's, for this process with a version of 64 bits", "c", 0, "/private/tmp", 0x30000, 0, self_pid, (1ull << 32) | self_version);
+	call("a file's, for this process by a pid of 64 bits", "c", 0, "/private/tmp", 0x30000, 0, (1ull << 32) | self_pid, self_version);
 	call("kind 7", "c", 7, "x", 0, 1, 0, 0);
 	call("kind 7, of no class", NULL, 7, "x", 8, 1, 0, 0);
 
@@ -195,6 +197,10 @@ int main(int argc, char **argv) {
 	char *other_class = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
 	a[0] = (uint64_t) "x.y", a[1] = 1, a[2] = (uint64_t) "com.apple.X";
 	char *other_name = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
+	a[0] = (uint64_t) "a;", a[2] = (uint64_t) "b";
+	char *semicolon_class = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
+	a[0] = (uint64_t) "a", a[2] = (uint64_t) ";b";
+	char *semicolon_name = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
 	take_all("a process that is not confined");
 	take("a generic one with the flag 4", prefixed[2]);
 	let_go(1);
@@ -240,6 +246,8 @@ int main(int argc, char **argv) {
 		take("a file's, with no storage class", unclassed);
 		take("a file's of another class", other_class);
 		take("a Mach service's for another name", other_name);
+		take("a Mach service's of the class \"a;\" and name \"b\"", semicolon_class);
+		take("and of the class \"a\" and name \";b\"", semicolon_name);
 		take("an IOKit class's of the same class and name", same_iokit);
 		for (int k = 0; k < 4; k++) {
 			char what[64];

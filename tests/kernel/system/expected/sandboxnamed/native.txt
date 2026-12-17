@@ -89,6 +89,8 @@ kind 3, a pid and version without the flags for one: a signature of 64 small hex
   kind 3, nowhere to write it: Bad address
   kind 3, nowhere to write it and the flag 0x80: Invalid argument
   kind 3, nowhere to write it and a pid no process has: No such process
+  a file's, for this process with a version of 64 bits: No such process
+  a file's, for this process by a pid of 64 bits: No such process
   kind 7: Invalid argument
   kind 7, of no class: Invalid argument
 a process that is not confined:
@@ -182,6 +184,8 @@ and its own tokens:
   a file's, with no storage class: 1
   a file's of another class: 6
   a Mach service's for another name: 7
+  a Mach service's of the class "a;" and name "b": 8
+  and of the class "a" and name ";b": 9
   an IOKit class's of the same class and name: 3
   kind 0 with the flag 4, issued by it: Operation not supported
   kind 1 with the flag 4, issued by it: Operation not permitted
