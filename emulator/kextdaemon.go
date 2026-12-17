@@ -105,7 +105,11 @@ func (k *kextHost) answerQuietWaits() bool {
 	waits := k.quietWaits
 	k.quietWaits = nil
 	for _, w := range waits {
-		if state, _ := k.busyState(w.obj); state != 0 {
+		state, found := k.busyState(w.obj)
+		if !found {
+			stopf("kext host: IOService::getBusyState of a service %#x a program waits on to be quiet was not found", w.obj)
+		}
+		if state != 0 {
 			k.quietWaits = append(k.quietWaits, w)
 			continue
 		}

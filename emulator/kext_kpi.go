@@ -4546,17 +4546,20 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 	next = earlier(next, k.endTimedWaits(now))
 	if k.callDepth == 0 {
 		// The threads whose waits ended run, and a service they leave quiet answers its waiters
-		// before those whose time is up now are told it is.
+		// before those whose time is up now are told it is; as any call into the kernel, on one
+		// processor at a time.
+		unlock := k.m.mcEnterKext()
 		prev := k.caller
 		k.caller = nil
 		for {
-			for len(k.runnableThreads) > 0 && k.runPending() {
+			for k.runPending() {
 			}
 			if !k.answerQuietWaits() {
 				break
 			}
 		}
 		k.caller = prev
+		unlock()
 	}
 	return earlier(next, k.endQuietWaits(now))
 }
