@@ -48,6 +48,9 @@ the directory renamed: [3 "dir" device number mode 40755 uid 0 then 0 to "dir2" 
 the file unlinked and the directory removed: [1 "dir2/in" device number mode 100644 uid 0 then 0 and a time] [1 "dir2" device number mode 40755 uid 0 then 0 and a time]
 a file copied so as to share its content (clonefile): [14 "e" device as stat's number as stat's mode 100600 uid 0 then 0 to "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [0 "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
 and the copy unlinked: [1 "cloned" device number mode 100600 uid 0 then 0 and a time]
+copied so from a descriptor (fclonefileat): [14 "e" device as stat's number as stat's mode 100600 uid 0 then 0 to "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [0 "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+from a descriptor not open to read: Bad file descriptor
+and closed: [1 "cloned" device number mode 100600 uid 0 then 0 and a time]
 another made, and each renamed for the other: [0 "x" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "e" device as stat's number not stat's mode 100600 uid 0 then 0 to "x" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "x" device as stat's number not stat's mode 100640 uid 0 then 0 to "e" device as stat's number not stat's mode 100600 uid 0 then 0 and a time]
 again, and the other renamed only if nothing is there: [3 "e" device as stat's number not stat's mode 100640 uid 0 then 0 to "x" device number mode 100600 uid 0 then 0 and a time] [3 "x" device number mode 100600 uid 0 then 0 to "e" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "x" device number mode 100640 uid 0 then 0 to "x2" and a time]
 which is unlinked: [1 "x2" device number mode 100640 uid 0 then 0 and a time]
@@ -57,15 +60,126 @@ flags set three times unread: [2 "e" device as stat's number as stat's mode 1006
 times, an attribute, times, the attribute: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [9 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [9 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
 the mode set twice: [8 "e" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [8 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
 times of one, of another, of the first: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [2 "child" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+a file made by a guarded open, written to by its guard and closed: [0 "gd" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 "gd" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened so again and written at a place: [4 "gd" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened so to read: nothing
+opened so to write, and nothing written: nothing
+and removed: [1 "gd" device number mode 100644 uid 0 then 0 and a time]
+a file made by an open that says its protection, written to and closed: [0 "dp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 "dp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened so to write, and nothing written: nothing
+opened so to read: nothing
+and removed: [1 "dp" device number mode 100644 uid 0 then 0 and a time]
+a file made by a guarded open that says its protection, written to and closed: [0 "gp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 "gp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened so again and written at a place: [4 "gp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened so to write, and nothing written: nothing
+opened so to read: nothing
+and removed: [1 "gp" device number mode 100644 uid 0 then 0 and a time]
+a file and a link to it made: [0 "sa" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [0 "sl" device as stat's number as stat's mode 120755 uid 0 then 0 and a time]
+the file's mode set, a link not followed (lchmod): [8 "sa" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the link's own mode set so: [8 "sl" device as stat's number as stat's mode 120700 uid 0 then 0 and a time]
+the file's flags set, a link not followed (lchflags): [2 "sa" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+and set back: [2 "sa" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the mode set by setattrlist: [8 "sa" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+the same through the link: [8 "sa" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+the flags set by setattrlist: [2 "sa" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+the time it was written set by setattrlist: [2 "sa" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+the mode set by fsetattrlist: [8 "sa" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the times it was written and read set by fsetattrlist: done
+so set: [2 "sa" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+by setattrlist: done
+so set: [2 "sa" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the time it was read alone: done
+so set: nothing
+both removed: [1 "sl" device number mode 120700 uid 0 then 0 and a time] [1 "sa" device number mode 100644 uid 0 then 0 and a time]
 a watcher of what is removed and of directories made (1 and 7), of a directory and a file in it made, written, its mode set, and both removed: [7 "f" device number mode 40755 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
 a watcher with a list of the first three kinds: [0 "f/g" device number mode 100644 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
 and the first watcher: [7 "f" device number mode 40755 uid 0 then 0 and a time] [0 "f/g" device number mode 100644 uid 0 then 0 and a time] [4 "f/g" device number mode 100644 uid 0 then 0 and a time] [8 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
 one that asked to be told in short, of a directory made: [7 "h" in one, of 24 bytes: number as stat's, device as stat's, mode 40750, uid 0, then 0 and a time]
 and removed: [1 "h" in one, of 24 bytes: number, device, mode 40750, uid 0, then 0 and a time]
 the first watcher: [7 "h" device number mode 40750 uid 0 then 0 and a time] [1 "h" device number mode 40750 uid 0 then 0 and a time]
+a directory and a file in it made: [7 "cache" device as stat's number as stat's mode 40700 uid 0 then 0 and a time] [0 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the directory marked as what may be purged: done, and said back 0x12005
+so marked: nothing
+the file marked: done
+so marked: nothing
+the file marked by its descriptor: done
+so marked: nothing
+the directory told never to be on the fast part of the disk: done
+so told: nothing
+the file told so: done
+so told: nothing
+room set aside for the file: done, as much as asked 1
+so given room: [2 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+more, in one piece: done
+so given room: [2 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+none: done
+so given none: [2 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+and written to: nothing
+its mode and owner set together to what they are, by its descriptor: done, and it is 100644 of 0 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+to another mode: done, and it is 100600 of 0 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+to another mode and no owner said: done, and it is 100640 of 0 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+to another owner: done, and it is 100640 of 501 and 20
+so set: [8 "cache/file" device as stat's number as stat's mode 100640 uid 501 then 0 and a time]
+to another group alone: done, and it is 100640 of 501 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100640 uid 501 then 0 and a time]
+by its path, to what they are: done, and it is 100640 of 501 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100640 uid 501 then 0 and a time]
+by its path, to another mode and owner: done, and it is 100644 of 0 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+by its path, of a mode alone: done, and it is 100600 of 0 and 0
+so set: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+a list of who may do what given it by its descriptor: done, and it is 100600 of 0 and 0
+so given: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+another by its path: done
+so given: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the same again: done
+so given: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+an empty one: done
+so given: [8 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+its flags set from none to hidden, if none: done, they were 0 and are 0x8000
+so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+to none if none, which they are not: done, they were 0x8000 and are 0x8000
+so set: nothing
+to hidden if hidden, which they are: done, they were 0x8000 and are 0x8000
+so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+to none if hidden, by its path: done, they were 0x8000 and are 0
+so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+to none if none: done, they were 0 and are 0
+so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+both removed: [4 "cache/file" device number mode 100600 uid 0 then 0 and a time] [1 "cache/file" device number mode 100600 uid 0 then 0 and a time] [1 "cache" device number mode 40700 uid 0 then 0 and a time]
+a file made and written: [0 "t.tmp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 "t.tmp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+linked: [0 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time] [2 "." device as stat's number as stat's mode 40700 uid 0 then 0 and a time]
+its first name removed: [1 "t.tmp" device number mode 20000100644 uid 0 then 0 and a time]
+opened and written: nothing
+closed: [4 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time]
+its flags set: [2 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time]
+an attribute set: [9 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time]
+and removed: [10 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time]
+its owner set: [8 "t" device as stat's number as stat's mode 20000100644 uid 501 then 0 and a time]
+made empty: [2 "t" device as stat's number as stat's mode 20000100644 uid 501 then 0 and a time]
+its times set: [2 "t" device as stat's number as stat's mode 20000100644 uid 501 then 0 and a time]
+renamed: [3 "t" device number mode 20000100644 uid 501 then 0 to "u" and a time]
+another file made: [0 "v" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+renamed over it: [3 "u" device number mode 20000100644 uid 501 then 0 to "v" device as stat's number not stat's mode 100644 uid 0 then 0 and a time]
+renamed away and a plain file made: [3 "v" device as stat's number not stat's mode 20000100644 uid 501 then 0 to "w" and a time] [0 "v" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the plain file renamed over the once linked one: [3 "v" device number mode 100644 uid 0 then 0 to "w" device as stat's number not stat's mode 20000100644 uid 501 then 0 and a time]
+removed: [1 "w" device number mode 100644 uid 0 then 0 and a time]
+a file made, linked and the second name removed, while open: [0 "k" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [0 "k2" device number mode 20000100644 uid 0 then 0 and a time] [2 "." device as stat's number as stat's mode 40700 uid 0 then 0 and a time] [1 "k2" device number mode 20000100644 uid 0 then 0 and a time]
+written and closed: [4 "k" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time]
+removed: [1 "k" and a time]
+a link to a link: No such file or directory
+so linked: [0 "s" device as stat's number as stat's mode 120755 uid 0 then 0 and a time]
+both removed: [1 "s" device number mode 120755 uid 0 then 0 and a time]
+a link to a directory: Operation not permitted
+a link to nothing: No such file or directory
+a link where something is: File exists
+none of which was made: [7 "sub" device as stat's number as stat's mode 40755 uid 0 then 0 and a time]
 a watcher with a queue of 4, of six files made (and of what else is made meanwhile, on a Mac): told that changes were lost: 1
 and unlinked: told that changes were lost: 1
-the first watcher: [0 "o0" device number mode 100644 uid 0 then 0 and a time] [0 "o1" device number mode 100644 uid 0 then 0 and a time] [0 "o2" device number mode 100644 uid 0 then 0 and a time] [0 "o3" device number mode 100644 uid 0 then 0 and a time] [0 "o4" device number mode 100644 uid 0 then 0 and a time] [0 "o5" device number mode 100644 uid 0 then 0 and a time] [1 "o0" device number mode 100644 uid 0 then 0 and a time] [1 "o1" device number mode 100644 uid 0 then 0 and a time] [1 "o2" device number mode 100644 uid 0 then 0 and a time] [1 "o3" device number mode 100644 uid 0 then 0 and a time] [1 "o4" device number mode 100644 uid 0 then 0 and a time] [1 "o5" device number mode 100644 uid 0 then 0 and a time]
+the first watcher: [1 "e" device number mode 100600 uid 0 then 0 and a time] [1 "sub" device number mode 40755 uid 0 then 0 and a time] [0 "o0" device number mode 100644 uid 0 then 0 and a time] [0 "o1" device number mode 100644 uid 0 then 0 and a time] [0 "o2" device number mode 100644 uid 0 then 0 and a time] [0 "o3" device number mode 100644 uid 0 then 0 and a time] [0 "o4" device number mode 100644 uid 0 then 0 and a time] [0 "o5" device number mode 100644 uid 0 then 0 and a time] [1 "o0" device number mode 100644 uid 0 then 0 and a time] [1 "o1" device number mode 100644 uid 0 then 0 and a time] [1 "o2" device number mode 100644 uid 0 then 0 and a time] [1 "o3" device number mode 100644 uid 0 then 0 and a time] [1 "o4" device number mode 100644 uid 0 then 0 and a time] [1 "o5" device number mode 100644 uid 0 then 0 and a time]
 which was told of no changes lost: 1
 the latest change's time is now something: 1
 closed: the watcher: done, the device: done

@@ -362,6 +362,16 @@ int main(void) {
 	after("a file copied so as to share its content (clonefile)");
 	unlink(P("cloned"));
 	after("and the copy unlinked");
+	int from = open(P("e"), O_RDONLY);
+	r = fclonefileat(from, AT_FDCWD, P("cloned"), 0);
+	close(from);
+	after("copied so from a descriptor (fclonefileat)");
+	unlink(P("cloned"));
+	from = open(P("e"), O_WRONLY);
+	r = fclonefileat(from, AT_FDCWD, P("cloned"), 0);
+	printf("from a descriptor not open to read: %s\n", said(r));
+	close(from);
+	after("and closed");
 	close(open(P("x"), O_CREAT | O_WRONLY, 0640));
 	renamex_np(P("e"), P("x"), RENAME_SWAP);
 	after("another made, and each renamed for the other");

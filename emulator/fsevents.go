@@ -552,6 +552,18 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 			}
 		}
 	},
+	// The same of a file open to be read, by its descriptor (fclonefileat), as measured as root in
+	// a virtual machine (macOS 27.2; tests/kernel/files/fsevents.c).
+	"fclonefileat": func(p *Process, a []uint64) func(int64) {
+		to := p.pathAt(a[1], a[2])
+		source, ok := p.partFD(a[0])
+		return func(r int64) {
+			if made, there := p.part(to, false); ok && there && r == 0 {
+				p.tell(fseCloned, source, made)
+				p.tell(fseCreateFile, made)
+			}
+		}
+	},
 	"open":   func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[1]) },
 	"openat": func(p *Process, a []uint64) func(int64) { return p.opening(p.pathAt(a[0], a[1]), a[2]) },
 	"mkdir":  func(p *Process, a []uint64) func(int64) { return p.making(p.cstr(a[0]), fseCreateDir) },
@@ -642,7 +654,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
-var unmeasuredChanges = []string{"fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
+var unmeasuredChanges = []string{"setattrlistat", "exchangedata", "copyfile", "fcopyfile",
 	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "mknodat", "delete",
 	"pwritev", "guarded_writev_np", "guarded_ftruncate_np", "fchflagsat", "fsctl", "ffsctl", "fsctlat"}
 
