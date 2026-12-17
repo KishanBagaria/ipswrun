@@ -202,7 +202,7 @@ iOS lacks the display and GPU drivers needed by SpringBoard and backboardd. macO
 | App | Observed failure or required service |
 | --- | --- |
 | Phone, FaceTime | No window within 50 seconds or an error. Phone traps in CallsAppServices. |
-| Music, TV | On direct launch, `fairplayd` replies −304 to request 1203. Both apps abort after failed `com.apple.windowserver.active` lookups. Starting WindowServer via `com.apple.iohideventsystem` faults in `ApplePL031RTC::start`. Earlier desktop runs saw −9405 (Music), −42408 (TV), a Bluetooth wait and a full kext port. |
+| Music, TV | On direct launch, `fairplayd` replies −304 to request 1203. Both apps abort after failed `com.apple.windowserver.active` lookups. Earlier desktop runs saw −9405 (Music), −42408 (TV), a Bluetooth wait and a full kext port. |
 | Mail | Requires `com.apple.accountsd.accountmanager`. |
 | Books | Requires `com.apple.ibooks.BLService` and `com.apple.BKAgentService`. |
 | Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |

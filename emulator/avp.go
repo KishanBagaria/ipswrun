@@ -365,6 +365,7 @@ func (k *kextHost) attachDevices() {
 	}
 	k.attachPCIe(model, store)
 	k.attachGfx(model)
+	k.attachRTCs()
 	if at, ok := avpConfigRegistersAt[model]; ok {
 		k.devices = append(k.devices, kextDeviceRange{name: "configuration registers", base: at, size: pageSize, dev: &avpConfigRegisters{k: k}})
 	}

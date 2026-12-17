@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 785 sites across 131 files |
-| Structured `// limit(...)` annotations | 322 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 794 sites across 132 files |
+| Structured `// limit(...)` annotations | 325 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -79,6 +79,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
+| [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 52 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
@@ -385,6 +386,23 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `kextHost.hvc` | `stopKind` | kext the virtual platform's HVC: function %#x, of a service other than PSCI |
 | `kextHost.hvc` | `stopKind` | kext the virtual platform's PSCI: function %#x, which acts on processors or the machine the host does not have |
+
+</details>
+
+<details>
+<summary><code>emulator/avp_rtc.go</code> (9)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `avpRTC.read` | `stopKind` | read |
+| `avpRTC.read` | `stopKind` | read |
+| `avpRTC.write` | `stopKind` | write |
+| `avpRTC.write` | `stopKind` | write |
+| `kextHost.attachRTCs` | `stopKind` | kext %s: %v |
+| `pl031.read` | `stopKind` | read |
+| `pl031.read` | `stopKind` | read |
+| `pl031.write` | `stopKind` | write |
+| `pl031.write` | `stopKind` | write |
 
 </details>
 
@@ -2144,6 +2162,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/acls.go`](emulator/acls.go) | macOS ACL checks lack supplementary groups known only to opendirectoryd. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
+| `divergence` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
@@ -2205,6 +2224,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
 | `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | the read-only feature set follows virtio-blk, not measured on a native virtual Mac. |
+| `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found |
+| `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads before the driver sets it, zero here, was not found in the host, which keeps it, nor read of a virtual Mac |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |

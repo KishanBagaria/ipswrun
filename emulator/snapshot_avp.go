@@ -20,6 +20,8 @@ type avpSnap struct {
 	GIC         *gicSnap
 	AES         *aesSnap
 	PCI         []pciFunctionSnap
+	RTCMask     uint64    // the virtual platform's clock's interrupt mask
+	PL031       [2]uint32 // the PL031's control and interrupt mask
 }
 
 type snapStoreChunk struct {
@@ -100,6 +102,10 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 		case *avpUtilStorage:
 			store = d.store
 			s.UtilStorage = [3]uint32{d.version, d.status, d.done}
+		case *avpRTC:
+			s.RTCMask = d.mask
+		case *pl031:
+			s.PL031 = [2]uint32{d.control, d.interrupt}
 		case *avpAES:
 			s.AES = &aesSnap{
 				Status: d.status, IntStatus: d.intStatus, IntEnable: d.intEnable, Watermarks: d.watermarks,
@@ -204,6 +210,10 @@ func (k *kextHost) restoreAVP(s *avpSnap) error {
 		switch d := r.dev.(type) {
 		case *avpUtilStorage:
 			d.version, d.status, d.done = s.UtilStorage[0], s.UtilStorage[1], s.UtilStorage[2]
+		case *avpRTC:
+			d.mask = s.RTCMask
+		case *pl031:
+			d.control, d.interrupt = s.PL031[0], s.PL031[1]
 		case *avpAES:
 			a := s.AES
 			if a == nil {
