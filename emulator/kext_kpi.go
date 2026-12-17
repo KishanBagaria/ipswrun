@@ -5154,13 +5154,12 @@ func (c *kextUserClient) RegisterNotificationPort(p *Process, q *port, typ uint3
 		stopKind(StopUnimplemented, "kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's")
 	}
 	ipc := c.k.sendRightFor(q)
+	if ipc != 0 {
+		q.made++
+	}
 	ret := uint32(c.k.call(fn, c.ptr, ipc, uint64(typ), ref))
 	if ret != 0 && ipc != 0 {
-		c.k.ipcSends[ipc]--
-		if c.k.ipcSends[ipc] == 0 {
-			delete(c.k.ipcSends, ipc)
-		}
-		release(q)
+		c.k.releaseSendRight(ipc)
 	}
 	return ret
 }

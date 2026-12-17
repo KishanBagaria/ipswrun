@@ -215,10 +215,14 @@ func (k *kextHost) sendRightFor(q *port) uint64 {
 // ipc_port_release_send drops a copied right, independently of any
 // rights still held by user tasks. IP_NULL and IP_DEAD are ignored.
 func kpiIPCPortReleaseSend(k *kextHost) {
-	ipc := k.x(0)
-	if ipc == 0 || ipc == ^uint64(0) {
-		return
+	if ipc := k.x(0); ipc != 0 && ipc != ^uint64(0) {
+		k.releaseSendRight(ipc)
 	}
+}
+
+// releaseSendRight gives up a send right the kexts hold (sendRightFor); one they do not hold
+// stops the run.
+func (k *kextHost) releaseSendRight(ipc uint64) {
 	if k.ipcSends[ipc] == 0 || k.ipcPorts[ipc] == nil {
 		stopKind(StopUnimplemented, "kext ipc_port_release_send without a tracked send right\n%s", k.backtrace())
 	}

@@ -258,10 +258,10 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 
 // startDeviceDriversOf starts, the first time a program looks for a class, the drivers of the
 // device tree's devices that are a kind of it, as a kext's looking for one does (see
-// startDeviceDrivers): where the kernel's own IOKit has booted, and the kext host is up or the
+// startDeviceDrivers; a search of every service starts none): where the kernel's own IOKit has booted, and the kext host is up or the
 // kernelcache has such a driver.
 func (m *Machine) startDeviceDriversOf(p *Process, class string) {
-	if m.cfg.OS["model"] == "" || m.device() == nil {
+	if class == "" || everyService(class) || m.cfg.OS["model"] == "" || m.device() == nil {
 		return
 	}
 	if _, boots := avpUtilStorageAt[m.cfg.OS["model"]]; !boots {

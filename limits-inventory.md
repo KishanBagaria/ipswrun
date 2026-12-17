@@ -934,9 +934,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.releaseSendRight` | `stopKind` | kext ipc_port_release_send without a tracked send right |
 | `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: a message of bits %#x (id %d) with a port to answer to %#x |
 | `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms) |
-| `kpiIPCPortReleaseSend` | `stopKind` | kext ipc_port_release_send without a tracked send right |
 | `kpiKernelMachMsgSendWithBuilderOptions` | `stopKind` | kext kernel_mach_msg_send_with_builder: %d descriptors, a payload of %d bytes, block %#x |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: OOL descriptor %#x (size %d) is not a vm_map_copy_t |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: unsupported descriptor type (byte+11=%d) in msg id %d |
