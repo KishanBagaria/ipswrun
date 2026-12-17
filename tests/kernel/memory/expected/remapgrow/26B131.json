@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "first: 0 3/7 A\nsecond: 0 3/7 A B\nshared: x x y\nonto itself: 0 in place D\ntwo onto themselves: 0 in place S E x\nwithin a page: 0 in place, 1 page(s), S G\nwithin a page, its data's address: 0 +0x1000, 1 page(s), S E\n",
+  "version": "27.2.1"
+}

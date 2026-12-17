@@ -1475,9 +1475,17 @@ func migVMRemap(p *Process, body []byte) migReply {
 	if size == 0 || align(size, pageSize) == 0 || source+size < source || align(source+size, pageSize) == 0 {
 		return migCode(kernInvalidArg)
 	}
+	// The range is the pages from the one source is in, as many as size rounds up to, as of old;
+	// those that source and size cover, with the address of source's byte in the new mapping
+	// answered, when VM_FLAGS_RETURN_DATA_ADDR asks (xnu's vm_map_remap_sanitize, and measured on
+	// macOS 27.2 of a page's worth from within a page: tests/kernel/memory/remapgrow.c).
 	srcStart := source &^ (pageSize - 1)
-	srcEnd := align(source+size, pageSize)
-	r := p.findRegion(source)
+	srcEnd, within := srcStart+align(size, pageSize), uint64(0)
+	if flags&vmFlagsReturnDataAddr != 0 {
+		srcEnd, within = align(source+size, pageSize), source-srcStart
+	}
+	length := srcEnd - srcStart
+	r := p.findRegion(srcStart)
 	if r == nil {
 		p.note("  mach_vm_remap of %#x size %#x: not memory the process has", source, size)
 		return migCode(kernInvalidArg)
@@ -1487,6 +1495,7 @@ func migVMRemap(p *Process, body []byte) migReply {
 	for at := srcStart; at < srcEnd; {
 		sr := p.findRegion(at)
 		if sr == nil {
+			p.note("  mach_vm_remap: %#x is not memory the process has", at)
 			return migCode(kernInvalidArg)
 		}
 		curProt &= sr.prot()
@@ -1494,34 +1503,89 @@ func migVMRemap(p *Process, body []byte) migReply {
 		at = sr.end
 	}
 	what := allocation{name: "vm_remap:" + r.name, deny: denied(curProt)}
+	var pieces []remapPiece // of memory that is shared, a piece of each mapping it spans
 	if copied || r.kind == fileRegion || r.kind == cacheRegion {
-		if r.end < source+size {
+		if r.end < srcEnd {
+			p.note("  mach_vm_remap of %#x size %#x: a copy past the mapping %s", source, size, r.name)
 			return migCode(kernInvalidArg)
 		}
-		what.kind, what.data = fileRegion, p.read(source, size)
-	} else if shared := p.share(source, size); shared != nil {
+		what.kind, what.data = fileRegion, p.read(srcStart, length)
+	} else if shared := p.share(srcStart, length); shared != nil {
 		what.kind, what.shared, what.off = sharedRegion, shared.of, shared.off
-	} else {
+	} else if pieces = p.remapPieces(srcStart, srcEnd); pieces == nil {
+		p.note("  mach_vm_remap of %#x size %#x: memory that cannot be shared (%s, kind %d)", source, size, r.name, r.kind)
 		return migCode(kernInvalidArg)
 	}
-	start, ok := p.vmMap(addr, size, mask, flags, what)
+	// The pieces are held while the new mapping is made, as the kernel holds the objects it
+	// extracted: a mapping put over the range they are of (VM_FLAGS_OVERWRITE) takes away the
+	// only mapping that held them before they are mapped in it.
+	for _, piece := range pieces {
+		defer piece.of.retain().release()
+	}
+	start, ok := p.vmMap(addr, length, mask, flags, what)
 	if !ok {
 		return migCode(kernNoSpace)
 	}
+	// Memory of more than one mapping, one shared and the next not (as AttributeGraph grows a
+	// table it has remapped into the start of a larger one): each piece is the memory it was,
+	// in the place it has in the new mapping, as the kernel shares each entry of the range.
+	for _, piece := range pieces {
+		if _, ok := p.vmMap(start+piece.at, piece.size, 0, 0x4000, allocation{name: what.name, deny: what.deny, kind: sharedRegion, shared: piece.of, off: piece.off}); !ok {
+			stopf("mach_vm_remap: the piece at %#x of %#x could not be put in the mapping made for it", piece.at, start)
+		}
+	}
+	if pieces != nil {
+		what.kind = sharedRegion
+	}
 	p.note("  mach_vm_remap(%#x, %#x, prot %d/%d) = %#x (%s, kind %d, copy asked %v, shared %v)", source, size, curProt, maxProt, start, r.name, r.kind, copied, what.kind == sharedRegion)
-	if second := p.findRegion(start); second != nil {
+	for _, second := range p.overlaps(start, start+length) {
 		second.setMaxProt(maxProt)
 		if inh := le.Uint32(body[88:]); inh <= inheritNone {
 			second.inherits = uint8(inh + 1)
 		}
 		if what.kind == sharedRegion {
-			for _, first := range p.overlaps(srcStart, srcEnd) {
-				first.copied = true // mach_vm_region says of both that they are shared: measured of System V shared memory
-			}
 			second.copied = true
 		}
 	}
-	return migData(append(le64(start), le32(curProt, maxProt)...))
+	if what.kind == sharedRegion {
+		for _, first := range p.overlaps(srcStart, srcEnd) {
+			first.copied = true // mach_vm_region says of both that they are shared: measured of System V shared memory
+		}
+	}
+	return migData(append(le64(start+within), le32(curProt, maxProt)...))
+}
+
+// vmFlagsReturnDataAddr is VM_FLAGS_RETURN_DATA_ADDR: the address answered is that of the data
+// asked for, within its page, and every page it is in is mapped.
+const vmFlagsReturnDataAddr = 0x100000
+
+// remapPiece is a stretch of a remapped range that is one mapping's: where it is in the range,
+// and the shared memory it is.
+type remapPiece struct {
+	at, size uint64
+	*span
+}
+
+// remapPieces shares the memory of a range of pages with no hole in it mapping by mapping, nil if
+// a mapping of it cannot be (the shared cache's, looked for before any is made shared).
+func (p *Process) remapPieces(start, end uint64) []remapPiece {
+	for at := start; at < end; at = p.findRegion(at).end {
+		if p.findRegion(at).kind == cacheRegion {
+			return nil
+		}
+	}
+	var pieces []remapPiece
+	for at := start; at < end; {
+		r := p.findRegion(at)
+		stop := min(r.end, end)
+		shared := p.share(at, stop-at)
+		if shared == nil {
+			return nil
+		}
+		pieces = append(pieces, remapPiece{at - start, stop - at, shared})
+		at = stop
+	}
+	return pieces
 }
 
 // migClockGetTime is clock_get_time: the time of day (see wall).

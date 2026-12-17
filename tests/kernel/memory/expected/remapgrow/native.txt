@@ -1,0 +1,7 @@
+first: 0 3/7 A
+second: 0 3/7 A B
+shared: x x y
+onto itself: 0 in place D
+two onto themselves: 0 in place S E x
+within a page: 0 in place, 1 page(s), S G
+within a page, its data's address: 0 +0x1000, 1 page(s), S E

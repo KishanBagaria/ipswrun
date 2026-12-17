@@ -1081,6 +1081,9 @@ func (p *Process) alloc(size uint64, a allocation) (uint64, bool) {
 		if a.keepOther && len(p.overlaps(start, start+size)) > 0 {
 			return 0, false
 		}
+		if a.shared != nil { // held while what is there goes, which may be the only mapping of it
+			defer a.shared.retain().release()
+		}
 		p.unmap(start, start+size)
 	} else {
 		// Past all that was placed anywhere before, and past what was since put at a place of

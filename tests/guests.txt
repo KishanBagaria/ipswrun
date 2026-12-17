@@ -384,6 +384,7 @@ sigwaits	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
 madvzero	tests/kernel/memory	macos,ios
 vmfidelity	tests/kernel/memory	macos
+remapgrow	tests/kernel/memory	macos
 preempt	tests/kernel/proc	macos,ios
 threadexec	tests/kernel/proc	macos,ios
 prelinked	tests/kernel/system	macos,ios
