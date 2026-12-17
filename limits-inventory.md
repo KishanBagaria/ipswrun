@@ -12,11 +12,11 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
-| Launchd routines (`emulator/launchd.go`) | 45 implemented |
+| Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 807 sites across 134 files |
-| Structured `// limit(...)` annotations | 341 |
-| Source-comment epistemic caveats | 174 (76 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 342 |
+| Source-comment epistemic caveats | 175 (76 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -58,7 +58,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `835` routineUserContext, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `835` routineUserContext, `839` routineUserSession, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
 
 ## Hard stop sites by file
 
@@ -2143,6 +2143,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
+| `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the domain is only remembered: the agents of its session are not loaded for |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
@@ -2573,7 +2574,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (66)</summary>
+<summary>Other unmeasured (67)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2612,6 +2613,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | the call, if what it tells was not measured |
 | [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
 | [`emulator/launchd.go`](emulator/launchd.go) | The process that then looks the name up is told there is none (1102), which is what a lookup of a name nobody provides says here; whether another process finds it was not measured, and none does. |
+| [`emulator/launchddomain.go`](emulator/launchddomain.go) | root's domain is there on a Mac running, but whether it is by then was not measured |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |
 | [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |

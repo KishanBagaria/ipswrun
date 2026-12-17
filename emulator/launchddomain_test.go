@@ -124,3 +124,37 @@ func TestOtherJobRegistration(t *testing.T) {
 		}
 	})
 }
+
+func TestUserSession(t *testing.T) {
+	p := newProcess(t)
+	m := p.m
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
+	p.uid, m.user.uid = 0, 501
+	ask := func(uid uint64, session string) *xpcDictionary {
+		t.Helper()
+		props := (&xpcDictionary{}).set("handle", uid).set("type", uint64(2)).set("session", session)
+		req := (&xpcDictionary{}).set("handle", uint64(0)).set("flags", uint64(0)).set("type", uint64(1)).set("properties", props)
+		reply := &xpcDictionary{}
+		if !m.userSession(p, req, reply) {
+			t.Fatalf("user %d in %s not answered", uid, session)
+		}
+		return reply
+	}
+	if r := ask(262, "Background"); len(r.keys) != 0 {
+		t.Errorf("first: %v", r)
+	}
+	for _, again := range []struct {
+		uid     uint64
+		session string
+	}{{262, "Background"}, {262, "Aqua"}, {501, "Background"}} {
+		if r := ask(again.uid, again.session); r.values["error"] != int64(eALREADY) {
+			t.Errorf("%v: %v", again, r)
+		}
+	}
+	p.uid = 501
+	if r := ask(263, "Background"); r.values["error"] != int64(ePERM) {
+		t.Errorf("not root: %v", r)
+	}
+}

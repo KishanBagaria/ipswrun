@@ -240,3 +240,36 @@ func (p *Process) userContext(request, reply *xpcDictionary) bool {
 	}
 	return true
 }
+
+// userSession is routine 839: launchd asked by root, in the system's domain, to make a user's
+// domain in a session ({type 1, handle 0, flags 0, properties: {type 2, handle uid, session}}),
+// as cmio.registerassistantservice asks for user 262 in Background. As measured in a macOS 27.2
+// virtual machine, a user without a domain has one made, whatever the session is called (empty
+// answer); asked again, or of a user with a domain, in that session or another, 37 (EALREADY);
+// asked by another user, 1 (EPERM). Neither answer says whose request it was.
+//
+// limit(diverge): the domain is only remembered: the agents of its session are not loaded for
+// that user, as launchd loads them.
+func (m *Machine) userSession(p *Process, request, reply *xpcDictionary) bool {
+	props, ok := request.values["properties"].(*xpcDictionary)
+	session, named := props.values["session"].(string)
+	if !ok || len(request.keys) != 4 || request.uint("type") != 1 || request.uint("handle") != 0 || request.uint("flags") != 0 ||
+		len(props.keys) != 3 || props.uint("type") != 2 || !named || session == "" || p.cache == nil || p.cache.Platform.Embedded() {
+		return false
+	}
+	uid := uint32(props.uint("handle"))
+	switch {
+	case p.uid != 0:
+		reply.set("error", int64(ePERM))
+	case uid == m.user.uid || m.userSessions[uid]:
+		reply.set("error", int64(eALREADY))
+	case uid == 0:
+		return false // root's domain is there on a Mac running, but whether it is by then was not measured
+	default:
+		if m.userSessions == nil {
+			m.userSessions = map[uint32]bool{}
+		}
+		m.userSessions[uid] = true
+	}
+	return true
+}

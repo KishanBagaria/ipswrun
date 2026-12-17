@@ -96,6 +96,7 @@ const (
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
 	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
+	routineUserSession       = 839  // a user's domain made in a session, as cmio.registerassistantservice asks for its assistants' user in Background
 
 	// The values a process asks for.
 	jobManagerUID  = 3 // the user of the launchd domain the process is in
@@ -1370,6 +1371,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				reply.set("bundle_identifier", id)
 			}
 		}
+	case routine == routineUserSession:
+		if !m.userSession(p, request, reply) {
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return false
+		}
+		bare = true
 	case routine == routineServiceStatsUnreg:
 		// Service-stats monitor unregister (routine 906, msg id 1073742730, called by
 		// hangtracerd): requires com.apple.private.xpc.launchd.service-stats entitlement

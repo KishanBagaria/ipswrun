@@ -283,6 +283,7 @@ type Machine struct {
 	ownedDirs    []string
 	// jobStarts is how often a job was started from its plist, by domain and label.
 	jobStarts       map[string]int
+	userSessions    map[uint32]bool // the users whose domains a process had launchd make (routine 839)
 	events          chan func()
 	quit            chan struct{}
 	quitted         bool

@@ -1577,6 +1577,7 @@ type snapshotMachine struct {
 	LaunchdPlat    *uint32
 	Started        uint32
 	JobStarts      map[string]int
+	UserSessions   map[uint32]bool
 }
 
 type snapTCPPort struct {
@@ -2143,6 +2144,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Versions:          m.versions,
 		Started:           m.started,
 		JobStarts:         maps.Clone(m.jobStarts),
+		UserSessions:      maps.Clone(m.userSessions),
 		SessTerms:         map[uint32]uint32{},
 		IOPowerID:         m.ioPowerID,
 		IOPowerIter:       m.ioPowerIterRefs,
@@ -4476,6 +4478,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		versions:             s.state.Versions,
 		started:              s.state.Started,
 		jobStarts:            maps.Clone(s.state.JobStarts),
+		userSessions:         maps.Clone(s.state.UserSessions),
 		ioLastID:             s.state.IOLastID,
 		ioPowerID:            s.state.IOPowerID,
 		ioPowerIterRefs:      s.state.IOPowerIter,
