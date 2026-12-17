@@ -2673,7 +2673,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and stopping: the rest of 127.0.0.0/8, which a Mac sends to its loopback and waits; an address of no family; and a socket bound by the older domain said in the newer. |
 | [`emulator/tcp.go`](emulator/tcp.go) | a Mac does it; what the connection is then, once made, was not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | tcpBindable checks other holders of a port. A mapped loopback address competes with native IPv4 binds. Wildcard, connected and lingering sockets have separate sharing rules. Return a reason for unmeasured combinations. |
-| [`emulator/threadidentity.go`](emulator/threadidentity.go) | What was not measured of such a thread stops: starting a program, and changing whom the process is (setuid on such a thread was measured to leave the process no longer root's, which is not built). |
+| [`emulator/threadidentity.go`](emulator/threadidentity.go) | What was not measured of such a thread stops: vfork, the process becoming another program, and changing whom the process is (setuid on such a thread was measured to leave the process no longer root's, which is not built). |
 | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | not measured of sharing time |
 | [`emulator/threads.go`](emulator/threads.go) | migSemaphoreDestroy is semaphore_destroy(task, semaphore). What a thread that waits on it is then told was not measured. |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | A hash that only another of the release's lists has stops: the system cryptex's, which was not measured, and those a running Mac may not have loaded. |

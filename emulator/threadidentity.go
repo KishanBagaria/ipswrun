@@ -19,7 +19,12 @@ import "fmt"
 //
 // So the place is the thread's (thread.taken), and put on the process for as long as a call of
 // that thread's takes (wear): whoever else asks about the process meanwhile, and what it sends
-// by Mach, sees the process's own. What was not measured of such a thread stops: starting a
+// by Mach, sees the process's own. A process such a thread makes, by posix_spawn or fork, and
+// the program a copy so made runs, is that user and group wholly, really, in effect and as
+// saved, in that group only, not said to have changed whom it is (issetugid 0), and its threads
+// have taken no place (measured as root in a virtual machine, macOS 27.2;
+// tests/kernel/system/threadspawn.c; the source's fork gives the child kauth_cred_get(), the
+// thread's). What was not measured of such a thread stops: vfork, the process becoming another
 // program, and changing whom the process is (setuid on such a thread was measured to leave the
 // process no longer root's, which is not built).
 type identity struct {
@@ -39,7 +44,7 @@ type takenPlace struct {
 
 // unmeasuredTaken are the calls that stop on a thread that has taken another's place.
 var unmeasuredTaken = map[string]bool{
-	"fork": true, "vfork": true, "posix_spawn": true, "execve": true, "__mac_execve": true,
+	"vfork": true, "execve": true, "__mac_execve": true, "posix_spawn(POSIX_SPAWN_SETEXEC)": true,
 	"setuid": true, "seteuid": true, "setreuid": true, "setgid": true, "setegid": true, "setregid": true,
 	"setsgroups": true, "setwgroups": true, "setlogin": true,
 }
@@ -55,8 +60,12 @@ func (p *Process) become(i identity) {
 // wear puts the place the running thread has taken on the process for one call, and gives what
 // puts back whom the process was held to be before it. A call made while another has not
 // returned is its own thread's: the process's own if that thread has taken no place.
-func (p *Process) wear() (takeOff func()) {
-	t := p.current.taken
+func (p *Process) wear() (takeOff func()) { return p.wearOf(p.current) }
+
+// wearOf is wear for a thread's call that is finished between two stretches of emulation, when
+// the running thread may be another (a process it makes: see sysPosixSpawn and sysFork).
+func (p *Process) wearOf(by *thread) (takeOff func()) {
+	t := by.taken
 	if t == nil && p.itself == nil {
 		return func() {}
 	}

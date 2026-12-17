@@ -292,6 +292,9 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
 	}
+	if flags&spawnSetExec != 0 && p.takenStops("posix_spawn(POSIX_SPAWN_SETEXEC)", a) {
+		return -eNOSYS
+	}
 	image, abs, argv, errno := p.program(path, p.strings(a[3]))
 	raising := p.raising
 	if errno != 0 {
@@ -346,7 +349,9 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		return -ePERM
 	}
 	p.m.deferred = append(p.m.deferred, func() {
+		takeOff := p.wearOf(t) // whom the thread that asked has taken the place of, the new process is
 		child, errno := p.spawn(abs, cwd, image, argv, env, actions, ports, flags, sigdefault, sigmask, raising)
+		takeOff()
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
@@ -1308,12 +1313,15 @@ func sysFork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
 		p.bindCurrent(t)
+		takeOff := p.wear() // whom the thread has taken the place of, the copy is, and is counted as
 		if p.processLimitReached() {
+			takeOff()
 			t.answer = &result{x0: eAGAIN, carry: true}
 			t.wake()
 			return
 		}
 		child := p.fork()
+		takeOff()
 		p.setX(1, 0)
 		t.answer = &result{x0: uint64(child.pid)}
 		t.wake()
