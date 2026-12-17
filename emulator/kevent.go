@@ -856,16 +856,10 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 			p.serveBuckets(q)
 			continue
 		}
-		events, priority := q.ready, uint64(0)
-		if q.request != nil {
-			events = append([]kevent{*q.request}, events...)
-		}
+		events := q.pending()
 		later := events[min(len(events), workerEvents):] // more than a thread is given at once
 		events = events[:len(events)-len(later)]
-		for _, event := range events {
-			priority = max(priority, uint64(event.qos))
-		}
-		if t := p.startWorker(priority, q, events); t != nil {
+		if t := p.startWorker(maxQoS(events), q, events); t != nil {
 			q.ready, q.request, q.servicer = slices.Clone(later), nil, t
 		}
 	}
@@ -882,9 +876,9 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 // waits for it; the others do not. The event manager's class is served first, then the higher
 // classes, as XNU's workq_threadreq_select takes their requests.
 func (p *Process) serveBuckets(q *kqueue) {
-	events := q.ready
-	if q.request != nil {
-		events = append([]kevent{*q.request}, events...)
+	events := q.pending()
+	if !slices.ContainsFunc(events, func(event kevent) bool { return q.buckets[kqBucket(uint64(event.qos))] == nil }) {
+		return // every class with events has its thread out
 	}
 	byBucket := map[uint64][]kevent{}
 	for _, event := range events {
@@ -897,11 +891,7 @@ func (p *Process) serveBuckets(q *kqueue) {
 			continue // until the thread handling that class's returns
 		}
 		out := byBucket[b][:min(len(byBucket[b]), workerEvents)] // more than a thread is given at once waits
-		var priority uint64
-		for _, event := range out {
-			priority = max(priority, uint64(event.qos))
-		}
-		t := p.startWorker(priority, q, out)
+		t := p.startWorker(maxQoS(out), q, out)
 		if t == nil {
 			break // no thread can be had now
 		}
@@ -926,6 +916,22 @@ func (p *Process) serveBuckets(q *kqueue) {
 			q.ready = append(q.ready, event)
 		}
 	}
+}
+
+// pending is the events a thread is to be given: the request's first, then those ready.
+func (q *kqueue) pending() []kevent {
+	if q.request == nil {
+		return q.ready
+	}
+	return append([]kevent{*q.request}, q.ready...)
+}
+
+// maxQoS is the highest class of service of the events, which the thread given them runs at.
+func maxQoS(events []kevent) (priority uint64) {
+	for _, event := range events {
+		priority = max(priority, uint64(event.qos))
+	}
+	return priority
 }
 
 // kqueueTimers makes an event of every timer of a kqueue that is due, and reports when the next
@@ -1179,11 +1185,7 @@ func (p *Process) finish(t *thread, changes, n uint64) {
 		// those error events back to libpthread's workqueue entry point instead of parking.
 		errs := slices.Clone(q.errors[refused:])
 		q.errors = q.errors[:refused]
-		var priority uint64
-		for _, event := range errs {
-			priority = max(priority, uint64(event.qos))
-		}
-		p.relaunchWorker(t, priority, q, errs)
+		p.relaunchWorker(t, maxQoS(errs), q, errs)
 		return
 	}
 	q.released(t)

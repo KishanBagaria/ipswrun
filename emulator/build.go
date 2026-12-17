@@ -560,11 +560,12 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	for _, d := range run.Daemons {
 		provided = append(provided, d.Services...)
 	}
-	atLoad, identityAtLoad := startedAtLoad(loaded, run.OnDemand, provided), startedAtLoad(loaded, nil, provided)
+	var identityNamed []string
 	if withIdentity {
-		atLoad = startedAtLoad(loaded, append(slices.Clone(run.OnDemand), macIdentityAtLoad...), provided)
-		identityAtLoad = startedAtLoad(loaded, macIdentityAtLoad, provided)
+		identityNamed = macIdentityAtLoad
 	}
+	atLoad := startedAtLoad(loaded, append(slices.Clone(run.OnDemand), identityNamed...), provided)
+	identityAtLoad := startedAtLoad(loaded, identityNamed, provided)
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
 	// home: as measured of a Mac's launchd (macOS 27.2).
