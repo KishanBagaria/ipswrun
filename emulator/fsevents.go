@@ -514,6 +514,25 @@ func (p *Process) partOf(path string, info fileInfo) fsePart {
 	return fsePart{path, &fseInfo{info.dev, info.ino, mode, uid}}
 }
 
+// cloned tells of a copy made at to that shares its content with the file source gives, once
+// the copy is made: as measured, of a file. A directory or a symbolic link copied so, or a
+// descriptor's file not told by its name, was not, and stops the run while anything watches.
+func (p *Process) cloned(source func() (fsePart, bool), to string, a []uint64) {
+	made, there := p.part(to, false)
+	if !there {
+		return
+	}
+	from, ok := source()
+	if !ok || made.info != nil && made.info.mode&syscall.S_IFMT != syscall.S_IFREG {
+		if p.m.needsFileEvent(p.absolute(to)) {
+			p.unimplemented("a copy that shares its content of what is not a file, or of a file not told by its name, while the files' changes are watched (/dev/fsevents): not measured: "+made.path, a)
+		}
+		return
+	}
+	p.tell(fseCloned, from, made)
+	p.tell(fseCreateFile, made)
+}
+
 // partFD is the file of a descriptor, by the name it was opened by or has been given since.
 func (p *Process) partFD(n uint64) (fsePart, bool) {
 	f, ok := p.fds[n].(*hostFileFD)
@@ -544,11 +563,9 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	},
 	"clonefileat": func(p *Process, a []uint64) func(int64) { // a copy that shares its content: told as that (14), of both, and then as a file made
 		from, to := p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3])
-		source, ok := p.part(from, a[4]&1 == 0)
 		return func(r int64) {
-			if made, there := p.part(to, false); ok && there && r == 0 {
-				p.tell(fseCloned, source, made)
-				p.tell(fseCreateFile, made)
+			if r == 0 {
+				p.cloned(func() (fsePart, bool) { return p.part(from, a[4]&1 == 0) }, to, a)
 			}
 		}
 	},
@@ -556,11 +573,9 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	// a virtual machine (macOS 27.2; tests/kernel/files/fsevents.c).
 	"fclonefileat": func(p *Process, a []uint64) func(int64) {
 		to := p.pathAt(a[1], a[2])
-		source, ok := p.partFD(a[0])
 		return func(r int64) {
-			if made, there := p.part(to, false); ok && there && r == 0 {
-				p.tell(fseCloned, source, made)
-				p.tell(fseCreateFile, made)
+			if r == 0 {
+				p.cloned(func() (fsePart, bool) { return p.partFD(a[0]) }, to, a)
 			}
 		}
 	},
@@ -651,9 +666,8 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 }
 
 // unmeasuredChanges are calls that change a file in ways that were not measured, or that
-// were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
-// that shares its content, a rename that says how, attributes set together, a file written
-// through memory.
+// were and are not built yet: a name for a file (link, which a Mac tells oddly of), a rename
+// that says how, attributes set together, a file written through memory.
 var unmeasuredChanges = []string{"setattrlistat", "exchangedata", "copyfile", "fcopyfile",
 	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "mknodat", "delete",
 	"pwritev", "guarded_writev_np", "guarded_ftruncate_np", "fchflagsat", "fsctl", "ffsctl", "fsctlat"}
