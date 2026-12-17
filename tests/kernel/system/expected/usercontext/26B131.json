@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "own: error 0 bootstrap 1 audit 1\nown: com.apple.cfprefsd.agent 0\nown: com.apple.cfprefsd.daemon 0\nown: com.example.nowhere 1102\nroot: error 1 bootstrap 0 audit 0\nanother: error 1 bootstrap 0 audit 0\nspawn with its own session: set 0 spawn 0 status 0\nspawn with its task: set 0 spawn 22 status -1\nspawn with nothing: set 0 spawn 22 status -1\n",
+  "version": "27.2.1"
+}

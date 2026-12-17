@@ -100,18 +100,32 @@ func sysAuditSessionJoin(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
-	r := p.names[uint32(a[0])]
-	if r == nil || r.sends == 0 || r.port == nil {
+	session, ok := p.sessionNamed(uint32(a[0]))
+	if !ok {
 		return -eINVAL
+	}
+	p.joinSession(session)
+	return int64(session)
+}
+
+// sessionNamed is the audit session whose port name is a right to send to in p, if it is one.
+func (p *Process) sessionNamed(name uint32) (uint32, bool) {
+	r := p.names[name]
+	if r == nil || r.sends == 0 || r.port == nil {
+		return 0, false
 	}
 	of, isSession := r.port.object.(auditSessionObject)
 	if !isSession || p.m.auditInfoOf(of.session) == nil {
-		return -eINVAL
+		return 0, false
 	}
-	if of.session != p.auditSessionOf() {
-		p.auditAsid = of.session
+	return of.session, true
+}
+
+// joinSession puts p in an audit session, which changes nothing if it is already in it.
+func (p *Process) joinSession(session uint32) {
+	if session != p.auditSessionOf() {
+		p.auditAsid = session
 	}
-	return int64(of.session)
 }
 
 // sysDebugSyscallReject implements debug_syscall_reject(547) and debug_syscall_reject_config(548):

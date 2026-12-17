@@ -1,6 +1,9 @@
 package emulator
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
 type bootstrapKind uint8
 
@@ -206,4 +209,34 @@ func (j *Job) inLaunchDomain(domain uint64) bool {
 		return aquaEventAgent(session, false)
 	}
 	return false
+}
+
+// userContext answers launchd's routine 835, by which launchctl asuser asks what to start a
+// program with in a user's context: the user's bootstrap ("bootstrap") and the number of the
+// audit session the user is logged in to ("audit"), which launchctl joins by its port. As
+// measured on macOS 27.2 (26B123, a virtual Mac with its user logged in at the screen,
+// tests/kernel/system/usercontext.c): a user asking of themselves, and root of anyone, are
+// answered; a user asking of another user, root among them, is refused (1).
+//
+// limit(divergence): launchd also gives the logged-in user's context a right to send to the exception port of its domain ("exception"), which launchctl sets on the program it starts; launchd keeps no such port here, and the program has none.
+// limit(unmeasured): the machine's user is taken to be logged in, to the session the login window logs them in to; root asking of any other user, root among them, is answered on a Mac with a bootstrap and an audit session (the user's own, or a new one for a user with no login), which is not done here and stops the run, as does a request of another shape.
+func (p *Process) userContext(request, reply *xpcDictionary) bool {
+	m := p.m
+	kind, typed := request.values["type"].(uint64)
+	handle, named := request.values["handle"].(uint64)
+	uid, supplied := request.values["uid"].(uint64)
+	switch {
+	case !typed || !named || !supplied || kind != 1 || handle != 0 || len(request.keys) != 3 || p.cache.Platform.Embedded():
+		p.unimplemented(fmt.Sprintf("launchd 835 (a user's context) with %v: only a uid in the system's domain, on a Mac, was measured", request), nil)
+		return false
+	case p.uid != 0 && uint32(uid) != p.uid:
+		reply.set("error", int64(ePERM))
+	case uint32(uid) != m.user.uid:
+		p.unimplemented(fmt.Sprintf("launchd 835 (a user's context) of uid %d, who is not logged in: a new audit session on a Mac, not measured", uid), nil)
+		return false
+	default:
+		reply.set("bootstrap", xpcPort{xpcSend, p.sendRight(m.userBootstrap(uint32(uid)))})
+		reply.set("audit", uint64(m.userAuditSession()))
+	}
+	return true
 }

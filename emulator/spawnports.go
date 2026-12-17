@@ -61,7 +61,12 @@ func (p *Process) readPortActions(size, at uint64, a []uint64) ([]portAction, in
 			if watched++; watched > maxWatchports {
 				return nil, -eINVAL
 			}
-		case portActionException, portActionAuSession, portActionRegistered, portActionPtrauth:
+		case portActionAuSession:
+			if p.cache != nil && p.cache.Platform.Embedded() {
+				p.unimplemented("posix_spawn joining an audit session, on a kernel built without audit", a)
+				return nil, -eINVAL
+			}
+		case portActionException, portActionRegistered, portActionPtrauth:
 			p.unimplemented(fmt.Sprintf("posix_spawn with a port action of kind %d", act.kind), a)
 			return nil, -eINVAL
 		default:
@@ -85,9 +90,20 @@ func (p *Process) startSpecial(next *Process) {
 // doPortActions does to next what the port actions of p's start of it say, in their order, each
 // name being one of p's: a special port is set to a right to send, to none, or back to launchd's;
 // a name that is no right to send is EINVAL (measured), and so is one for a watched port (from the
-// source, which takes none and MACH_PORT_DEAD there as nothing to watch).
+// source, which takes none and MACH_PORT_DEAD there as nothing to watch). An audit session's port
+// has next join the session (posix_spawnattr_setauditsessionport_np, as launchctl asuser starts
+// a program in a user's session); any other right, or none, is EINVAL (measured of one's own
+// session, a task's port and none: tests/kernel/system/usercontext.c).
 func (p *Process) doPortActions(next *Process, actions []portAction) int64 {
 	for _, act := range actions {
+		if act.kind == portActionAuSession {
+			session, ok := p.sessionNamed(act.name)
+			if !ok {
+				return -eINVAL
+			}
+			next.joinSession(session)
+			continue
+		}
 		var to *port
 		switch name := act.name; {
 		case name == 0, name == bootstrapPort:

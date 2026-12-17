@@ -12,10 +12,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
-| Launchd routines (`emulator/launchd.go`) | 44 implemented |
+| Launchd routines (`emulator/launchd.go`) | 45 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 799 sites across 133 files |
-| Structured `// limit(...)` annotations | 332 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 802 sites across 133 files |
+| Structured `// limit(...)` annotations | 334 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -58,7 +58,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `835` routineUserContext, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
 
 ## Hard stop sites by file
 
@@ -125,7 +125,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 50 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
-| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 1 | unimplemented |
+| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 3 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
@@ -181,7 +181,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
-| [`emulator/spawnports.go`](emulator/spawnports.go) | 5 | unimplemented |
+| [`emulator/spawnports.go`](emulator/spawnports.go) | 6 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
@@ -1115,11 +1115,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchddomain.go</code> (1)</summary>
+<summary><code>emulator/launchddomain.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.lookupUserBootstrap` | `unimplemented` | launchd per-user lookup in an unmeasured domain |
+| `Process.userContext` | `unimplemented` | launchd 835 (a user's context) of uid %d, who is not logged in: a new audit session on a Mac, not measured |
+| `Process.userContext` | `unimplemented` | launchd 835 (a user's context) with %v: only a uid in the system's domain, on a Mac, was measured |
 
 </details>
 
@@ -1809,13 +1811,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/spawnports.go</code> (5)</summary>
+<summary><code>emulator/spawnports.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.doPortActions` | `unimplemented` | posix_spawn naming a port of the kernel's or a dead one in a port action |
 | `Process.doPortActions` | `unimplemented` | posix_spawn naming a semaphore in a port action |
 | `Process.doPortActions` | `unimplemented` | posix_spawn setting a special port to MACH_PORT_DEAD |
+| `Process.readPortActions` | `unimplemented` | posix_spawn joining an audit session, on a kernel built without audit |
 | `Process.readPortActions` | `unimplemented` | posix_spawn setting special port %d |
 | `Process.readPortActions` | `unimplemented` | posix_spawn with a port action of kind %d |
 
@@ -2202,6 +2205,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | kext_request's Get Kexts in Collection is answered by the kernel's own record, which has __kernel__ and the codeless kexts and dexts kernelmanagerd loaded and not the kernelcache's own kexts (236 of a Mac's 261 on macOS 27.2), which the host loads without OSKext |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
+| `divergence` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | launchd also gives the logged-in user's context a right to send to the exception port of its domain ("exception"), which launchctl sets on the program it starts; launchd keeps no such port here, and the program has none. |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
 | `divergence` | [`emulator/mach.go`](emulator/mach.go) | host_get_clock_service gives the one clock port for SYSTEM_CLOCK and CALENDAR_CLOCK, and clock_get_time on it says the time of day, where a SYSTEM_CLOCK says the time since boot |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
@@ -2324,6 +2328,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdcalendar.go`](emulator/launchdcalendar.go) | Calendar agents on iOS and daemons follow macOS Aqua. Midnight for Day without Hour, the first day for Month without Day, and skipped/repeated DST minutes have not been measured at the boundary. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents. |
+| `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the machine's user is taken to be logged in, to the session the login window logs them in to; root asking of any other user, root among them, is answered on a Mac with a bootstrap and an audit session (the user's own, or a new one for a user with no login), which is not done here and stops the run, as does a request of another shape. |
 | `unmeasured` | [`emulator/launchdenv.go`](emulator/launchdenv.go) | iOS uses the macOS jetsam environment precedence. MallocMaxMagazines and MallocLargeCache conversions follow the launchd binary. |
 | `unmeasured` | [`emulator/launchdinterval.go`](emulator/launchdinterval.go) | Daemon and iOS StartInterval timing follows macOS Aqua. The throttle uses the exact process start time, without launchd timer coalescing. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |

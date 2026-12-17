@@ -59,6 +59,7 @@ const (
 	routineSocketCheckIn     = 101  // launch_socket_service_check_in: legacy socket-service check-in (113 for non-jobs)
 	routineParent            = 203  // bootstrap_parent
 	routineUserBootstrap     = 209  // per-user domain lookup
+	routineUserContext       = 835  // a user's bootstrap and audit session, as launchctl asuser asks for them
 	routineRegister          = 204  // bootstrap_register: a process gives a port of its own a name
 	routineEventSet          = 400  // xpc_set_event: an event of a stream, set or taken away
 	routineManaged           = 845  // in no source; asked by otherbsd and smd as they start
@@ -535,6 +536,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		p.bootstrapParent(request.port("port"), reply)
 	case routine == routineUserBootstrap:
 		bare = p.lookupUserBootstrap(request, reply)
+	case routine == routineUserContext:
+		if !p.userContext(request, reply) {
+			return false
+		}
+		bare = true // as measured: neither the process nor its execution is named
 	case routine == routineRegister && request.uint("type") == 7 && request.uint("handle") == 0 && request.string("name") != "" && request.uint("flags") <= 1:
 		// bootstrap_register, a port of the process's own given a name: as measured on macOS
 		// 27.2 (in a virtual machine, of a user's program, of root's and of a daemon alike),
