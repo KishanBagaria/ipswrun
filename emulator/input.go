@@ -1,9 +1,12 @@
 package emulator
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"image/png"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +21,7 @@ import (
 //	13 click                  a button (left unless named) is pressed and let go
 //	20 key a                  a key is pressed and let go; "key shift down" and "key shift up" hold one
 //	21 type Hello             the keys that type the rest of the line on a US keyboard
+//	25 screenshot after.png   what the display shows is written to the file, as a PNG
 //	30 still 5                the script waits until the display has been still for 5 seconds
 //	31 end                    the run ends, as at its timeout but with its stop said to be the script's
 //
@@ -45,6 +49,7 @@ type InputEvent struct {
 	Down    bool          // the key is pressed, and not let go
 	Still   time.Duration // nothing is done: the script waits for the display to be still this long
 	End     bool          // nothing is done: the run ends
+	Shot    string        // nothing is done: what the display shows is written to this file, as a PNG
 }
 
 // How long a key or a button is held by "key", "click" and "type", and what is left between
@@ -204,6 +209,12 @@ func ParseInput(script string) ([]InputEvent, error) {
 				}
 				at += inputHold + inputGap
 			}
+		case "screenshot":
+			file := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "screenshot"))
+			if file == "" {
+				return nil, bad("screenshot takes a file")
+			}
+			events = append(events, InputEvent{At: at, Shot: file})
 		case "still":
 			seconds, err := 0.0, error(nil)
 			if len(words) == 2 {
@@ -221,7 +232,7 @@ func ParseInput(script string) ([]InputEvent, error) {
 			}
 			events = append(events, InputEvent{At: at, End: true})
 		default:
-			return nil, bad("it is not move, button, click, key, type, still or end")
+			return nil, bad("it is not move, button, click, key, type, still, screenshot or end")
 		}
 	}
 	slices.SortStableFunc(events, func(a, b InputEvent) int { return int(a.At - b.At) })
@@ -324,6 +335,13 @@ func (m *Machine) startInput() {
 				})
 				return
 			}
+			if e.Shot != "" {
+				if !m.shoot(e.Shot) {
+					return
+				}
+				m.post(func() { m.inputLeft-- })
+				continue
+			}
 			m.post(func() { m.inputLeft--; m.input(e) })
 		}
 	}()
@@ -362,18 +380,8 @@ func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
 			return time.Time{}, false
 		case <-time.After(500 * time.Millisecond):
 		}
-		got := make(chan gfxHost, 1)
-		m.post(func() {
-			if m.kext != nil && m.kext.gfx != nil {
-				got <- m.kext.gfx
-				return
-			}
-			got <- nil
-		})
-		var host gfxHost
-		select {
-		case host = <-got:
-		case <-m.quit:
+		host, ok := m.display(0)
+		if !ok {
 			return time.Time{}, false
 		}
 		var pixels []byte
@@ -415,6 +423,36 @@ func changedPixels(a, b []byte) int {
 		}
 	}
 	return n
+}
+
+// shoot writes what the display shows to a file, as a PNG, and says on the run's error output
+// what it could not do; false if the run ended first.
+func (m *Machine) shoot(file string) bool {
+	host, ok := m.display(0)
+	if !ok {
+		return false
+	}
+	err := func() error {
+		if host == nil {
+			return fmt.Errorf("the machine has no display")
+		}
+		shown, frames, err := screenOf(host)
+		if err != nil {
+			return err
+		}
+		if shown == nil {
+			return fmt.Errorf("the guest showed nothing on a display (%d frames)", frames)
+		}
+		var data bytes.Buffer
+		if err := png.Encode(&data, shown); err != nil {
+			return err
+		}
+		return os.WriteFile(file, data.Bytes(), 0o644)
+	}()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ipswrun: --input: screenshot %s: %v\n", file, err)
+	}
+	return true
 }
 
 // input is an event at the keyboard or the trackpad: the machine's device has it for the

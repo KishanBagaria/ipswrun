@@ -35,7 +35,7 @@ func TestHIDEventData(t *testing.T) {
 }
 
 func TestParseInput(t *testing.T) {
-	events, err := ParseInput("# a comment\n2 type aB\n1 move 0.5 0.25\n1.5 click\n3 key command down\n3 key 0x2c\n3.2 key command up\n4 button right down\n")
+	events, err := ParseInput("# a comment\n2 type aB\n1 move 0.5 0.25\n1.5 click\n3 key command down\n3 key 0x2c\n3.2 key command up\n4 button right down\n5 screenshot  a b.png \n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +55,7 @@ func TestParseInput(t *testing.T) {
 		{At: 3050 * ms, Usage: 0x2c},
 		{At: 3200 * ms, Usage: 0xe3},
 		{At: 4000 * ms, Pointer: true, X: 0.5, Y: 0.25, Buttons: 2},
+		{At: 5000 * ms, Shot: "a b.png"},
 	}
 	if len(events) != len(want) {
 		t.Fatalf("%d events, not %d: %+v", len(events), len(want), events)
@@ -64,7 +65,7 @@ func TestParseInput(t *testing.T) {
 			t.Errorf("event %d is %+v, not %+v", i, events[i], want[i])
 		}
 	}
-	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a", "1 still 1e-10", "1 still 1e20", "1 still NaN", "1 still Inf", "1 end now"} {
+	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a", "1 still 1e-10", "1 still 1e20", "1 still NaN", "1 still Inf", "1 end now", "1 screenshot"} {
 		if _, err := ParseInput(bad); err == nil {
 			t.Errorf("%q was taken", bad)
 		}

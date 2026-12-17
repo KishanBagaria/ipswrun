@@ -50,7 +50,12 @@ func (m *Machine) Screen() (*image.NRGBA, uint64, error) {
 	if m.kext == nil || m.kext.gfx == nil {
 		return nil, 0, nil
 	}
-	width, height, pixels, frames, err := m.kext.gfx.frame()
+	return screenOf(m.kext.gfx)
+}
+
+// screenOf is what a display last showed, as Screen says.
+func screenOf(host gfxHost) (*image.NRGBA, uint64, error) {
+	width, height, pixels, frames, err := host.frame()
 	if err != nil || pixels == nil {
 		return nil, frames, err
 	}
@@ -60,6 +65,31 @@ func (m *Machine) Screen() (*image.NRGBA, uint64, error) {
 		shown.Pix[i], shown.Pix[i+1], shown.Pix[i+2], shown.Pix[i+3] = pixels[i+2], pixels[i+1], pixels[i], 0xff
 	}
 	return shown, frames, nil
+}
+
+// display is the machine's display, asked of the machine as the host asks anything of it (nil
+// if it has none); false if the run ends first or, with a timeout, the machine has not
+// answered by then (it is busy).
+func (m *Machine) display(timeout time.Duration) (gfxHost, bool) {
+	got := make(chan gfxHost, 1)
+	go m.post(func() {
+		if m.kext != nil && m.kext.gfx != nil {
+			got <- m.kext.gfx
+			return
+		}
+		got <- nil
+	})
+	var expired <-chan time.Time
+	if timeout > 0 {
+		expired = time.After(timeout)
+	}
+	select {
+	case host := <-got:
+		return host, true
+	case <-m.quit:
+	case <-expired:
+	}
+	return nil, false
 }
 
 // Frames is how many frames the guest's compositor has had ready for the display, 0 if it has none.
@@ -250,7 +280,7 @@ func (k *kextHost) gfxAdopt(s *sharedMemory, at uint64) {
 			for a := r.start; a < r.end; a += pageSize {
 				if p.isMapped(a) {
 					p.uc.memUnmap(a, pageSize)
-					p.removePage(a/pageSize)
+					p.removePage(a / pageSize)
 					taken = true
 				}
 			}

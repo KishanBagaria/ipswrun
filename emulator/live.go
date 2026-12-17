@@ -103,25 +103,6 @@ func (v *liveView) page(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, livePage)
 }
 
-// display is the machine's display, asked of the machine as the host asks anything of it.
-func (v *liveView) display() gfxHost {
-	got := make(chan gfxHost, 1)
-	go v.m.post(func() {
-		if v.m.kext != nil && v.m.kext.gfx != nil {
-			got <- v.m.kext.gfx
-			return
-		}
-		got <- nil
-	})
-	select {
-	case host := <-got:
-		return host
-	case <-v.m.quit:
-	case <-time.After(5 * time.Second):
-	}
-	return nil
-}
-
 // frame answers with what the display shows, once it shows something the page has not seen
 // (its "seen" is the count of frames it has) or something was just done at the page, the
 // pointer not being a frame of the compositor's: at most some twenty a second, and one every
@@ -131,7 +112,7 @@ func (v *liveView) frame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seen, _ := strconv.ParseUint(r.URL.Query().Get("seen"), 10, 64)
-	host := v.display()
+	host, _ := v.m.display(5 * time.Second)
 	if host == nil {
 		http.Error(w, "the machine has no display yet", http.StatusServiceUnavailable)
 		return
