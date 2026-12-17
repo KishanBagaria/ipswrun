@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
 | Structured `// limit(...)` annotations | 360 |
-| Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 177 (75 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -1306,8 +1306,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.chflags` | `unimplemented` | chflags to %#x of a file that is restricted or in a data vault, by a user, which was not measured |
 | `Process.chflags` | `unimplemented` | chflags to %#x, flags the kernel acts on |
 | `Process.chflags` | `unimplemented` | chflags to %#x, of a file that says how it is compressed |
-| `Process.chmodExtended` | `unimplemented` | a security record that says it has no list, given for a file that has one |
-| `Process.chmodExtended` | `unimplemented` | root giving a file to the user or group that is all ones |
+| `Process.extendedRefused` | `unimplemented` | a security record that says it has no list, given for a file that has one |
+| `Process.extendedRefused` | `unimplemented` | root giving a file to the user or group that is all ones |
 | `Process.metadataAt` | `unimplemented` | changing a standard descriptor symlink itself |
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
 | `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name by someone other than root: not measured |
@@ -2480,7 +2480,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (76)</summary>
+<summary>From XNU source (unmeasured) (75)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2514,7 +2514,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | each time it is told to: from the source (unp_listen) |
 | [`emulator/messages.go`](emulator/messages.go) | From the source: the places are counted before the socket is looked at, what is beside is looked at after the socket is found able to send, a kqueue is not to be sent (EINVAL), nor more than 254 descriptors. |
-| [`emulator/metadata.go`](emulator/metadata.go) | From the source and not measured: a list is its owner's and root's to set (EPERM). |
 | [`emulator/necp.go`](emulator/necp.go) | necpPolicyValid is what necp_handle_policy_add checks of a policy before it keeps it, from the source and not measured (only that configd's own were kept was seen): that it has an order of no more than four bytes, a result of 1 to 512… |
 | [`emulator/outbound.go`](emulator/outbound.go) | A connection that fails once it is on its way leaves the socket as one within the machine that was refused, with what the host said for what went wrong: as measured of one that the kernel gave up after the time it was told… |
 | [`emulator/outbound.go`](emulator/outbound.go) | As measured on macOS 27.2.1 (tests/kernel/sockets/outbound.c, against a server at the Mac's own address on its network), but for what is said to be from the source. |

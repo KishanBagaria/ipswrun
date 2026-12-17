@@ -101,8 +101,12 @@ func (p *Process) fifoChmod(f *pipeFD, mode uint16) int64 {
 	mode &= 0o1777 // no set-ID bits on a FIFO (fifometa.c)
 	q := f.pipe
 	if len(q.detached) == 144 {
-		if p.uid != 0 && p.uid != le.Uint32(q.detached[16:]) {
-			return -ePERM
+		var list *acl
+		if len(q.detachedEntries) != 0 {
+			list = &acl{entries: q.detachedEntries}
+		}
+		if errno := p.mayChangeModeOf(Owner{le.Uint32(q.detached[16:]), le.Uint32(q.detached[20:])}, list); errno != 0 {
+			return errno
 		}
 		le.PutUint16(q.detached[4:], syscall.S_IFIFO|mode)
 		q.fifoChanged()
@@ -112,8 +116,8 @@ func (p *Process) fifoChmod(f *pipeFD, mode uint16) int64 {
 	if errno != 0 {
 		return errno
 	}
-	if p.uid != 0 && p.uid != p.m.owned(q.named).UID {
-		return -ePERM
+	if errno := p.mayChangeMode(q.named); errno != 0 {
+		return errno
 	}
 	return p.chmodAt(t, fileMode(uint64(mode)), true)
 }

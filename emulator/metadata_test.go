@@ -90,6 +90,41 @@ func TestFileMetadata(t *testing.T) {
 		owner("given away", inner, 7, 8)
 		p.uid = user.uid
 		call("its owner may not take it back", -ePERM, "chown", inner, uint64(user.uid), ^uint64(0))
+		// Another's mode is its owner's and root's to set, even to the mode it has, or one its
+		// list allows: chmod, fchmod and fchmodat are EPERM, as measured on macOS 27.2.
+		call("another's mode", -ePERM, "chmod", inner, 0o755)
+		call("another's mode, from a directory", -ePERM, "fchmodat", ^uint64(1), inner, 0o700, 0)
+		dfd := p.doOpen(GuestHome+"/dir/inner", 0x100000, 0) // O_DIRECTORY
+		call("another's mode, by descriptor", -ePERM, "fchmod", uint64(dfd), 0o770)
+		_, innerID, _ := p.changeable(GuestHome+"/dir/inner", true)
+		p.m.setACL(innerID, &acl{entries: [][]byte{ace(groupPrefix, wellKnownEverybody, acePermit, rightWriteSecurity)}})
+		call("another's mode its list lets be set", 0, "chmod", inner, 0o750)
+		// So may chmod_extended give it a list, and a mode with it, as measured of chmodx_np and
+		// fchmodx_np on macOS 27.2; with no such list neither is given (EPERM).
+		fsec := uint64(dataAddr + 0x800)
+		given := ace(groupPrefix, wellKnownEverybody, acePermit, rightWriteSecurity|rightReadData)
+		record := make([]byte, filesecHeader, filesecHeader+aceSize)
+		le.PutUint32(record, filesecMagic)
+		le.PutUint32(record[36:], 1)
+		p.write(fsec, append(record, given...))
+		const none = uint64(kauthUIDNone)
+		call("a list its list lets be given", 0, "chmod_extended", inner, none, none, ^uint64(0), fsec)
+		if list := p.m.acls[innerID]; list == nil || len(list.entries) != 1 || !bytes.Equal(list.entries[0], given) {
+			t.Errorf("the list given is %v", list)
+		}
+		call("a mode and a list, by descriptor", 0, "fchmod_extended", uint64(dfd), none, none, 0o755, fsec)
+		p.m.setACL(innerID, nil)
+		call("and not once the list is gone", -ePERM, "chmod", inner, 0o755)
+		call("nor a list", -ePERM, "chmod_extended", inner, none, none, ^uint64(0), fsec)
+		call("nor a list by descriptor", -ePERM, "fchmod_extended", uint64(dfd), none, none, ^uint64(0), fsec)
+		call("nor a mode", -ePERM, "chmod_extended", inner, none, none, 0o700, 0)
+		if p.m.acls[innerID] != nil {
+			t.Errorf("a refused list was given")
+		}
+		p.uid = 0
+		call("root's", 0, "fchmod", uint64(dfd), 0o755)
+		p.uid = user.uid
+		call("closed", 0, "close", uint64(dfd))
 		call("the directory removed", 0, "rmdir", inner)
 		call("and made again", 0, "mkdir", inner, 0o755)
 		owner("a new directory, the user's", inner, user.uid, 80)

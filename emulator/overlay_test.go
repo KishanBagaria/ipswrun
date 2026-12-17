@@ -419,3 +419,35 @@ func TestFileIDAndPrivateMappingAfterCopyUp(t *testing.T) {
 		}
 	})
 }
+
+// A chmod_extended or fchmod_extended that is refused copies no file of the base up.
+func TestOverlayRefusedChmodExtended(t *testing.T) {
+	baseDir, upperDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseDir, "theirs"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upperDir, Base: baseDir, Data: true}})
+	onMain(func() {
+		const path, none = dataAddr, uint64(kauthUIDNone)
+		p.write(path, str("/Library/OverlayTest/theirs"))
+		_, id, errno := p.changeable("/Library/OverlayTest/theirs", true)
+		if errno != 0 {
+			t.Fatalf("changeable %d", errno)
+		}
+		p.m.own(id, Owner{UID: 7, GID: 8})
+		fd := p.doOpen("/Library/OverlayTest/theirs", 0, 0)
+		if fd < 0 {
+			t.Fatalf("open %d", fd)
+		}
+		p.uid = 501
+		if got := p.result(t, "chmod_extended", path, none, none, 0o600, 0); got != -ePERM {
+			t.Errorf("chmod_extended of another's = %d, want EPERM", got)
+		}
+		if got := p.result(t, "fchmod_extended", uint64(fd), none, none, 0o600, 0); got != -ePERM {
+			t.Errorf("fchmod_extended of another's = %d, want EPERM", got)
+		}
+		if _, err := os.Lstat(filepath.Join(upperDir, "theirs")); err == nil {
+			t.Errorf("a refused chmod_extended copied the file up")
+		}
+	})
+}

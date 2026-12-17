@@ -99,3 +99,50 @@ func TestFIFOUnseenHardlink(t *testing.T) {
 		}
 	}
 }
+
+// Another's FIFO is given a mode by descriptor by one its list lets write its security, as by
+// its name, before and after it is unlinked, and by no one else (EPERM), as measured of fchmod
+// on macOS 27.2.
+func TestFIFOChmodByList(t *testing.T) {
+	_, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const path = "/var/mobile/test/fifo"
+	if r := p.doMkfifo(path, 0600); r != 0 {
+		t.Fatalf("mkfifo %d", r)
+	}
+	n := p.doOpen(path, 2, 0)
+	if n < 0 {
+		t.Fatalf("open %d", n)
+	}
+	id := p.fds[uint64(n)].(*pipeFD).pipe.named
+	p.m.own(id, Owner{7, 8})
+	p.uid = p.m.user.uid
+	grant := &acl{entries: [][]byte{ace(groupPrefix, wellKnownEverybody, acePermit, rightWriteSecurity)}}
+	for _, c := range []struct {
+		what string
+		list *acl
+		want int64
+	}{
+		{"another's", nil, -ePERM},
+		{"another's its list lets be given a mode", grant, 0},
+	} {
+		p.m.setACL(id, c.list)
+		if r := sysFchmod(p, []uint64{uint64(n), 0640}); r != c.want {
+			t.Errorf("%s: fchmod %d, want %d", c.what, r, c.want)
+		}
+	}
+	p.uid = 0
+	if p.doUnlink(path, false) != 0 {
+		t.Fatal("unlink")
+	}
+	p.uid = p.m.user.uid
+	if r := sysFchmod(p, []uint64{uint64(n), 0604}); r != 0 {
+		t.Errorf("unlinked, with the list: fchmod %d", r)
+	}
+	p.fds[uint64(n)].(*pipeFD).pipe.detachedEntries = nil
+	if r := sysFchmod(p, []uint64{uint64(n), 0600}); r != -ePERM {
+		t.Errorf("unlinked, with no list: fchmod %d, want EPERM", r)
+	}
+	if b, errno := p.fstatOf(uint64(n)); errno != 0 || le.Uint16(b[4:])&07777 != 0604 {
+		t.Errorf("unlinked FIFO's mode %o (errno %d), want 604", le.Uint16(b[4:])&07777, errno)
+	}
+}

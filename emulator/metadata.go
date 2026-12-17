@@ -519,11 +519,34 @@ func hostPerm(m os.FileMode) uint32 {
 }
 
 func sysChmod(p *Process, a []uint64) int64 {
-	t, _, errno := p.changeable(p.cstr(a[0]), true)
+	t, id, errno := p.changeable(p.cstr(a[0]), true)
 	if errno != 0 {
 		return errno
 	}
+	if errno := p.mayChangeMode(id); errno != 0 {
+		return errno
+	}
 	return p.chmodAt(t, fileMode(a[1]), true)
+}
+
+// mayChangeMode is whether who asks may give a file a mode (vnode_authattr's
+// KAUTH_VNODE_WRITE_SECURITY): root may, and the file's owner, even of a file whose list denies
+// it that, and one the file's list allows it; anyone else is refused (EPERM), also when the mode
+// is the one the file has, as measured on macOS 27.2 of chmod, fchmod, fchmodat and chmodx_np
+// (chmod_extended). setattrlist refuses it otherwise (see sysSetattrlist).
+func (p *Process) mayChangeMode(id hostFile) int64 {
+	return p.mayChangeModeOf(p.m.owned(id), p.m.acls[id])
+}
+
+// mayChangeModeOf is mayChangeMode of a file that is no host file's, by its owner and list.
+func (p *Process) mayChangeModeOf(owner Owner, list *acl) int64 {
+	if p.uid == 0 || p.uid == owner.UID {
+		return 0
+	}
+	if list != nil && p.evaluateACL(list, owner, rightWriteSecurity).allowed {
+		return 0
+	}
+	return -ePERM
 }
 
 // chmodAt changes the permissions of a file under the home or a mount, which are from then on
@@ -623,8 +646,11 @@ func sysFchmodat(p *Process, a []uint64) int64 {
 	return p.metadataAt(a[0], a[1], a[3], func(fd uint64) int64 {
 		return sysFchmod(p, []uint64{fd, a[2]})
 	}, func(path string, follow bool) int64 {
-		t, _, errno := p.changeable(path, follow)
+		t, id, errno := p.changeable(path, follow)
 		if errno != 0 {
+			return errno
+		}
+		if errno := p.mayChangeMode(id); errno != 0 {
 			return errno
 		}
 		return p.chmodAt(t, fileMode(a[2]), follow)
@@ -643,6 +669,9 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
+		return errno
+	}
+	if errno := p.extendedRefused(id, a, change); errno != 0 {
 		return errno
 	}
 	if p.ensureFDUpper(f) {
@@ -666,6 +695,9 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 	}
 	t, id, errno := p.changeable(p.cstr(a[0]), true)
 	if errno != 0 {
+		return errno
+	}
+	if errno := p.extendedRefused(id, a, change); errno != 0 {
 		return errno
 	}
 	if up, err := t.copyUp(p); err != nil {
@@ -693,25 +725,51 @@ func (p *Process) readExtended(a []uint64) (extended, int64) {
 }
 
 // chmodExtended sets what chmod_extended and fchmod_extended were given of a host file: all of
-// it or none, as the kernel asks leave for the whole before it changes anything. A user or
-// group of all ones is no "leave it" but a user, which a user may not give a file to (EPERM, as
-// measured). From the source and not measured: a list is its owner's and root's to set (EPERM).
+// it or none, as the kernel asks leave for the whole before it changes anything, which its
+// callers have asked (extendedRefused).
 func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod func(mode uint32) int64) int64 {
+	mode := uint32(a[3])
+	if mode != ^uint32(0) {
+		if errno := chmod(mode & 0o7777); errno != 0 {
+			return errno
+		}
+	}
+	p.m.own(id, p.extendedOwner(id, a))
+	if change.list != nil || change.remove {
+		p.m.setACL(id, change.list)
+	}
+	return 0
+}
+
+// extendedOwner is whom a file belongs to once chmod_extended has given it the user and group
+// it was given (KAUTH_UID_NONE and KAUTH_GID_NONE, -101, leaving them).
+func (p *Process) extendedOwner(id hostFile, a []uint64) Owner {
 	const none = 0xFFFFFF9B
-	uid, gid, mode := uint32(a[1]), uint32(a[2]), uint32(a[3])
-	owner := p.m.owned(id)
-	next := owner
-	if uid != none {
+	next := p.m.owned(id)
+	if uid := uint32(a[1]); uid != none {
 		next.UID = uid
 	}
-	if gid != none {
+	if gid := uint32(a[2]); gid != none {
 		next.GID = gid
 	}
+	return next
+}
+
+// extendedRefused is whether chmod_extended may not change what it was given of a file, which it
+// is asked before any of it is changed, and before a file of an overlay's base is copied up. A
+// user or group of all ones is no "leave it" but a user, which a user may not give a file to
+// (EPERM, as measured). A mode and a list are given by those who may give a mode (see
+// mayChangeMode): of another's file and FIFO, chmodx_np and fchmodx_np of a mode, a list or both
+// are EPERM, and allowed where its list lets the caller write security, as measured on macOS 27.2.
+func (p *Process) extendedRefused(id hostFile, a []uint64, change extended) int64 {
+	uid, gid, mode := uint32(a[1]), uint32(a[2]), uint32(a[3])
+	owner := p.m.owned(id)
+	next := p.extendedOwner(id, a)
 	lists := change.list != nil || change.remove || change.noList
 	switch {
 	case next != owner && p.uid != 0:
 		return -ePERM
-	case lists && p.uid != 0 && owner.UID != p.uid:
+	case (lists || mode != ^uint32(0)) && p.mayChangeMode(id) != 0:
 		return -ePERM
 	case change.noList && p.m.acls[id] != nil:
 		p.unimplemented("a security record that says it has no list, given for a file that has one", a)
@@ -719,15 +777,6 @@ func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod 
 	case next != owner && (uid == ^uint32(0) || gid == ^uint32(0)):
 		p.unimplemented("root giving a file to the user or group that is all ones", a)
 		return -eNOSYS
-	}
-	if mode != ^uint32(0) {
-		if errno := chmod(mode & 0o7777); errno != 0 {
-			return errno
-		}
-	}
-	p.m.own(id, next)
-	if change.list != nil || change.remove {
-		p.m.setACL(id, change.list)
 	}
 	return 0
 }
@@ -738,6 +787,9 @@ func sysFchmod(p *Process, a []uint64) int64 {
 	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
+		return errno
+	}
+	if errno := p.mayChangeMode(id); errno != 0 {
 		return errno
 	}
 	if p.ensureFDUpper(f) {

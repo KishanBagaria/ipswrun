@@ -172,13 +172,14 @@ const (
 	acePermit   = 1
 	aceDeny     = 2
 
-	rightReadData    = 1 << 1 // to read a file, or list a directory
-	rightWriteData   = 1 << 2 // to write a file, or add a file to a directory
-	rightExecute     = 1 << 3 // to run a file, or search a directory
-	rightDelete      = 1 << 4 // to delete this object
-	rightAppendData  = 1 << 5 // to add a directory to a directory
-	rightDeleteChild = 1 << 6 // to take a name out of a directory
-	rightsGeneric    = 0xF << 21
+	rightReadData      = 1 << 1  // to read a file, or list a directory
+	rightWriteData     = 1 << 2  // to write a file, or add a file to a directory
+	rightExecute       = 1 << 3  // to run a file, or search a directory
+	rightDelete        = 1 << 4  // to delete this object
+	rightAppendData    = 1 << 5  // to add a directory to a directory
+	rightDeleteChild   = 1 << 6  // to take a name out of a directory
+	rightWriteSecurity = 1 << 12 // to give a file a mode or a list
+	rightsGeneric      = 0xF << 21
 )
 
 // The identifiers of no particular user or group, and the prefixes of those that are a user's
