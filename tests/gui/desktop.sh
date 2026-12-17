@@ -11,10 +11,9 @@
 # Data volumes under Apple's APFS driver (--restore-disk --identity). The user is demo, password
 # demo, a throwaway account inside the emulated machine. A step that fails stops the script and
 # names itself and its log. One step is not Apple's own tools (limits.md, Login): /etc/kcpassword
-# is written by kcpassword.c.
-# And the machine boots twice, as the first boot's login does not draw. The whole takes about 10
-# minutes, most of it the two boots; the second runs for 300 seconds of the machine's time and is
-# pictured then. Needs an Apple silicon Mac (the paravirtual GPU).
+# is written by kcpassword.c. The whole takes about 7 minutes, most of it the boot, which runs for
+# 300 seconds of the machine's time and is pictured then. Needs an Apple silicon Mac (the
+# paravirtual GPU).
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -138,15 +137,9 @@ step=kcpassword
 must 100 $release "$here/kcpassword.c" $password
 [ -s "$volume/volume/private/etc/kcpassword" ] || fail "no /etc/kcpassword"
 
-# The first boot: its login does not draw. The system tccd, started for the first time, makes its
-# registry (REG.db) and then waits on itself (limits.md, Login). It is let run for two minutes,
-# and the next boot finds the registry made and logs in.
-step=first-boot
-boot 120 "${services[@]}" $release system:/bin/sleep 900
-[ -f "$volume/volume/Library/Application Support/com.apple.TCC/REG.db" ] || fail "tccd made no REG.db (see $out/$step.log)"
-
-# The login: loginwindow logs the user in, and the user's session draws the desktop. The run ends
-# at its timeout, while the guest (a long sleep) still runs, and the display is pictured then.
+# The login, the machine's first boot: loginwindow logs the user in, and the user's session draws
+# the desktop. The run ends at its timeout, while the guest (a long sleep) still runs, and the
+# display is pictured then.
 step=login
 boot 300 "${services[@]}" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
 [ -s "$out/desktop.png" ] || fail "no picture (see $out/$step.log)"
