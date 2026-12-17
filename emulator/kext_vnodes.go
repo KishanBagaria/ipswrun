@@ -35,12 +35,11 @@ type kextVnode struct {
 	mountedOn bool // SI_MOUNTEDON
 }
 
-// deviceNode is the vnode of the device node /dev/<name>, which there is one of for a node.
-// A disk's nodes are what its medium's BSD client made (IOMediaBSDClient: devfs_make_node for
-// the block and the raw device), which says of the medium what it made them as: its BSD name
-// and the device switch's major and minor.
+// deviceNode is the vnode of the device node /dev/<name>, which there is one of for a node: a
+// disk's, as its medium's BSD client made it in the kernel's devfs (IOMediaBSDClient:
+// devfs_make_node for the block and the raw device).
 //
-// limit(divergence): the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run
+// limit(divergence): the kernel's files a kext can open by path are the disks' device nodes alone; any other path stops the run
 func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
 	name, isDev := strings.CutPrefix(path, "/dev/")
 	if !isDev || name == "" || strings.Contains(name, "/") {
@@ -51,38 +50,20 @@ func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
 			return at, v
 		}
 	}
-	bsd, kind := name, vnodeBlock
-	if raw, isRaw := strings.CutPrefix(name, "rdisk"); isRaw {
-		bsd, kind = "disk"+raw, vnodeChar
+	n := k.diskNode(name)
+	if n == nil {
+		return 0, nil
 	}
-	num := k.symByName["__ZNK8OSNumber18unsigned32BitValueEv"]
-	if num == 0 {
-		stopKind(StopUnimplemented, "kext host: cannot read the disk device number")
+	kind := vnodeChar
+	if n.Block {
+		kind = vnodeBlock
 	}
-	for obj, registered := range k.registered {
-		if !registered {
-			continue
-		}
-		if k.mediaString(obj, "BSD Name") != bsd {
-			continue
-		}
-		major, minor := k.mediaProperty(obj, "BSD Major", "OSNumber"), k.mediaProperty(obj, "BSD Minor", "OSNumber")
-		if major == 0 || minor == 0 {
-			k.releaseOSObject(major)
-			k.releaseOSObject(minor)
-			return 0, nil
-		}
-		v := &kextVnode{name: name, kind: kind, dev: uint32(k.call(num, major))<<24 | uint32(k.call(num, minor))&0xFFFFFF}
-		k.releaseOSObject(major)
-		k.releaseOSObject(minor)
-		if k.vnodes == nil {
-			k.vnodes = map[uint64]*kextVnode{}
-		}
-		at := kextVnodeBase + uint64(len(k.vnodes)+1)<<12
-		k.vnodes[at] = v
-		return at, v
+	if k.vnodes == nil {
+		k.vnodes = map[uint64]*kextVnode{}
 	}
-	return 0, nil
+	at := kextVnodeBase + uint64(len(k.vnodes)+1)<<12
+	k.vnodes[at] = &kextVnode{name: name, kind: kind, dev: n.Dev}
+	return at, k.vnodes[at]
 }
 
 // vnodeAt is the vnode a kext hands a call, which stops the run at one that is none of these.
@@ -124,11 +105,11 @@ func (v *kextVnode) mode() uint64 {
 // filesystem is mounted on refuses (vfs_mountedon).
 //
 // limit(divergence): opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back
-func (k *kextHost) openDevice(v *kextVnode, mode, ctx uint64) uint64 {
+func (k *kextHost) openDevice(v *kextVnode, mode, proc uint64) uint64 {
 	if v.kind == vnodeBlock && v.mountedOn {
 		return 16 // EBUSY
 	}
-	if err := k.call(k.deviceSwitch(v, 0, 0), uint64(v.dev), mode, v.mode(), k.contextProc(ctx)) & 0xFFFFFFFF; err != 0 {
+	if err := k.call(k.deviceSwitch(v, 0, 0), uint64(v.dev), mode, v.mode(), proc) & 0xFFFFFFFF; err != 0 {
 		return err
 	}
 	v.opens++
@@ -149,7 +130,7 @@ func kpiVnodeOpen(k *kextHost) {
 	if mode&^(fread|fwrite|oSharedLock|oExclusiveLock) != 0 {
 		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): only an open to read or write, with a lock or not, is known\n%s", path, mode, k.backtrace())
 	}
-	if err := k.openDevice(v, mode, ctx); err != 0 {
+	if err := k.openDevice(v, mode, k.contextProc(ctx)); err != 0 {
 		k.setX(0, err)
 		return
 	}
@@ -220,14 +201,38 @@ func kpiVnodeClose(k *kextHost) {
 	if v.opens == 0 || v.usecount == 0 || v.iocount == 0 {
 		stopf("kext vnode_close of /dev/%s, which is not open (%d opens, %d uses, %d I/O references)\n%s", v.name, v.opens, v.usecount, v.iocount, k.backtrace())
 	}
-	v.usecount--
-	v.opens--
-	err := uint64(0)
-	if v.opens == 0 {
-		err = k.call(k.deviceSwitch(v, 8, 8), uint64(v.dev), flags, v.mode(), k.contextProc(ctx)) & 0xFFFFFFFF
-	}
+	err := k.closeDevice(v, flags, k.contextProc(ctx))
 	v.iocount--
 	k.setX(0, err)
+}
+
+// closeDevice is vn_close of an open of a device: the open's use reference given back, and the
+// device closed at its last close (spec_close).
+func (k *kextHost) closeDevice(v *kextVnode, flags, proc uint64) uint64 {
+	v.usecount--
+	v.opens--
+	if v.opens != 0 {
+		return 0
+	}
+	return k.call(k.deviceSwitch(v, 8, 8), uint64(v.dev), flags, v.mode(), proc) & 0xFFFFFFFF
+}
+
+// deviceType is the type of a vnode's device as its switch entry says it (d_type).
+func (k *kextHost) deviceType(v *kextVnode) uint32 {
+	return deviceTypeOf(k, v.dev, v.kind == vnodeBlock)
+}
+
+// deviceTypeOf is d_type of a device's entry in the kernel's block or character device switch.
+func deviceTypeOf(k *kextHost, dev uint32, block bool) uint32 {
+	table, size, field := "_cdevsw", uint64(112), uint64(104)
+	if block {
+		table, size, field = "_bdevsw", 56, 48
+	}
+	at := k.symByName[table]
+	if at == 0 {
+		return 0
+	}
+	return k.u32(at + uint64(dev>>24)*size + field)
 }
 
 // kpiVnodeSetMountedOn is vnode_setmountedon: a filesystem says a device is mounted on, which

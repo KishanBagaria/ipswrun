@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 812 sites across 134 files |
-| Structured `// limit(...)` annotations | 345 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 816 sites across 136 files |
+| Structured `// limit(...)` annotations | 348 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -89,6 +89,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
 | [`emulator/csmonitor.go`](emulator/csmonitor.go) | 1 | stopKind |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 6 | unimplemented |
+| [`emulator/disknodes.go`](emulator/disknodes.go) | 3 | stopKind, unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
@@ -105,6 +106,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
 | [`emulator/kext_cred.go`](emulator/kext_cred.go) | 10 | stopKind |
+| [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | 2 | stopKind |
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
@@ -118,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 16 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
-| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 13 | stopKind |
+| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 12 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
@@ -563,6 +565,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/disknodes.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `diskFD.readAt` | `unimplemented` | a read of a disk's block node <path>, which the kernel reads through its buffer cache |
+| `diskFD.readAt` | `stopKind` | kext host: the kernel's uio_create, uio_addiov, uio_resid or uio_free is not among its symbols |
+| `diskFD.write` | `unimplemented` | a write to a disk's node <path> |
+
+</details>
+
+<details>
 <summary><code>emulator/fileflags.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -774,6 +787,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kext_devfs.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.formatVarargs` | `stopKind` | kext host: a device node's name %q ends in a conversion |
+| `kextHost.formatVarargs` | `stopKind` | kext host: a device node's name %q has a conversion %%%c, which is not known here |
+
+</details>
+
+<details>
 <summary><code>emulator/kext_facts.go</code> (2)</summary>
 
 | Function | Kind | Message |
@@ -979,14 +1002,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_vnodes.go</code> (13)</summary>
+<summary><code>emulator/kext_vnodes.go</code> (12)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.restoreMedium` | `stopKind` | no IOMedia for restore volume |
 | `Machine.restoreMedium` | `stopKind` | restore volume %s has no unique BSD device |
 | `kextHost.contextProc` | `stopKind` | kext host: a device is opened or asked for a context of the kernel's own making (%#x) |
-| `kextHost.deviceNode` | `stopKind` | kext host: cannot read the disk device number |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: the kernel's device switch (%s) is not among its symbols |
 | `kextHost.kernelContext` | `stopKind` | kext host: the kernel's vfs_context_kernel is not among its symbols |
@@ -2206,6 +2228,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
+| `divergence` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read of a disk's block node, which the kernel reads through its buffer cache in the device's blocks, stops the run; its raw node is read as a Mac's is |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | after unlink, file-ID lookup misses surviving hard links outside the known names. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
@@ -2215,13 +2238,14 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | the kernel's memory has no tags on a Mac whose chip has them |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
+| `divergence` | [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | of the kernel's device nodes the guest's /dev has those of disks alone; the others the kernel makes (console, klog, oslog and the drivers' own) are not there, and /dev/null, zero, random, urandom, tty and the terminals are answered by the host |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a program's wait of 41 seconds or more for a busy service to be quiet stops the run: what the kernel does when it times out (its log of what is busy, a spin dump and the timeout extended) is not done |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads) |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back |
-| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run |
+| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone; any other path stops the run |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's own count of every task's logical writes, and the I/O telemetry it raises past a limit, are not kept; a kext's writes for the kernel's task are not counted |
 | `divergence` | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | kext_request's Get Kexts in Collection is answered by the kernel's own record, which has __kernel__ and the codeless kexts and dexts kernelmanagerd loaded and not the kernelcache's own kexts (236 of a Mac's 261 on macOS 27.2), which the host loads without OSKext |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names: those that start as they are loaded start at the login, and the rest on a message, which before the login too finds them in the user's domain |
@@ -2295,6 +2319,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | ctl_setup_kctl stops the automatic search at ctl_maxunit (65536). |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
+| `unmeasured` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read moves the node's time of access on at once; devfs, by the source, does so at most once in a few seconds (devfs_update_needed) and marks it for later otherwise |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |

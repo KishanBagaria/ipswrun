@@ -444,6 +444,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor4freeEv"}, kpiMemDescFree)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"}, kpiMDWithAddressRange)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor11withAddressEPvyj"}, kpiMDWithAddress)
+	k.patchSymbol("__ZN18IOMemoryDescriptor11withOptionsEPvjjP4taskjP8IOMapper", kpiMDWithOptions)
 	k.patchAny([]string{"__ZN21IOSubMemoryDescriptor12withSubRangeEP18IOMemoryDescriptoryyj"}, kpiSubMDWithSubRange)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy"}, kpiMDCreateMappingInTask)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor3mapEj"}, kpiMDMap)
@@ -2694,6 +2695,37 @@ func kpiBufferMDAppendBytes(k *kextHost) {
 // is answered as itself.
 func kpiMDWithAddress(k *kextHost) {
 	k.mdWithAddressRange(k.x(0), k.x(1), uint32(k.x(2))|ioMemoryAutoPrepare, kextTaskAddr)
+}
+
+// kpiMDWithOptions is IOMemoryDescriptor::withOptions(buffers, count, offset, task, options,
+// mapper): of one range of a task's memory, given as a range (kIOMemoryTypeVirtual or
+// kIOMemoryTypeVirtual64) or as a uio of one (kIOMemoryTypeUIO, as a disk's driver makes one of
+// the memory of a read or write of its raw node: dkreadwrite), with no offset and the system's
+// mapper, it is withAddressRange of that range; of any other, the kernel's own makes it.
+func kpiMDWithOptions(k *kextHost) {
+	const typeMask, typeVirtual, typeUIO, typeVirtual64 = 0xF0, 0x10, 0x50, 0x60
+	buffers, count, offset, task, options, mapper := k.x(0), k.x(1)&0xFFFFFFFF, k.x(2)&0xFFFFFFFF, k.x(3), uint32(k.x(4)), k.x(5)
+	kind := options & typeMask
+	if (kind != typeVirtual && kind != typeVirtual64 && kind != typeUIO) || count != 1 || offset != 0 || mapper != 0 || task == 0 {
+		k.passThrough = true
+		return
+	}
+	addr, length := k.u64(buffers), k.u64(buffers+8)
+	if kind == typeUIO {
+		iovcnt, getiov := k.symByName["_uio_iovcnt"], k.symByName["_uio_getiov"]
+		if iovcnt == 0 || getiov == 0 || k.call(iovcnt, buffers)&0xFFFFFFFF != 1 {
+			k.passThrough = true
+			return
+		}
+		out := k.mallocZero(16)
+		defer k.free(out)
+		if k.call(getiov, buffers, 0, out, out+8)&0xFFFFFFFF != 0 {
+			k.passThrough = true
+			return
+		}
+		addr, length = k.u64(out), k.u64(out+8)
+	}
+	k.mdWithAddressRange(addr, length, options&^typeMask, task)
 }
 
 func kpiMDWithAddressRange(k *kextHost) {

@@ -105,6 +105,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiBufferMDSetLength":                kpiBufferMDSetLength,
 	"kpiBufferMDAppendBytes":              kpiBufferMDAppendBytes,
 	"kpiMDWithAddressRange":               kpiMDWithAddressRange,
+	"kpiMDWithOptions":                    kpiMDWithOptions,
 	"kpiSubMDWithSubRange":                kpiSubMDWithSubRange,
 	"kpiMDCreateMappingInTask":            kpiMDCreateMappingInTask,
 	"kpiMDMap":                            kpiMDMap,
@@ -271,8 +272,12 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiSemaphoreWaitInternal":               kpiSemaphoreWaitInternal,
 	"kpiPRNGGenerate":                        kpiPRNGGenerate,
 	// kext_interest.go
-	"kpiMatchHandler":                      kpiMatchHandler,
-	"kpiInterestHandler":                   kpiInterestHandler,
+	"kpiMatchHandler":    kpiMatchHandler,
+	"kpiInterestHandler": kpiInterestHandler,
+	// kext_devfs.go
+	"kpiDevfsMakeNode":                     kpiDevfsMakeNode,
+	"kpiDevfsMadeNode":                     kpiDevfsMadeNode,
+	"kpiDevfsRemove":                       kpiDevfsRemove,
 	"kpiRegisterSleepWakeInterest":         kpiRegisterSleepWakeInterest,
 	"kpiRegisterPrioritySleepWakeInterest": kpiRegisterPrioritySleepWakeInterest,
 	// kext_mmio.go
@@ -615,6 +620,8 @@ type kextHostSnap struct {
 	AddDriversFn      uint64
 	HandleRequestFn   uint64
 	TokenCancelFn     uint64
+	DevfsNodes        []devfsNode
+	DevfsMade         uint64
 	PlatformIC        uint64
 	ExternalInterrupt uint64
 	CPUCallbacks      []snapKextCPUCallback
@@ -652,6 +659,9 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	if len(k.vnodes) != 0 || len(k.bufs) != 0 {
 		// limit(snapshot): a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk)
 		return nil, fmt.Errorf("cannot snapshot kextHost while a kext has a file open or a buffer out")
+	}
+	if len(k.devfsMakings) != 0 {
+		return nil, fmt.Errorf("cannot snapshot kextHost while a device node is being made")
 	}
 	if len(k.quietWaits) != 0 {
 		// limit(snapshot): a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot
@@ -730,6 +740,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		AddDriversFn:       k.addDriversFn,
 		HandleRequestFn:    k.handleRequestFn,
 		TokenCancelFn:      k.tokenCancelFn,
+		DevfsNodes:         devfsNodesSnap(k.devfsNodes),
+		DevfsMade:          k.devfsMade,
 		PlatformIC:         k.platformIC,
 		ExternalInterrupt:  k.externalInterrupt,
 		Tpidrro:            k.tpidrro,
@@ -1122,6 +1134,8 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		addDriversFn:       ks.AddDriversFn,
 		handleRequestFn:    ks.HandleRequestFn,
 		tokenCancelFn:      ks.TokenCancelFn,
+		devfsNodes:         devfsNodesRestored(ks.DevfsNodes),
+		devfsMade:          ks.DevfsMade,
 		platformIC:         ks.PlatformIC,
 		externalInterrupt:  ks.ExternalInterrupt,
 		tpidrro:            ks.Tpidrro,

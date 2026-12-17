@@ -2040,6 +2040,10 @@ func statBuf(i fileInfo, owner user) []byte {
 		le.PutUint32(b[24:], i.rdev)
 		le.PutUint32(b[112:], 65536) // devfs_getattr: MAXPHYSIO
 	}
+	if i.dev == devfsID && i.mode&syscall.S_IFMT == syscall.S_IFBLK {
+		le.PutUint32(b[24:], i.rdev)
+		le.PutUint32(b[112:], 2048) // devfs_getattr: BLKDEV_IOSIZE
+	}
 	le.PutUint32(b[116:], i.flags)
 	return b
 }
@@ -2345,6 +2349,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		return n
 	}
 	if n, ok := p.openTerminal(path, flags); ok {
+		return n
+	}
+	if n, ok := p.openDisk(path, flags); ok {
 		return n
 	}
 	delayed := flags&oTruncate != 0 && flags&(oSharedLock|oExclusiveLock) != 0
@@ -5052,6 +5059,8 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			kind = syscall.DT_LNK
 		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
 			kind = 0 // as measured
+		} else if n := p.diskNodeNamed(child); next >= 2 && pathpkg.Clean(b.path) == "/dev" && n != nil && n.Block {
+			kind = syscall.DT_BLK
 		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" {
 			kind = syscall.DT_CHR
 		} else if next >= 2 && p.terminalNamed(child) != nil {
@@ -5910,6 +5919,9 @@ func (p *Process) devfsDevice(path string) (fileInfo, bool) {
 	}
 	if term := p.terminalNamed(path); term != nil {
 		return terminalInfo(term), true
+	}
+	if n := p.diskNodeNamed(path); n != nil {
+		return diskNodeInfo(n), true
 	}
 	return fileInfo{}, false
 }

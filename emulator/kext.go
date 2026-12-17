@@ -190,6 +190,9 @@ type kextHost struct {
 	devices           []kextDeviceRange       // devices whose registers kexts map (kext_mmio.go)
 	creds             map[uint64]*kextCred    // the credentials kexts hold (kext_cred.go)
 	vnodes            map[uint64]*kextVnode   // the device nodes kexts hold vnodes of (kext_vnodes.go)
+	devfsNodes        []*devfsNode            // the nodes the kernel's drivers made in its devfs (kext_devfs.go)
+	devfsMakings      map[uint64]devfsMaking  // devfs_make_node calls not yet returned, by their stack
+	devfsMade         uint64                  // where devfs_make_node returns to (kpiDevfsMadeNode)
 	contexts          map[uint64]*kextContext // the file contexts kexts hold (kext_vnodes.go)
 	contextNext       uint64
 	kernelCtx         uint64              // vfs_context_kernel, the kernel's own
@@ -219,6 +222,7 @@ type kextHost struct {
 	trapErr           string
 	earlyReturn       bool
 	passThrough       bool                 // the trapped function runs on after the handler (kextTrap.orig is a hint)
+	resumeAt          uint64               // where the code runs on after the handler, if not at its link register (see returnTo)
 	dtPers            []dtPersonality      // personalities that name device tree nodes (kext_matching.go)
 	lookedFor         map[string]bool      // classes and interrupt controllers whose drivers were catalogued
 	catalogued        map[string]bool      // personalities put in the catalogue, by bundle and name
@@ -1786,6 +1790,11 @@ func (k *kextHost) runFrom(pc uint64) uint64 {
 			if k.earlyReturn {
 				k.earlyReturn = false
 				return k.uc.reg(regX0)
+			}
+			if at := k.resumeAt; at != 0 {
+				k.resumeAt = 0
+				pc = at
+				continue
 			}
 			if k.passThrough {
 				// The function itself runs on, past the hint its first instruction was.

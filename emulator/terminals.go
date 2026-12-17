@@ -173,6 +173,9 @@ func (p *Process) deviceNames() []string {
 			names = append(names, pathpkg.Base(t.name()))
 		}
 	}
+	if p.m.kext != nil {
+		names = append(names, p.m.kext.diskNodeNames()...)
+	}
 	return names
 }
 
