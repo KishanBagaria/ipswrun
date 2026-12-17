@@ -18,7 +18,7 @@ import (
 // drivers were not seen to use stops the run, named.
 //
 // limit(divergence): the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do
-// limit(unmeasured): what the virtual platform's clock's control register reads before the driver sets it, zero here, was not found in the host, which keeps it, nor read of a virtual Mac
+// limit(unmeasured): what the virtual platform's clock's control register reads, zero here, was not found in the host, which keeps what it was given at its start and takes no write, nor read of a virtual Mac
 // limit(unmeasured): a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found
 
 // avpRTC is the virtual platform's clock: 64-bit registers, read and written whole.
@@ -216,31 +216,31 @@ func dtRegister(node *ioEntry, i int) (base, size uint64, err error) {
 		if !ok {
 			return base, size, nil
 		}
-		pac, _ := dtCells(at.parent)
-		if len(ranges) == 0 {
-			continue // the same addresses as its parent's
-		}
-		if pac != ac {
-			return 0, 0, fmt.Errorf("%s's ranges map %d cells to %d", at.name, ac, pac)
-		}
-		one := (ac + pac + sc) * 4
-		found := false
-		for r := 0; r+one <= len(ranges); r += one {
-			child, err1 := dtCellsValue(ranges[r : r+ac*4])
-			to, err2 := dtCellsValue(ranges[r+ac*4 : r+(ac+pac)*4])
-			n, err3 := dtCellsValue(ranges[r+(ac+pac)*4 : r+one])
-			if err1 != nil || err2 != nil || err3 != nil {
-				return 0, 0, fmt.Errorf("%s's ranges: %v", at.name, errors.Join(err1, err2, err3))
+		pac, psc := dtCells(at.parent)
+		// Empty ranges are the same addresses as its parent's.
+		if len(ranges) != 0 {
+			if pac != ac {
+				return 0, 0, fmt.Errorf("%s's ranges map %d cells to %d", at.name, ac, pac)
 			}
-			if base >= child && base-child+size <= n {
-				base, found = base-child+to, true
-				break
+			one := (ac + pac + sc) * 4
+			found := false
+			for r := 0; r+one <= len(ranges); r += one {
+				child, err1 := dtCellsValue(ranges[r : r+ac*4])
+				to, err2 := dtCellsValue(ranges[r+ac*4 : r+(ac+pac)*4])
+				n, err3 := dtCellsValue(ranges[r+(ac+pac)*4 : r+one])
+				if err1 != nil || err2 != nil || err3 != nil {
+					return 0, 0, fmt.Errorf("%s's ranges: %v", at.name, errors.Join(err1, err2, err3))
+				}
+				if base >= child && base-child < n && size <= n-(base-child) {
+					base, found = base-child+to, true
+					break
+				}
+			}
+			if !found {
+				return 0, 0, fmt.Errorf("%s's ranges hold none of %s's reg at %#x", at.name, node.name, base)
 			}
 		}
-		if !found {
-			return 0, 0, fmt.Errorf("%s's ranges hold none of %s's reg at %#x", at.name, node.name, base)
-		}
-		ac, sc = dtCells(at.parent)
+		ac, sc = pac, psc
 	}
 	return base, size, nil
 }

@@ -54,9 +54,22 @@ func TestRTCs(t *testing.T) {
 			t.Errorf("%s at %#x: %v", c.compatible, base, err)
 		}
 	}
-	rtc.loaded[1].value = le64(0x80000000, 0x1000)
-	if _, _, err := dtRegister(rtc, 0); err == nil {
-		t.Error("a reg outside arm-io's ranges was taken")
+	for _, reg := range [][]byte{le64(0x80000000, 0x1000), le64(0xfffffffffffff000, 0x2000)} {
+		rtc.loaded[1].value = reg
+		if base, _, err := dtRegister(rtc, 0); err == nil {
+			t.Errorf("a reg outside arm-io's ranges was taken, at %#x", base)
+		}
+	}
+	// A bus of one-cell addresses whose empty ranges pass them to arm-io, of two (xnu's
+	// IODTResolveAddressCell goes on with the cells of each parent in turn).
+	io := rtc.parent
+	bus := &ioEntry{name: "bus", parent: io, loaded: []ioProperty{
+		{name: "#address-cells", value: le32(1)}, {name: "#size-cells", value: le32(1)}, {name: "ranges"},
+	}}
+	pl := &ioEntry{name: "pl031", parent: bus, loaded: []ioProperty{{name: "reg", value: le32(0x10050000, 0x1000)}}}
+	bus.children = []*ioEntry{pl}
+	if base, size, err := dtRegister(pl, 0); err != nil || base != 0x20050000 || size != 0x1000 {
+		t.Errorf("under a bus of empty ranges at %#x, %#x long: %v", base, size, err)
 	}
 
 	c := &clock{boot: time.Now().Add(-time.Hour)}
