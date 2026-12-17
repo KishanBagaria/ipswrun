@@ -18,6 +18,13 @@ import (
 //	13 click                  a button (left unless named) is pressed and let go
 //	20 key a                  a key is pressed and let go; "key shift down" and "key shift up" hold one
 //	21 type Hello             the keys that type the rest of the line on a US keyboard
+//	30 still 5                the script waits until the display has been still for 5 seconds
+//
+// "still" is for what is to be done once the machine shows something and waits, as a person
+// waits for a window to be up before they type into it: from its time on, the script waits
+// until the display shows a picture, not of one colour, that has stayed the same for that many
+// seconds of the machine's time, but for a few pixels (displayStill: a caret that blinks), and
+// what comes after it in the script is done that much later than its time says.
 //
 // Blank lines and lines that begin with # are left out. A key is named as inputKeys names it,
 // or by its usage on the keyboard's page (0x04). The machine is given each as the events
@@ -30,11 +37,12 @@ import (
 // InputEvent is one thing done at the keyboard or the trackpad, a time after the run started.
 type InputEvent struct {
 	At      time.Duration
-	Pointer bool    // the trackpad's: the pointer is at X, Y with Buttons held
-	X, Y    float64 // a pointer's place
-	Buttons uint32  // the buttons held then: 1 the left, 2 the right, 4 the middle
-	Usage   uint32  // a key's usage on the keyboard's page
-	Down    bool    // the key is pressed, and not let go
+	Pointer bool          // the trackpad's: the pointer is at X, Y with Buttons held
+	X, Y    float64       // a pointer's place
+	Buttons uint32        // the buttons held then: 1 the left, 2 the right, 4 the middle
+	Usage   uint32        // a key's usage on the keyboard's page
+	Down    bool          // the key is pressed, and not let go
+	Still   time.Duration // nothing is done: the script waits for the display to be still this long
 }
 
 // How long a key or a button is held by "key", "click" and "type", and what is left between
@@ -194,8 +202,17 @@ func ParseInput(script string) ([]InputEvent, error) {
 				}
 				at += inputHold + inputGap
 			}
+		case "still":
+			seconds, err := 0.0, error(nil)
+			if len(words) == 2 {
+				seconds, err = strconv.ParseFloat(words[1], 64)
+			}
+			if len(words) != 2 || err != nil || !(seconds > 0) || math.IsInf(seconds, 0) {
+				return nil, bad("still takes a number of seconds")
+			}
+			events = append(events, InputEvent{At: at, Still: time.Duration(seconds * float64(time.Second))})
 		default:
-			return nil, bad("it is not move, button, click, key or type")
+			return nil, bad("it is not move, button, click, key, type or still")
 		}
 	}
 	slices.SortStableFunc(events, func(a, b InputEvent) int { return int(a.At - b.At) })
@@ -266,7 +283,8 @@ func hidPointerEventData(x, y float64, buttons, before uint32) []byte {
 }
 
 // startInput gives the machine the run's input, each event at its time: the host brings it,
-// as it brings what comes from beyond the machine (see post).
+// as it brings what comes from beyond the machine (see post). A wait for the display to be
+// still puts off what comes after it by as long as it took.
 func (m *Machine) startInput() {
 	events := m.cfg.Input
 	if len(events) == 0 {
@@ -277,20 +295,109 @@ func (m *Machine) startInput() {
 	start := m.clock.now()
 	go func() {
 		for _, e := range events {
-			for {
-				left := start.Add(e.At).Sub(m.clock.now())
-				if left <= 0 {
-					break
-				}
-				select {
-				case <-m.quit:
+			if !m.waitInput(start.Add(e.At)) {
+				return
+			}
+			if e.Still != 0 {
+				since, ok := m.waitStill(e.Still)
+				if !ok {
 					return
-				case <-time.After(min(left, 20*time.Millisecond)):
 				}
+				start = start.Add(since.Sub(start.Add(e.At)))
+				m.post(func() { m.inputLeft-- })
+				continue
 			}
 			m.post(func() { m.inputLeft--; m.input(e) })
 		}
 	}()
+}
+
+// waitInput waits until the machine's clock is at a time; false if the run ended first.
+func (m *Machine) waitInput(at time.Time) bool {
+	for {
+		left := at.Sub(m.clock.now())
+		if left <= 0 {
+			return true
+		}
+		select {
+		case <-m.quit:
+			return false
+		case <-time.After(min(left, 20*time.Millisecond)):
+		}
+	}
+}
+
+// displayStill is how many of a display's pixels in a million may change and it still be
+// still: what a caret's blinking changes of a 1920 by 1080 display, some thirty pixels.
+const displayStill = 100
+
+// waitStill waits until the display has shown a picture, not of one colour, that changed by
+// no more than displayStill pixels in a million for a while of the machine's time, looking at
+// it every half second; it says when it had been still that long, and false if the run ended
+// first.
+func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
+	var last []byte
+	var since time.Time
+	for {
+		select {
+		case <-m.quit:
+			return time.Time{}, false
+		case <-time.After(500 * time.Millisecond):
+		}
+		got := make(chan gfxHost, 1)
+		m.post(func() {
+			if m.kext != nil && m.kext.gfx != nil {
+				got <- m.kext.gfx
+				return
+			}
+			got <- nil
+		})
+		var host gfxHost
+		select {
+		case host = <-got:
+		case <-m.quit:
+			return time.Time{}, false
+		}
+		var pixels []byte
+		if host != nil {
+			_, _, pixels, _, _ = host.frame()
+		}
+		now := m.clock.now()
+		switch {
+		case pixels == nil || oneColour(pixels):
+			last, since = nil, time.Time{}
+			continue
+		case len(last) != len(pixels) || changedPixels(last, pixels)*1_000_000 > displayStill*len(pixels)/4:
+			last, since = pixels, now
+			continue
+		}
+		last = pixels
+		if now.Sub(since) >= while {
+			return now, true
+		}
+	}
+}
+
+// oneColour is whether every pixel of a picture (four bytes each, the fourth not shown) is
+// the same colour.
+func oneColour(pixels []byte) bool {
+	for i := 4; i+3 < len(pixels); i += 4 {
+		if pixels[i] != pixels[0] || pixels[i+1] != pixels[1] || pixels[i+2] != pixels[2] {
+			return false
+		}
+	}
+	return true
+}
+
+// changedPixels is how many pixels of two pictures of one size differ in colour.
+func changedPixels(a, b []byte) int {
+	n := 0
+	for i := 0; i+3 < len(a); i += 4 {
+		if a[i] != b[i] || a[i+1] != b[i+1] || a[i+2] != b[i+2] {
+			n++
+		}
+	}
+	return n
 }
 
 // input is an event at the keyboard or the trackpad: the machine's device has it for the

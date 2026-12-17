@@ -3,6 +3,7 @@ package emulator
 import (
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,10 +64,14 @@ func TestParseInput(t *testing.T) {
 			t.Errorf("event %d is %+v, not %+v", i, events[i], want[i])
 		}
 	}
-	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up"} {
+	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up", "1 still", "1 still 0", "1 still -2", "1 still a"} {
 		if _, err := ParseInput(bad); err == nil {
 			t.Errorf("%q was taken", bad)
 		}
+	}
+	events, err = ParseInput("30 still 2.5\n30 key return\n")
+	if err != nil || len(events) != 3 || events[0] != (InputEvent{At: 30 * time.Second, Still: 2500 * ms}) || events[1].Usage != 0x28 {
+		t.Errorf("a wait for the display and what follows it: %+v, %v", events, err)
 	}
 	for c, usage := range map[byte]uint32{'a': 0x04, 'z': 0x1d, '1': 0x1e, '0': 0x27, '-': 0x2d, '=': 0x2e, '[': 0x2f, ']': 0x30, '\\': 0x31, ';': 0x33, '\'': 0x34, '`': 0x35, ',': 0x36, '.': 0x37, '/': 0x38, ' ': 0x2c} {
 		if got, shift, ok := inputKey(c); !ok || shift || got != usage {
@@ -186,5 +191,34 @@ func TestLiveSecret(t *testing.T) {
 	got.Body.Close()
 	if got.StatusCode != http.StatusBadRequest || len(m.events) != 0 {
 		t.Errorf("a line that is nothing done: %d, %d things taken", got.StatusCode, len(m.events))
+	}
+}
+
+// TestDisplayStill: a picture of one colour is not taken to be shown, and a caret's few pixels
+// do not stop a picture from being still where a window's would.
+func TestDisplayStill(t *testing.T) {
+	plain := make([]byte, 4*1000*1000)
+	if !oneColour(plain) {
+		t.Error("a black picture is of more than one colour")
+	}
+	picture := slices.Clone(plain)
+	picture[4*500+1] = 9
+	if oneColour(picture) {
+		t.Error("a picture with a pixel of its own is taken to be of one colour")
+	}
+	caret := slices.Clone(picture)
+	for i := range 32 {
+		caret[4*(1000*i+7)] = 0xff
+		caret[4*(1000*i+7)+3] = 0x80 // the fourth byte is not shown
+	}
+	if n := changedPixels(picture, caret); n != 32 || n*1_000_000 > displayStill*len(caret)/4 {
+		t.Errorf("a caret changes %d pixels, which is not still", n)
+	}
+	window := slices.Clone(picture)
+	for i := range 200 {
+		window[4*i+2] = 0x40
+	}
+	if n := changedPixels(picture, window); n*1_000_000 <= displayStill*len(window)/4 {
+		t.Errorf("a window's %d pixels are taken to be still", n)
 	}
 }

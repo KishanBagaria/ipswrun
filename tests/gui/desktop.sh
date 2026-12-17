@@ -1,7 +1,7 @@
 #!/bin/bash
 # desktop.sh <runner> <cache> <out>: from nothing, a virtual Mac (VirtualMac2,1) on macOS 27.2.1
-# (26B131) with a user who logs in by themselves, and a screenshot of the desktop they get
-# (wallpaper, menu bar, Dock) in <out>/desktop.png.
+# (26B131) with a user who logs in at its login window, typing their password there, and a
+# screenshot of the desktop they get (wallpaper, menu bar, Dock) in <out>/desktop.png.
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
 #   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
@@ -10,8 +10,7 @@
 # Each step is one run on the same data volume, with the restore image's system disk, Preboot and
 # Data volumes under Apple's APFS driver (--restore-disk --identity). The user is demo, password
 # demo, a throwaway account inside the emulated machine. A step that fails stops the script and
-# names itself and its log. One step is not Apple's own tools (limits.md, Login): /etc/kcpassword
-# is written by kcpassword.c. The whole takes about 7 minutes, most of it the boot, which runs for
+# names itself and its log. The whole takes about 7 minutes, most of it the boot, which runs for
 # 300 seconds of the machine's time and is pictured then. Needs an Apple silicon Mac (the
 # paravirtual GPU).
 set -euo pipefail
@@ -126,22 +125,15 @@ must 100 $release system:/usr/bin/touch /var/db/.AppleSetupDone
 step=check-password # Apple's dscl takes the password.
 must 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password
 
-# Apple's sysadminctl sets the user to log in by themselves; /etc/kcpassword it writes only from a
-# login session, as on a Mac, and there is none yet (limits.md, Login), so kcpassword.c writes it,
-# in the machine, as root.
-step=autologin
-guest 200 "${admin[@]}" $release system:/usr/sbin/sysadminctl -autologin set -userName $user -password $password || true
-[ "$(plutil -extract autoLoginUser raw "$volume/volume/Library/Preferences/com.apple.loginwindow.plist" 2>/dev/null)" = $user ] ||
-	fail "loginwindow's autoLoginUser is not $user (see $out/$step.log)"
-step=kcpassword
-must 100 $release "$here/kcpassword.c" $password
-[ -s "$volume/volume/private/etc/kcpassword" ] || fail "no /etc/kcpassword"
-
-# The login, the machine's first boot: loginwindow logs the user in, and the user's session draws
+# The login, the machine's first boot: the user logs in at loginwindow, and their session draws
 # the desktop. The run ends at its timeout, while the guest (a long sleep) still runs, and the
 # display is pictured then.
 step=login
-boot 300 "${services[@]}" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
+# The password is typed once the login window is up: once the display has been still for five
+# seconds (but for the password field's caret), whenever that is.
+printf '20 still 5\n21 type %s\n22 key return\n' $password >"$out/login.input"
+boot 300 "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatformHIDBridge \
+	--input "$out/login.input" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
 [ -s "$out/desktop.png" ] || fail "no picture (see $out/$step.log)"
 # At the timeout ipswrun lists each process and its threads: the desktop's are among them.
 for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent; do
