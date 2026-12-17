@@ -1,0 +1,29 @@
+raw inet 0: Operation not permitted
+raw inet 1: Operation not permitted
+raw inet 6: Operation not permitted
+raw inet 17: Operation not permitted
+raw inet 50: Operation not supported on socket
+raw inet 51: Operation not supported on socket
+raw inet 253: Operation not permitted
+raw inet 255: Operation not permitted
+raw inet6 0: Operation not permitted
+raw inet6 6: Operation not permitted
+raw inet6 17: Operation not permitted
+raw inet6 43: Operation not supported on socket
+raw inet6 44: Operation not supported on socket
+raw inet6 50: Operation not supported on socket
+raw inet6 51: Operation not supported on socket
+raw inet6 58: Operation not permitted
+raw inet6 59: Operation not permitted
+raw inet6 60: Operation not supported on socket
+raw inet6 253: Operation not permitted
+udp to a closed port: ok
+icmp datagram socket: 56 bytes, header 45 tos 0 len 36 off 0 ttl 64 p 1 sum 0000 127.0.0.1 > 127.0.0.1
+  icmp type 3 code 3 sum bad, next mtu 0
+  quoted header 45 tos 0 len 40 off 0 ttl 7 p 17 sum 0000, udp len 20 sum 0000, 28 bytes
+another: the same
+udp6 to a closed port: ok
+icmp6 datagram socket: 68 bytes, icmp6 type 1 code 4
+  quoted version 6 payload 20 next 17 hlim 9, udp len 20 sum 0000, "hello world"
+  pktinfo ::1 if 1
+  hoplimit 64

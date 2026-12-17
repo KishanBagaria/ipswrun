@@ -13,10 +13,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 130 files |
-| Structured `// limit(...)` annotations | 318 |
-| Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 796 sites across 131 files |
+| Structured `// limit(...)` annotations | 319 |
+| Source-comment epistemic caveats | 174 (76 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -94,7 +94,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
-| [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
+| [`emulator/icmp.go`](emulator/icmp.go) | 13 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 6 | unimplemented |
@@ -166,6 +166,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/protection.go`](emulator/protection.go) | 10 | unimplemented |
 | [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
+| [`emulator/rawip.go`](emulator/rawip.go) | 14 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
@@ -176,7 +177,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
-| [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
+| [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/spawnports.go`](emulator/spawnports.go) | 5 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
@@ -634,16 +635,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/icmp.go</code> (9)</summary>
+<summary><code>emulator/icmp.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.icmpSend` | `unimplemented` | a raw packet beyond the machine, which only root can send from the host |
+| `Process.icmpSend` | `unimplemented` | a send with a header of its own (IP_HDRINCL) |
 | `Process.icmpSend` | `unimplemented` | outbound send with flags |
 | `Process.icmpSend` | `unimplemented` | sendmsg with control data level %d type %d |
+| `Process.ipsecPolicy` | `unimplemented` | an IPsec policy of a socket's own that asks for IPsec |
 | `icmp.getsockopt` | `unimplemented` | getsockopt level %d option %#x |
 | `icmp.ioctl` | `unimplemented` | an ioctl |
 | `icmp.receive` | `unimplemented` | an outbound socket receive with flags |
 | `icmp.setsockopt` | `unimplemented` | *(dynamic)* |
+| `icmp.setsockopt` | `unimplemented` | IPV6_CHECKSUM of a place before the payload |
 | `icmp.setsockopt` | `unimplemented` | setsockopt level %d option %#x |
 | `icmp.setsockopt` | `unimplemented` | setsockopt with a value that is not four bytes |
 | `icmp.trySend` | `unimplemented` | a send that waited |
@@ -1595,6 +1600,28 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/rawip.go</code> (14)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.loopbackInput4` | `unimplemented` | an ICMP error (type %d) to the machine itself, which its kernel hands to the protocol it quotes |
+| `Process.loopbackInput4` | `unimplemented` | an IPv4 fragment to the machine itself |
+| `Process.loopbackInput4` | `unimplemented` | an IPv4 packet of protocol %d sent by a raw socket to the machine itself |
+| `Process.loopbackInput4` | `unimplemented` | an IPv4 packet with options to the machine itself |
+| `Process.loopbackInput6` | `unimplemented` | an ICMPv6 message (type %d) to the machine itself, which its kernel acts on |
+| `Process.loopbackInput6` | `unimplemented` | an IPv6 packet of next header %d sent by a raw socket to the machine itself |
+| `Process.rawSend4` | `unimplemented` | a raw IPv4 packet larger than the loopback interface's MTU, which is fragmented |
+| `Process.rawSend4` | `unimplemented` | a raw IPv4 packet whose header is to another address than the one it was sent to |
+| `Process.rawSend6` | `unimplemented` | a raw IPv6 packet larger than the loopback interface's MTU, which is fragmented |
+| `Process.rawSend6` | `unimplemented` | a raw IPv6 send with room for one byte of its checksum |
+| `Process.rawSocket` | `unimplemented` | a raw Internet socket of a protocol above 255, which the kernel would truncate |
+| `Process.udpInput4` | `unimplemented` | a UDP datagram a raw socket sent to a loopback port a socket has |
+| `Process.udpInput6` | `unimplemented` | a UDP datagram a raw socket sent to a loopback port a socket has |
+| `Process.udpNotified` | `unimplemented` | an ICMP error for a datagram a raw socket sent from a connected UDP socket's port |
+
+</details>
+
+<details>
 <summary><code>emulator/reallocate.go</code> (2)</summary>
 
 | Function | Kind | Message |
@@ -1731,7 +1758,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/sockets.go</code> (9)</summary>
+<summary><code>emulator/sockets.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1741,7 +1768,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSocket` | `unimplemented` | PF_NDRV/PF_KEY socket |
 | `sysSocket` | `unimplemented` | a socket of the system's domain other than the one for the kernel's events |
 | `sysSocket` | `unimplemented` | domain 34 socket |
-| `sysSocket` | `unimplemented` | raw Internet socket |
 | `sysSocketpair` | `unimplemented` | private VSOCK socketpair with entitlement |
 | `sysSocketpair` | `unimplemented` | privileged raw socketpair |
 
@@ -2311,6 +2337,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
+| `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | rip_attach refuses a protocol above 255, from xnu's source. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a device not in bootProcessor is taken to start on its first processor, which only the kernel is told. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
@@ -2346,7 +2373,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (75)</summary>
+<summary>From XNU source (unmeasured) (76)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2365,6 +2392,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | In a directory that is sticky, which who asks may write, only the owner of the file or of the directory takes a name out, moves it or moves another over it (EACCES), as measured in a virtual machine (macOS 27.2) of a file and a directory… |
 | [`emulator/files.go`](emulator/files.go) | one more of an open file, which is neither locked nor cut: from the source (dupfdopen) |
 | [`emulator/gated.go`](emulator/gated.go) | embeddedNoAudit is a call of the audit system's, which an iPhone's kernel is built without (ENOSYS, from xnu's source, as audit_session_self is). |
+| [`emulator/icmp.go`](emulator/icmp.go) | ip6_raw_ctloutput, from xnu's source (only root can measure it): an even place, and for ICMPv6 only where its checksum already is. |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | From the source, not measured: how long a neighbour is taken to be there (the fourth number of SIOCGIFINFO_IN6), which the kernel draws when the interface comes up (ND_COMPUTE_RTIME in bsd/netinet6/nd6.h: between 14 and 44 seconds of a… |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | recvfrom, as of a datagram (from the source) |
 | [`emulator/kevent.go`](emulator/kevent.go) | A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is given nothing that is ready: xnu's kevent_args_requesting_events, from the source and not measured of a workloop, as it is measured of a kqueue. |

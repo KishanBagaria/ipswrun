@@ -263,7 +263,7 @@ func (p *Process) routeGet(writer *socket, data []byte) int64 {
 	case want&dst == 0 || len(addr) == 0 || int(addr[0]) > len(addr):
 		errno = eINVAL
 	case len(addr) == 16 && addr[0] == 16 && addr[1] == domainInternet && addr[4] == 127 &&
-		want & ^uint32(dst|ifp|ifa) == 0 && le.Uint32(data[8:]) & ^uint32(4) == 0: // optional RTF_HOST
+		want & ^uint32(dst|ifp|ifa) == 0 && le.Uint32(data[8:]) & ^uint32(0x807) == 0: // what it says of RTF_UP, RTF_GATEWAY, RTF_HOST and RTF_STATIC changes nothing, as measured (traceroute's findsaddr says all four)
 		family = domainInternet
 		host := inetAddress(127, 0, 0, 1)
 		target := host

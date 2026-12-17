@@ -3556,6 +3556,12 @@ var sysctlMIBs = map[[2]int32]string{
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }
 
+// sysctlNetMIBs are the network's that are asked by their numbers (traceroute and traceroute6
+// ask how far a packet goes), as a Mac numbers them (measured on macOS 27.3).
+var sysctlNetMIBs = map[[4]int32]string{
+	{4, 2, 0, 3}: "net.inet.ip.ttl", {4, 30, 41, 3}: "net.inet6.ip6.hlim",
+}
+
 func sysSysctl(p *Process, a []uint64) int64 {
 	name, namelen, oldp, oldlenp, newp, newlen := a[0], a[1], a[2], a[3], a[4], a[5]
 	// sysctl_create_user_req ignores newp entirely for a zero-length write.
@@ -3633,6 +3639,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlGenericVFS(mib[2:], about, oldp, oldlenp, newp)
 	}
 	var s string
+	named := 2 // how many of the numbers the name is
 	switch {
 	case len(mib) >= 2 && mib[0] == 0x7FFF && int(mib[1]) >= 0 && int(mib[1]) < len(p.oids):
 		s = p.oids[mib[1]]
@@ -3640,6 +3647,8 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		// By its numbers a name is asked only of one that was given by name: the numbers in
 		// sysctlMIBs are the old ones, some of which a Mac now calls something else.
 		s = sysctlMIBs[[2]int32{mib[0], mib[1]}]
+	case about != 1 && len(mib) == 4 && sysctlNetMIBs[[4]int32(mib)] != "":
+		s, named = sysctlNetMIBs[[4]int32(mib)], 4
 	default:
 		p.note("  sysctl mib ENOENT %v", asked)
 		return -eNOENT
@@ -3648,7 +3657,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
 	}
 	// XNU rejects suffixes on scalar leaves before checking permissions.
-	if f, ok := sysctlFormats[s]; about < 0 && len(mib) > 2 && ok && f.kind&0xf != 1 {
+	if f, ok := sysctlFormats[s]; about < 0 && len(mib) > named && ok && f.kind&0xf != 1 {
 		return -eISDIR
 	}
 	if newp != 0 {
@@ -3808,6 +3817,8 @@ var sysctlFormats = map[string]struct {
 	"kern.osversion":                            {0xc1e00003, "A"},
 	"kern.safeboot":                             {0x80e00002, "I"},
 	"net.netagent.registered_count":             {0x80e00002, "I"},
+	"net.inet.ip.ttl":                           {0xc0e00002, "I"},
+	"net.inet6.ip6.hlim":                        {0xc0e00002, "I"},
 	"net.netagent.active_count":                 {0x80e00002, "I"},
 	"kern.secure_kernel":                        {0x80e00002, "I"},
 	"kern.usrstack64":                           {0x80e00004, "Q"},
@@ -4285,6 +4296,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"vm.user_wire_limit": p.userWireLimit(), "vm.global_user_wire_limit": p.userWireLimit(),
 			"vm.global_no_user_wire_amount": uint64(guestMemory) - p.userWireLimit(),
 			"vm.vm_page_free_target":        n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
+			"net.inet.ip.ttl": n(64), "net.inet6.ip6.hlim": n(64), // as measured, and what a raw socket sends with (rawip.go)
 		}
 		if p.m != nil {
 			p.sysctls["kern.bootsessionuuid"] = p.m.bootIdentity.Session

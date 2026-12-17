@@ -133,8 +133,9 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 			return
 		}
 		raw := p.read(rxAddr, uint64(rn))
-		// Check 20-byte IPv4 header: v=4/hl=5, host-order ip_len = len(echo), ttl=42, proto=1, src/dst=127.0.0.1.
-		if raw[0] != 0x45 || binary.LittleEndian.Uint16(raw[2:4]) != uint16(len(echo)) || raw[8] != 42 || raw[9] != 1 {
+		// Check 20-byte IPv4 header: v=4/hl=5, host-order ip_len = len(echo), proto=1, src/dst=127.0.0.1,
+		// and icmp_reflect's ttl (ip_defttl, 64) rather than the request's.
+		if raw[0] != 0x45 || binary.LittleEndian.Uint16(raw[2:4]) != uint16(len(echo)) || raw[8] != 64 || raw[9] != 1 {
 			t.Errorf("unexpected IPv4 header: %x", raw[:20])
 		}
 		reply := raw[20:]
@@ -157,7 +158,7 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 		if binary.LittleEndian.Uint32(cb[20:]) != 32 || binary.LittleEndian.Uint32(cb[24:]) != 0 || binary.LittleEndian.Uint32(cb[28:]) != 20 || string(cb[40:43]) != "lo0" {
 			t.Errorf("cmsg[1] IP_RECVIF = %x", cb[20:52])
 		}
-		if binary.LittleEndian.Uint32(cb[52:]) != 13 || binary.LittleEndian.Uint32(cb[56:]) != 0 || binary.LittleEndian.Uint32(cb[60:]) != 24 || cb[64] != 42 {
+		if binary.LittleEndian.Uint32(cb[52:]) != 13 || binary.LittleEndian.Uint32(cb[56:]) != 0 || binary.LittleEndian.Uint32(cb[60:]) != 24 || cb[64] != 64 {
 			t.Errorf("cmsg[2] IP_RECVTTL = %x", cb[52:68])
 		}
 
@@ -178,7 +179,8 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 			t.Errorf("sendto(9000B, sndbuf=8192) = %d, want %d", r, -eMSGSIZE)
 		}
 
-		// Connect to 127.0.0.1 and verify getpeername, EISCONN on explicit dest, and ICMP_TSTAMP reply (type 14).
+		// Connect to 127.0.0.1 and verify getpeername, EISCONN on explicit dest, and that an ICMP_TSTAMP
+		// is not answered (net.inet.icmp.timestamp is 0) but handed to the socket itself.
 		if r := sysConnect(p, []uint64{uint64(s), saAddr, 16}); r != 0 {
 			t.Errorf("connect(127.0.0.1) = %d, want 0", r)
 		}
@@ -194,14 +196,16 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 		}
 		ts := make([]byte, 20)
 		ts[0], ts[4], ts[5] = 13, 0xaa, 0xbb
+		tsum := icmpChecksum(ts)
+		ts[2], ts[3] = byte(tsum>>8), byte(tsum)
 		p.write(pktAddr, ts)
 		if r := sysSendto(p, []uint64{uint64(s), pktAddr, 20, 0, 0, 0}); r != 20 {
 			t.Errorf("connected ICMP_TSTAMP send = %d, want 20", r)
 		}
 		if rn := sysRecvfrom(p, []uint64{uint64(s), rxAddr, 256, 0, 0, 0}); rn != 40 {
-			t.Errorf("ICMP_TSTAMPREPLY len = %d, want 40", rn)
-		} else if b := p.read(rxAddr+20, 20); b[0] != 14 || b[4] != 0xaa || b[5] != 0xbb || icmpChecksum(b) != 0 {
-			t.Errorf("bad ICMP_TSTAMPREPLY: %x", b)
+			t.Errorf("ICMP_TSTAMP received len = %d, want 40", rn)
+		} else if b := p.read(rxAddr+20, 20); !bytes.Equal(b, ts) {
+			t.Errorf("ICMP_TSTAMP received: %x, want %x", b, ts)
 		}
 		// Disconnect with AF_UNSPEC returns EAFNOSUPPORT and clears peer.
 		unspec := make([]byte, 16)
@@ -349,7 +353,8 @@ func TestICMPv6LoopbackFilterAndCmsgs(t *testing.T) {
 			return
 		}
 
-		// Receive via recvmsg: NO IPv6 header, starts directly with ICMP6_ECHO_REPLY (129), hlim=55 in cmsg.
+		// Receive via recvmsg: NO IPv6 header, starts directly with ICMP6_ECHO_REPLY (129), and
+		// icmp6_reflect's hop limit (64) in the cmsg rather than the request's 55.
 		p.write(iovAddr, append(le64(rxAddr), le64(256)...))
 		rmh := make([]byte, 48)
 		le.PutUint64(rmh[0:], saAddr+64)
@@ -378,7 +383,7 @@ func TestICMPv6LoopbackFilterAndCmsgs(t *testing.T) {
 			return
 		}
 		cb := p.read(recvCmsgAddr, 48)
-		if binary.LittleEndian.Uint32(cb[32:]) != 16 || binary.LittleEndian.Uint32(cb[36:]) != levelSix || binary.LittleEndian.Uint32(cb[40:]) != 47 || binary.LittleEndian.Uint32(cb[44:]) != 55 {
+		if binary.LittleEndian.Uint32(cb[32:]) != 16 || binary.LittleEndian.Uint32(cb[36:]) != levelSix || binary.LittleEndian.Uint32(cb[40:]) != 47 || binary.LittleEndian.Uint32(cb[44:]) != 64 {
 			t.Errorf("v6 IPV6_HOPLIMIT cmsg = %x", cb[32:48])
 		}
 	})

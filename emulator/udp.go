@@ -73,6 +73,7 @@ type udp struct {
 	// older is a socket of the newer Internet that was told an option of the older way to be
 	// told things beside a datagram (see optionIPv6OldPktInfo): it is of that way from then on.
 	older bool
+	flow  uint32 // its IPv6 flow label with 1<<31, once chosen (see udpUnreachable)
 }
 
 // What one says it holds as it is made, the most either can be set to, and the longest
@@ -99,7 +100,7 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 	switch {
 	case protocol == 0 || protocol == 17:
 	case protocol == 1 && !six, protocol == 58 && six:
-		return p.icmpSocket(six, a)
+		return p.icmpSocket(six, false, byte(protocol))
 	case containsU64(wrong, protocol):
 		return -ePROTOTYPE
 	default: // every other of some eighty that were asked, among them -1, 256 and 65553
@@ -908,6 +909,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return -eNOSYS
 	case len(to) == 0 && u.connected:
 		p.m.nstatDatagram(s, nil, len(data))
+		p.udpUnreachable(u, data, port, older, u.service(), u.hops())
 		u.failed = eCONNREFUSED
 		// limit(unmeasured): XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams.
 		s.networkWake(p.m, true, true)
@@ -915,6 +917,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return int64(len(data))
 	case len(to) == 0:
 		p.m.nstatDatagram(s, nil, len(data))
+		p.udpUnreachable(u, data, port, older, u.service(), u.hops())
 		return int64(len(data))
 	}
 	r := to[0]
@@ -938,10 +941,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	// or IPV6_TCLASS) or else what the socket was told. One of the older domain sent something
 	// else beside sends it all the same, and one of the newer is told ENOPROTOOPT, as measured
 	// of the kind 99.
-	service := u.kept[[2]uint64{0, 3}]
-	if u.six {
-		service = u.kept[[2]uint64{levelSix, 36}]
-	}
+	service := u.service()
 	if len(beside) != 0 {
 		size, level, kind := le.Uint32(beside), le.Uint32(beside[4:]), le.Uint32(beside[8:])
 		switch {
@@ -960,13 +960,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		p.udpStops(s, "a datagram between the two Internet domains to a socket that asked to be told more beside it", nil)
 		return -eNOSYS
 	}
-	hops := uint32(64)
-	if !u.six {
-		hops = u.kept[[2]uint64{0, 4}]
-	} else if u.keptOpt(levelSix, 4) && u.kept[[2]uint64{levelSix, 4}] != 0xFFFFFFFF {
-		hops = u.kept[[2]uint64{levelSix, 4}]
-	}
-	stamp, contStamp, rest := p.m.udpBeside(ru, service, hops)
+	stamp, contStamp, rest := p.m.udpBeside(ru, service, u.hops())
 	p.m.nstatDatagram(s, r, len(data))
 	ru.waiting = append(ru.waiting, udpDatagram{overhead: ru.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
 	p.m.socketAsked(p, r)
@@ -975,6 +969,25 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	r.networkWake(p.m, true, false)
 	p.socketChanged(r)
 	return int64(len(data))
+}
+
+// service is the kind of service (IP_TOS) or class (IPV6_TCLASS) the socket sends with, and hops
+// how far what it sends may go (IP_TTL, IPV6_UNICAST_HOPS).
+func (u *udp) service() uint32 {
+	if u.six {
+		return u.kept[[2]uint64{levelSix, 36}]
+	}
+	return u.kept[[2]uint64{0, 3}]
+}
+
+func (u *udp) hops() uint32 {
+	switch {
+	case !u.six:
+		return u.kept[[2]uint64{0, 4}]
+	case u.keptOpt(levelSix, 4) && u.kept[[2]uint64{levelSix, 4}] != 0xFFFFFFFF:
+		return u.kept[[2]uint64{levelSix, 4}]
+	}
+	return 64
 }
 
 // receive is a receive: of the datagram that waits first, as much of it as there is room

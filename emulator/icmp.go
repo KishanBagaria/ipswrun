@@ -2,15 +2,17 @@ package emulator
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
 // Unprivileged ICMP (IPPROTO_ICMP) and ICMPv6 (IPPROTO_ICMPV6) datagram sockets:
-// socket(AF_INET, SOCK_DGRAM, 1) and socket(AF_INET6, SOCK_DGRAM, 58).
-// Measured on macOS 27.2.1. By default (air-gapped), loopback echo/timestamp requests
-// (127.0.0.1 / ::1) receive synthesized Darwin replies and external addresses fail with
-// ENETUNREACH / EHOSTUNREACH; under --network, external destinations use host unprivileged
-// ICMP sockets (see icmp_outbound.go).
+// socket(AF_INET, SOCK_DGRAM, 1) and socket(AF_INET6, SOCK_DGRAM, 58), and root's raw sockets
+// of the Internet (see rawip.go), which the kernel makes alike (rip_attach, rip6_attach).
+// Measured on macOS 27.2.1. By default (air-gapped), what is sent to 127.0.0.1 or ::1 comes to the
+// machine's loopback input (rawip.go) and external addresses fail with ENETUNREACH /
+// EHOSTUNREACH; under --network, external destinations use host unprivileged ICMP sockets (see
+// icmp_outbound.go).
 
 const (
 	protoICMP            = 1
@@ -47,12 +49,15 @@ type icmp struct {
 	filter6   [8]uint32 // ICMP6_FILTER (bit 1 = pass, default all 1s)
 	waiting   []icmpDatagram
 	failed    int64
-	nextID    uint16
 	pgid      uint32 // so_pgid shared by SIOCSPGRP and FIOSETOWN
 	host      *outboundDgram
+	raw       bool   // SOCK_RAW, root's
+	proto     byte   // its protocol, which it sends and receives: ICMP's or ICMPv6's for a datagram socket, any for a raw one
+	cksum     int32  // IPV6_CHECKSUM: where the kernel puts a checksum in what it sends, or -1
+	flow      uint32 // its IPv6 flow label with 1<<31, once chosen
 }
 
-func (p *Process) icmpSocket(six bool, a []uint64) int64 {
+func (p *Process) icmpSocket(six, raw bool, proto byte) int64 {
 	if p.full() {
 		return -eMFILE
 	}
@@ -60,15 +65,21 @@ func (p *Process) icmpSocket(six bool, a []uint64) int64 {
 	const readWrite = 2 // O_RDWR
 	ic := &icmp{
 		six:   six,
+		raw:   raw,
+		proto: proto,
+		cksum: -1,
 		sends: icmpDefaultBuf,
 		takes: icmpDefaultBuf,
-		kept:  map[[2]uint64]uint32{{0, 4}: 64, {levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF},
+		// IP_TTL, IPV6_USE_MIN_MTU and IPV6_UNICAST_HOPS: 64, -1 and -1, as measured.
+		kept: map[[2]uint64]uint32{{0, 4}: 64, {levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF, {levelSix, 4}: 0xFFFFFFFF},
 		filter6: [8]uint32{
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		},
 	}
-	return int64(p.newFD(newSocketFD(&socket{proto: ic, pair: &socketPair{id: p.m.pipes}}, readWrite)))
+	s := &socket{proto: ic, pair: &socketPair{id: p.m.pipes}}
+	p.m.rips = append(p.m.rips, s)
+	return int64(p.newFD(newSocketFD(s, readWrite)))
 }
 
 func (p *Process) icmpStops(_ *socket, what string, a []uint64) bool {
@@ -436,6 +447,38 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 	}
 	loopback := !ic.six && [4]byte(dst[4:8]) == [4]byte{127, 0, 0, 1} ||
 		ic.six && [16]byte(dst[8:24]) == [16]byte{15: 1} && le.Uint32(dst[24:]) == 0
+	hops := ic.kept[[2]uint64{levelSix, 4}]
+	if hasHops {
+		hops = hopsOverride
+	} else if hops == 0xFFFFFFFF {
+		hops = 64 // in6_selecthlim: the interface's, lo0's 64
+	}
+	class := ic.kept[[2]uint64{levelSix, 36}]
+	if hasTclass {
+		class = tclassOverride
+	}
+	if ic.raw {
+		if len(data) > int(ic.sends) { // sosend: more than it may hold at once
+			return -eMSGSIZE
+		}
+		if !ic.six && ic.kept[[2]uint64{0, optionIPHdrIncl}] != 0 && len(data) >= 20 {
+			loopback = [4]byte(data[16:20]) == loopback4 // the header it was given says where it goes
+		}
+		switch {
+		case ic.six && [12]byte(dst[8:20]) == [12]byte{10: 0xff, 11: 0xff}:
+			return -eINVAL // rip6_output: no mapped address
+		case !loopback && !p.m.cfg.Network && ic.six:
+			return -eHOSTUNREACH
+		case !loopback && !p.m.cfg.Network:
+			return -eNETUNREACH
+		case !loopback:
+			p.icmpStops(s, "a raw packet beyond the machine, which only root can send from the host", nil)
+			return -eNOSYS
+		case ic.six:
+			return p.rawSend6(ic, data, hops, class)
+		}
+		return p.rawSend4(ic, data, byte(ic.kept[[2]uint64{0, 3}]))
+	}
 	if !loopback && flags&^messageDontWait != 0 {
 		p.icmpStops(s, "outbound send with flags", []uint64{flags})
 		return -eNOSYS
@@ -453,8 +496,11 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 			return -eMSGSIZE
 		}
 		if loopback {
-			p.icmpLoopbackV4(s, data)
-			return int64(len(data))
+			if ic.kept[[2]uint64{0, optionIPHdrIncl}] != 0 {
+				p.icmpStops(s, "a send with a header of its own (IP_HDRINCL)", nil)
+				return -eNOSYS
+			}
+			return p.rawSend4(ic, data, byte(ic.kept[[2]uint64{0, 3}]))
 		}
 		if !p.m.cfg.Network {
 			return -eNETUNREACH
@@ -473,8 +519,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 		return -eMSGSIZE
 	}
 	if loopback {
-		p.icmpLoopbackV6(s, data, hopsOverride, hasHops, tclassOverride, hasTclass)
-		return int64(len(data))
+		return p.rawSend6(ic, data, hops, class)
 	}
 	if !p.m.cfg.Network {
 		return -eHOSTUNREACH
@@ -494,111 +539,6 @@ func (ic *icmp) enqueue(d icmpDatagram) bool {
 	}
 	ic.waiting = append(ic.waiting, d)
 	return true
-}
-
-func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
-	ic := s.icmpProto()
-	var replyICMP []byte
-	switch data[0] {
-	case 8: // ICMP_ECHO -> ICMP_ECHOREPLY (0)
-		replyICMP = append([]byte(nil), data...)
-		replyICMP[0], replyICMP[1], replyICMP[2], replyICMP[3] = 0, 0, 0, 0
-		cs := icmpChecksum(replyICMP)
-		replyICMP[2], replyICMP[3] = byte(cs>>8), byte(cs)
-	case 13: // ICMP_TSTAMP -> ICMP_TSTAMPREPLY (14)
-		if len(data) < 20 {
-			return
-		}
-		replyICMP = append([]byte(nil), data...)
-		replyICMP[0], replyICMP[1], replyICMP[2], replyICMP[3] = 14, 0, 0, 0
-		now := p.m.clock.wall().UTC()
-		ms := uint32((now.Hour()*3600+now.Minute()*60+now.Second())*1000 + now.Nanosecond()/1e6)
-		// Receive and transmit timestamps (big-endian) at offsets 12..19.
-		for _, off := range []int{12, 16} {
-			replyICMP[off] = byte(ms >> 24)
-			replyICMP[off+1] = byte(ms >> 16)
-			replyICMP[off+2] = byte(ms >> 8)
-			replyICMP[off+3] = byte(ms)
-		}
-		cs := icmpChecksum(replyICMP)
-		replyICMP[2], replyICMP[3] = byte(cs>>8), byte(cs)
-	default:
-		return
-	}
-
-	// Build 20-byte Darwin IPv4 header with host-order ip_len = len(replyICMP) (as measured).
-	ic.nextID++
-	ttl := ic.kept[[2]uint64{0, 4}]
-	if ttl == 0 {
-		ttl = 64
-	}
-	tos := ic.kept[[2]uint64{0, 3}]
-	pkt := make([]byte, 20+len(replyICMP))
-	pkt[0] = 0x45
-	pkt[1] = byte(tos)
-	le.PutUint16(pkt[2:4], uint16(len(replyICMP)))
-	le.PutUint16(pkt[4:6], ic.nextID)
-	pkt[8] = byte(ttl)
-	pkt[9] = protoICMP
-	copy(pkt[12:16], []byte{127, 0, 0, 1})
-	copy(pkt[16:20], []byte{127, 0, 0, 1})
-	copy(pkt[20:], replyICMP)
-
-	from := make([]byte, 16)
-	from[0], from[1] = 16, domainInternet
-	copy(from[4:8], []byte{127, 0, 0, 1})
-	stamp, mono, cont, rest := p.m.icmpBeside(ic, ttl, tos)
-	if ic.enqueue(icmpDatagram{
-		data:      pkt,
-		from:      from,
-		stamp:     stamp,
-		monoStamp: mono,
-		contStamp: cont,
-		beside:    rest,
-	}) {
-		s.tell(true, false)
-		p.socketChanged(s)
-	}
-}
-
-func (p *Process) icmpLoopbackV6(s *socket, data []byte, hopsOverride uint32, hasHops bool, tclassOverride uint32, hasTclass bool) {
-	ic := s.icmpProto()
-	if data[0] != 128 { // Only Echo Request gets a loopback reply; Node Info (139) is silent.
-		return
-	}
-	if !ic.filter6Passes(129) { // ICMP6_ECHO_REPLY filtered out
-		return
-	}
-	reply := append([]byte(nil), data...)
-	reply[0], reply[1], reply[2], reply[3] = 129, 0, 0, 0
-	loop6 := [16]byte{15: 1}
-	cs := icmp6Checksum(loop6, loop6, reply)
-	reply[2], reply[3] = byte(cs>>8), byte(cs)
-
-	from := make([]byte, 28)
-	from[0], from[1], from[23] = 28, domainSix, 1
-	hops := uint32(64)
-	if hasHops {
-		hops = hopsOverride
-	} else if h, ok := ic.kept[[2]uint64{levelSix, 4}]; ok && h != 0xFFFFFFFF {
-		hops = h
-	}
-	tclass := ic.kept[[2]uint64{levelSix, 36}]
-	if hasTclass {
-		tclass = tclassOverride
-	}
-	stamp, mono, cont, rest := p.m.icmpBeside(ic, hops, tclass)
-	if ic.enqueue(icmpDatagram{
-		data:      reply,
-		from:      from,
-		stamp:     stamp,
-		monoStamp: mono,
-		contStamp: cont,
-		beside:    rest,
-	}) {
-		s.tell(true, false)
-		p.socketChanged(s)
-	}
 }
 
 func (ic *icmp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
@@ -713,6 +653,9 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 	case a[1] == levelSocket:
 		switch a[2] {
 		case optionType:
+			if ic.raw {
+				return le32(socketRaw), 0, true
+			}
 			return le32(socketDatagram), 0, true
 		case optionSendSize:
 			return le32(ic.sends), 0, true
@@ -750,7 +693,9 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 			return nil, -eINVAL, true
 		}
 		switch a[2] {
-		case optionIPHdrIncl, 3, 4, 7, 20, 24, optionIPBoundIf, 28:
+		case optionIPHdrIncl: // the flag itself (INP_HDRINCL), as measured
+			return le32(optionHdrIncl * ic.kept[[2]uint64{0, a[2]}]), 0, true
+		case 3, 4, 7, 20, 24, optionIPBoundIf, 28:
 			return le32(ic.kept[[2]uint64{0, a[2]}]), 0, true
 		case 27: // IP_RECVTOS -> EINVAL on ICMP
 			return nil, -eINVAL, true
@@ -763,7 +708,13 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 		case 4, 35, 36, 37, optionIPv6UseMinMTU, 61, 62, optionIPv6BoundIf:
 			return le32(ic.kept[[2]uint64{levelSix, a[2]}]), 0, true
 		case optionIPv6Checksum:
-			return nil, -eNOPROTOOPT, true
+			switch {
+			case !ic.raw:
+				return nil, -eNOPROTOOPT, true
+			case ic.proto == protoICMPv6: // ip6_raw_ctloutput: where ICMPv6's checksum is, always
+				return le32(2), 0, true
+			}
+			return le32(uint32(ic.cksum)), 0, true
 		}
 	case a[1] == protoICMPv6 && a[2] == optionICMP6Filter && ic.six:
 		b := make([]byte, 32)
@@ -778,14 +729,44 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	s := f.sock
 	if a[1] == protoICMPv6 && a[2] == optionICMP6Filter {
-		if !ic.six || a[4] != 32 {
+		// icmp6_ctloutput: none to let every type pass, a whole filter, and EMSGSIZE for any other
+		// length, as measured.
+		switch {
+		case !ic.six:
 			return -eINVAL
+		case a[4] == 0:
+			ic.filter6 = [8]uint32{0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff}
+			return 0
+		case a[4] != 32:
+			return -eMSGSIZE
 		}
 		b := p.read(a[3], 32)
 		for i := range ic.filter6 {
 			ic.filter6[i] = le.Uint32(b[i*4:])
 		}
 		return 0
+	}
+	if ic.raw && ic.six && a[1] == levelSix && a[2] == optionIPv6Checksum {
+		// ip6_raw_ctloutput, from xnu's source (only root can measure it): an even place, and for
+		// ICMPv6 only where its checksum already is.
+		value := int32(-1)
+		if a[4] == 4 {
+			value = int32(p.u32(a[3]))
+		}
+		switch {
+		case a[4] != 4, value%2 != 0, ic.proto == protoICMPv6 && value != 2:
+			return -eINVAL
+		case ic.proto == protoICMPv6:
+		case value < 0:
+			p.icmpStops(s, "IPV6_CHECKSUM of a place before the payload", a)
+			return -eNOSYS
+		default:
+			ic.cksum = value
+		}
+		return 0
+	}
+	if !ic.six && a[1] == 0 && a[2] == 21 || ic.six && a[1] == levelSix && a[2] == 28 { // IP_IPSEC_POLICY, IPV6_IPSEC_POLICY
+		return p.ipsecPolicy(s, a)
 	}
 	if errno, ok := p.dgramCommonSetsockopt(ic.six, ic.kept, &ic.gives, a, func(what string, args []uint64) { p.icmpStops(s, what, args) }); ok {
 		return errno
@@ -848,6 +829,33 @@ func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		}
 	default:
 		p.icmpStops(s, fmt.Sprintf("setsockopt level %d option %#x", a[1], a[2]), a)
+		return -eNOSYS
+	}
+	return 0
+}
+
+// ipsecPolicy is setsockopt IP_IPSEC_POLICY or IPV6_IPSEC_POLICY, a socket's own IPsec policy of
+// one way (a struct sadb_x_policy), as measured of ICMP's datagram sockets: one shorter than its
+// header, of a length other than it says, of no way in or out or of no policy (none, discard) is
+// EINVAL, and one that bypasses IPsec EACCES to one who is not root. One that bypasses IPsec or
+// entrusts the machine's policies changes nothing: the machine has none (a PF_KEY socket, by
+// which they are made, stops), and what the socket sends and receives goes as it would without.
+// One that asks for IPsec itself stops.
+func (p *Process) ipsecPolicy(s *socket, a []uint64) int64 {
+	if a[4] < 16 {
+		return -eINVAL
+	}
+	b := p.read(a[3], 16)
+	kind, way := le.Uint16(b[4:]), b[6]
+	switch {
+	case way != 1 && way != 2, kind == 0 || kind == 1:
+		return -eINVAL
+	case kind == 4 && p.uid != 0:
+		return -eACCES
+	case uint64(le.Uint16(b))*8 != a[4]:
+		return -eINVAL
+	case kind != 3 && kind != 4:
+		p.icmpStops(s, "an IPsec policy of a socket's own that asks for IPsec", a)
 		return -eNOSYS
 	}
 	return 0
@@ -929,6 +937,7 @@ func (p *Process) icmpClosed(s *socket) {
 		ic.host = nil
 	}
 	ic.waiting = nil
+	p.m.rips = slices.DeleteFunc(p.m.rips, func(r *socket) bool { return r == s })
 }
 
 func (s *socket) icmpFiltered(filter int16) (data int64, ended bool, least int64, applies bool) {

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "raw inet 0: Operation not permitted\nraw inet 1: Operation not permitted\nraw inet 6: Operation not permitted\nraw inet 17: Operation not permitted\nraw inet 50: Operation not supported on socket\nraw inet 51: Operation not supported on socket\nraw inet 253: Operation not permitted\nraw inet 255: Operation not permitted\nraw inet6 0: Operation not permitted\nraw inet6 6: Operation not permitted\nraw inet6 17: Operation not permitted\nraw inet6 43: Operation not supported on socket\nraw inet6 44: Operation not supported on socket\nraw inet6 50: Operation not supported on socket\nraw inet6 51: Operation not supported on socket\nraw inet6 58: Operation not permitted\nraw inet6 59: Operation not permitted\nraw inet6 60: Operation not supported on socket\nraw inet6 253: Operation not permitted\nudp to a closed port: ok\nicmp datagram socket: 56 bytes, header 45 tos 0 len 36 off 0 ttl 64 p 1 sum 0000 127.0.0.1 > 127.0.0.1\n  icmp type 3 code 3 sum bad, next mtu 0\n  quoted header 45 tos 0 len 40 off 0 ttl 7 p 17 sum 0000, udp len 20 sum 0000, 28 bytes\nanother: the same\nudp6 to a closed port: ok\nicmp6 datagram socket: 68 bytes, icmp6 type 1 code 4\n  quoted version 6 payload 20 next 17 hlim 9, udp len 20 sum 0000, \"hello world\"\n  pktinfo ::1 if 1\n  hoplimit 64\n",
+  "version": "27.2.1"
+}

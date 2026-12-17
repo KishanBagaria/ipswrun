@@ -527,8 +527,11 @@ type snapICMP struct {
 	Filter6   [8]uint32
 	Waiting   []snapICMPDatagram
 	Failed    int64
-	NextID    uint16
 	PGID      uint32
+	Raw       bool
+	Proto     byte  // 0 of a datagram socket is of a snapshot from before it was kept: ICMP's or ICMPv6's
+	CksumAt   int32 // IPV6_CHECKSUM's place and one, so that none is 0
+	Flow      uint32
 }
 
 type snapUDP struct {
@@ -551,6 +554,7 @@ type snapUDP struct {
 	Local, Distant    []byte
 	Ephemeral, Older  bool
 	Sent              bool
+	Flow              uint32
 }
 
 type snapSocket struct {
@@ -3074,7 +3078,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Reuse: pr.reuse, Share: pr.share, NecpUUID: pr.necpUUID, Kept: maps.Clone(pr.kept),
 			Mcast4: m4, Mcast6: m6,
 			Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
-			Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant), Ephemeral: pr.ephemeral, Older: pr.older, Sent: pr.sent,
+			Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant), Ephemeral: pr.ephemeral, Older: pr.older, Sent: pr.sent, Flow: pr.flow,
 		}
 	case *icmp:
 		ss.ProtoKind = "icmp"
@@ -3089,7 +3093,8 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		ss.ICMP = &snapICMP{
 			Six: pr.six, Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
 			Bound: pr.bound, Local: slices.Clone(pr.local), Connected: pr.connected, Distant: slices.Clone(pr.distant),
-			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, NextID: pr.nextID, PGID: pr.pgid,
+			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, PGID: pr.pgid,
+			Raw: pr.raw, Proto: pr.proto, CksumAt: pr.cksum + 1, Flow: pr.flow,
 		}
 	case *kernControl:
 		ss.ProtoKind = "kernControl"
@@ -5913,7 +5918,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				reuse: u.Reuse, share: u.Share, necpUUID: u.NecpUUID, kept: maps.Clone(u.Kept),
 				mcast4: m4, mcast6: m6,
 				sends: u.Sends, takes: u.Takes, gives: u.Gives,
-				local: slices.Clone(u.Local), distant: slices.Clone(u.Distant), ephemeral: u.Ephemeral, older: u.Older, sent: u.Sent,
+				local: slices.Clone(u.Local), distant: slices.Clone(u.Distant), ephemeral: u.Ephemeral, older: u.Older, sent: u.Sent, flow: u.Flow,
 			}
 		}
 	case "icmp":
@@ -5929,8 +5934,15 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			s.proto = &icmp{
 				six: ic.Six, sends: ic.Sends, takes: ic.Takes, gives: ic.Gives,
 				bound: ic.Bound, local: slices.Clone(ic.Local), connected: ic.Connected, distant: slices.Clone(ic.Distant),
-				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, nextID: ic.NextID, pgid: ic.PGID,
+				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, pgid: ic.PGID,
+				raw: ic.Raw, proto: ic.Proto, cksum: ic.CksumAt - 1, flow: ic.Flow,
 			}
+			if pr := s.proto.(*icmp); !ic.Raw && ic.Proto == 0 && ic.Six {
+				pr.proto = protoICMPv6
+			} else if !ic.Raw && ic.Proto == 0 {
+				pr.proto = protoICMP
+			}
+			d.m.rips = append(d.m.rips, s)
 		}
 	case "kernControl":
 		if sk.Control != nil {
