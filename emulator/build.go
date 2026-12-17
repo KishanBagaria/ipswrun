@@ -103,7 +103,8 @@ type Run struct {
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
 	// every one), that start the build's daemon or agent on the first message,
 	// from its launchd plist. Those of alwaysOnDemand, and on macOS of macOnDemand and
-	// macIdentityOnDemand, are started so without being named.
+	// macIdentityOnDemand, are started so without being named, and those of macIdentityAtLoad as
+	// launchd loads them.
 	OnDemand []string
 	Survey   bool // answer calls nothing implements with an error instead of stopping (see Config.Survey)
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
@@ -551,12 +552,19 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	}
 	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobsByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded(), overrides)
 	// A startup pattern can select a job by label even when it has no Mach service.
+	// withIdentity is whether the jobs whose own start asks the kernel for the chip's identity or
+	// for a device are started without being named.
+	withIdentity := !cache.Platform.Embedded() && run.hasIdentity(snap) && devicesModelled(image.Device())
 	atLoad := func() ([]LoadedJob, error) {
-		if len(run.OnDemand) == 0 {
+		named := run.OnDemand
+		if withIdentity {
+			named = append(slices.Clone(named), macIdentityAtLoad...)
+		}
+		if len(named) == 0 {
 			return nil, nil
 		}
 		all, err := loaded()
-		return selectedAtLoad(all, run.OnDemand), err
+		return selectedAtLoad(all, named), err
 	}
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
@@ -581,8 +589,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	selected := slices.Clone(run.OnDemand)
 	if !cache.Platform.Embedded() {
 		selected = append(selected, macOnDemand...)
-		// Those whose own start asks the kernel for the chip's identity or for a device.
-		if run.hasIdentity(snap) && devicesModelled(image.Device()) {
+		if withIdentity {
 			selected = append(selected, macIdentityOnDemand...)
 		}
 	}
@@ -2820,11 +2827,17 @@ var macIdentityOnDemand = []string{
 	"com.apple.PowerManagement.control",
 	"com.apple.pasteboard.1",
 	"com.apple.ctkd.*",
-	"com.apple.mobile.keybagd.UserManager.xpc", // usermanagerd
+	"com.apple.mobile.keybagd*", // keybagd, and usermanagerd
 	"com.apple.secinitd",
 	"com.apple.trustd*",
 	"com.apple.mDNSResponder*",
 }
+
+// macIdentityAtLoad names, by their labels, those of them that launchd is to start as it loads
+// them (RunAtLoad) and not by the first message to them. keybagd takes messages before it has
+// made the queue it hands them to, so one that is there as it starts ends it by a signal; a Mac
+// has started it before anything sends it one.
+var macIdentityAtLoad = []string{"com.apple.mobile.keybagd"}
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.
 func plistInt(v any) (int64, bool) {
