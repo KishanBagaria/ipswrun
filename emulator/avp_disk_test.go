@@ -98,7 +98,7 @@ func TestDiskWrites(t *testing.T) {
 	want := bytes.Clone(image)
 	copy(want[diskWritesBlock-50:], bytes.Repeat([]byte{1}, 100))
 	copy(want[size-2:], []byte{2, 3})
-	for _, dirs := range [][2]string{{a, ""}, {b, a}, {b, "missing"}} {
+	for _, dirs := range [][2]string{{a, ""}, {b, a}, {b, "missing"}, {"", a}} {
 		run(dirs[0], dirs[1], func(w *diskWrites, read func([]byte, uint64) error) {
 			got := make([]byte, size)
 			if err := read(got, 0); err != nil || !bytes.Equal(got, want) {

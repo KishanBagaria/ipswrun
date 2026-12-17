@@ -41,13 +41,16 @@ func diskWritesLayout(size uint64) (bitmap, head int64) {
 	return bitmap, diskWritesHeader + bitmap
 }
 
-// openDiskWrites is the writes of a disk of size bytes kept in dir, made there anew, from base's
-// (a --data-base directory) where base has them; or in memory where dir is "".
+// openDiskWrites is the writes of a disk of size bytes kept in dir, or in memory where dir is "",
+// made anew from base's (a --data-base directory) where base has them.
 func openDiskWrites(dir, base string, size uint64) (*diskWrites, error) {
 	bitmap, head := diskWritesLayout(size)
 	w := &diskWrites{size: size, written: make([]byte, bitmap), head: head}
 	if dir == "" {
 		w.mem = map[uint64][]byte{}
+		if err := w.takeBase(base); err != nil {
+			return nil, fmt.Errorf("the disk's writes: %w", err)
+		}
 		return w, nil
 	}
 	path := filepath.Join(dir, diskWritesFile)
@@ -85,19 +88,6 @@ func (w *diskWrites) load(f *os.File) error {
 
 // create makes the file, with base's blocks where there is a base with writes of its own.
 func (w *diskWrites) create(path, base string) (*os.File, error) {
-	var from *diskWrites
-	if base != "" {
-		f, err := os.Open(filepath.Join(base, diskWritesFile))
-		if err == nil {
-			defer f.Close()
-			bitmap, head := diskWritesLayout(w.size)
-			from = &diskWrites{size: w.size, written: make([]byte, bitmap), head: head, file: f}
-			err = from.load(f)
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("the base's: %w", err)
-		}
-	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
@@ -107,25 +97,50 @@ func (w *diskWrites) create(path, base string) (*os.File, error) {
 	if err = f.Truncate(w.head + int64(w.size)); err == nil {
 		_, err = f.WriteAt(header, 0)
 	}
-	w.file = f
-	if from != nil {
-		block := make([]byte, diskWritesBlock)
-		for b := uint64(0); err == nil && b*diskWritesBlock < w.size; b++ {
-			if from.has(b) {
-				n := w.blockLen(b)
-				if err = from.get(b, block[:n]); err == nil {
-					err = w.put(b, block[:n])
-				}
-			}
-		}
+	if err == nil {
+		w.file = f
+		err = w.takeBase(base)
+		w.file = nil
 	}
-	w.file = nil
 	if err != nil {
 		f.Close()
 		os.Remove(path)
 		return nil, err
 	}
 	return f, nil
+}
+
+// takeBase writes the blocks base's writes have, where base (a --data-base directory) has any.
+func (w *diskWrites) takeBase(base string) error {
+	if base == "" {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(base, diskWritesFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the base's: %w", err)
+	}
+	defer f.Close()
+	from := &diskWrites{size: w.size, written: make([]byte, len(w.written)), head: w.head, file: f}
+	if err := from.load(f); err != nil {
+		return fmt.Errorf("the base's: %w", err)
+	}
+	block := make([]byte, diskWritesBlock)
+	for b := uint64(0); b*diskWritesBlock < w.size; b++ {
+		if !from.has(b) {
+			continue
+		}
+		n := w.blockLen(b)
+		if err := from.get(b, block[:n]); err != nil {
+			return err
+		}
+		if err := w.put(b, block[:n]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *diskWrites) has(b uint64) bool { return w.written[b/8]&(1<<(b%8)) != 0 }
