@@ -1687,6 +1687,10 @@ func (m *Machine) loggedInAt(p *Process) {
 		}
 	}
 	m.loginAudit = p.auditSessionOf()
+	if jobs := m.atLogin; len(jobs) > 0 {
+		m.atLogin = nil
+		m.load(func() ([]LoadedJob, error) { return jobs, nil })
+	}
 }
 
 // auditSessionOf is the same by a process's number: the kernel's, launchd's and one that is

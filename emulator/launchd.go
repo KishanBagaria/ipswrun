@@ -1318,9 +1318,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// LAUNCH_GLOBAL_ON_DEMAND) and no uid, the caller being the user by then, and takes an
 		// answer without an error as done, reading nothing in it. launchd moves the caller to
 		// the domain of the user at the screen and loads the agents of the Aqua session there.
-		// Here that domain is the guests' user's, whose agents start on a message.
+		// Here that domain is the guests' user's, whose agents start on a message, and those of
+		// them selected that launchd starts as it loads them start now (see Machine.load).
 		// limit(unmeasured): launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen
-		// limit(divergence): a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login
+		// limit(divergence): a login loads no agent of the Aqua session into the user's domain but those --on-demand names: those that start as they are loaded start at the login, and the rest on a message, which before the login too finds them in the user's domain
 		if request.uint("flags") == 2 && p.loginPrompt && p.uid == m.user.uid &&
 			request.uint("type") == 7 && request.uint("handle") == 0 && request.values["uid"] == nil {
 			p.loginPrompt, p.userSession = false, true

@@ -841,6 +841,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		MatchJobs:       pb.matchJobs,
 		allAtLoad:       pb.allAtLoad,
 		AtLoad:          pb.atLoad,
+		LoginWindow:     slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, "com.apple.loginwindow"); return ok }),
 		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
 		ServiceOwner:    pb.serviceOwner,
@@ -2364,6 +2365,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 					list = append(list, LoadedJob{
 						KeepAlive: keep, StartInterval: interval, calendar: calendar, waitForDemand: wait || !keep && !job.RunAtLoad,
 						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
+						Aqua:  job.agent && aquaEventAgent(job.LimitLoadToSessionType, embedded),
 						Start: func() (*Guest, error) { return guestOf(job) },
 					})
 				}

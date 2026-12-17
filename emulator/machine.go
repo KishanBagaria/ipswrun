@@ -129,6 +129,7 @@ type Machine struct {
 	calendarZone         *time.Location
 	keepAlive            map[string]LoadedJob // selected KeepAlive jobs with exit triggers by domain and label
 	loadedStarted        bool                 // whether the jobs that start as they are loaded were started
+	atLogin              []LoadedJob          // those of them that launchd loads once the user has logged in at the login window (see load)
 	legacyIdle           map[string]*Job      // submitted jobs awaiting their first StartJob
 	legacyRestarts       []*Process           // exited SubmitJob processes awaiting relaunch
 	watchPaths           bool                 // a selected launchd job needs filesystem events
@@ -364,6 +365,7 @@ type LoadedJob struct {
 	Agent         bool
 	Start         func() (*Guest, error) // resolve the selected plist, including jobs without services
 	Boot          bool                   // one a Mac has started at boot: the run's programs wait for it (see booted)
+	Aqua          bool                   // an agent of the Aqua session: loaded once a user has logged in at the login window, in a run that has one
 }
 
 // startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
@@ -417,6 +419,13 @@ func (m *Machine) load(list func() ([]LoadedJob, error)) {
 	}
 	for _, job := range jobs {
 		key := jobKey(job.Label, job.Agent)
+		// A Mac's launchd loads the agents of the Aqua session as a user logs in at the login
+		// window (create_and_switch_to_per_session_launchd, see routineLoginPrompt), after the
+		// login window has made their home: before, there is no Aqua session to load them in.
+		if job.Aqua && m.cfg.LoginWindow && m.loginAudit == 0 {
+			m.atLogin = append(m.atLogin, job)
+			continue
+		}
 		if job.Start == nil && (job.KeepAlive || job.StartInterval > 0 || job.calendar != nil) {
 			stopf("recurring job %q requires Start", job.Label)
 		}

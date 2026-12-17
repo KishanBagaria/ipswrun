@@ -350,8 +350,11 @@ type Config struct {
 	// MatchJobs selects jobs for I/O Registry and publisher launch events.
 	MatchJobs func() ([]MatchJob, error)
 	// AtLoad selects RunAtLoad, StartInterval, StartCalendarInterval and KeepAlive jobs when the first program starts.
-	AtLoad    func() ([]LoadedJob, error)
-	allAtLoad func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
+	AtLoad func() ([]LoadedJob, error)
+	// LoginWindow is whether the run has the login window (com.apple.loginwindow is selected), at
+	// which a user logs in: the agents of the Aqua session are loaded then (see Machine.load).
+	LoginWindow bool
+	allAtLoad   func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
 	// PathJobs selects jobs with PathState, QueueDirectories, WatchPaths, StartOnMount or OtherJobEnabled conditions.
 	PathJobs func() ([]PathJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
