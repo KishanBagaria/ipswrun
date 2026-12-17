@@ -310,7 +310,7 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 		if isDirFD && under(dir, dataMount) && !under(at, dir) {
 			at = m.firmlinkTarget()
 		}
-		if (isDirFD || t.mt.isPreboot()) && at != dir && under(at, dir) {
+		if (isDirFD || t.mt != nil) && at != dir && under(at, dir) {
 			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(at, dir), "/"), "/")
 			if !slices.Contains(names, name) {
 				names = append(names, name)
@@ -1870,6 +1870,9 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	if f, ok := p.cachePaths[path]; ok {
 		return target{kind: cacheFD, cache: f}, true
 	}
+	// A directory on the way to a mount is the one of the mount it is in when that has it (the
+	// home in the data volume's /Users lists the users beside it), and made up when nothing has.
+	onTheWay := slices.ContainsFunc(p.mounts, func(o mounted) bool { return o.guest != path && under(o.guest, path) })
 	for i, m := range p.mounts {
 		switch {
 		case m.isPreboot() && under(path, preboot+"/Cryptexes"):
@@ -1878,6 +1881,11 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 			rel := m.rel(path)
 			p.m.populate(&p.mounts[i], rel, materialize)
 			t := target{kind: hostFD, root: m.root, mt: &p.mounts[i], rel: rel, dataOn: m.dataOn}
+			if onTheWay {
+				if st := (syscall.Stat_t{}); hostErrno(t.statRaw(false, &st)) == -eNOENT {
+					return p.onTheWay(path), true
+				}
+			}
 			if to, last, ok := m.leadsOut(rel); ok {
 				if links >= 32 { // MAXSYMLINKS in Darwin <sys/param.h>
 					p.block(eLOOP)
@@ -1894,13 +1902,10 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 				t.leads = to // the link itself is what is named: where it leads is for whoever follows it
 			}
 			return t, true
-		case under(m.guest, path): // on the way to it
-			// A nested custom mount must not hide the backing directory.
-			if path == preboot && slices.ContainsFunc(p.mounts[i+1:], func(m mounted) bool { return m.isPreboot() }) {
-				continue
-			}
-			return p.onTheWay(path), true
 		}
+	}
+	if onTheWay {
+		return p.onTheWay(path), true
 	}
 	// Between Data's root and a firmlink target the directories belong
 	// to Data alone. Use the template's metadata, never its system inode.

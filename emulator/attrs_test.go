@@ -268,6 +268,55 @@ func TestSymlinkContainment(t *testing.T) {
 	}
 }
 
+// A directory with a mount within it (the data volume's /Users, with the home in it) is the
+// directory of the mount it is in, and lists what that has and the mount's name.
+func TestMountWithinMountListing(t *testing.T) {
+	users := t.TempDir()
+	for _, name := range []string{"Shared", "demo"} {
+		if err := os.Mkdir(filepath.Join(users, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A mount two levels within the home, where the home has no directory between them.
+	p := testMountsProcess(t, "", []Mount{{Guest: GuestHome, Host: t.TempDir()}, {Guest: GuestHome + "/work/proj", Host: t.TempDir()}, {Guest: "/Users", Host: users}})
+	list := func(dir string, want ...string) {
+		t.Helper()
+		fdn := p.doOpen(dir, 0, 0)
+		if fdn < 0 {
+			t.Fatalf("open %s: %d", dir, fdn)
+		}
+		c, errno := p.list(p.fds[uint64(fdn)])
+		if errno != 0 {
+			t.Fatalf("list %s: %d", dir, errno)
+		}
+		if !slices.Equal(c.names, want) {
+			t.Fatalf("listed %s as %v, want %v", dir, c.names, want)
+		}
+	}
+	list("/Users", ".", "..", "Shared", "demo", "emu")
+	list(GuestHome, ".", "..", "work")
+	list(GuestHome+"/work", ".", "..", "proj")
+	for _, path := range []string{GuestHome + "/work", GuestHome + "/work/proj"} {
+		if _, errno := p.statOf(path, true); errno != 0 {
+			t.Errorf("stat %s: %d", path, errno)
+		}
+	}
+
+	// A mount within Preboot's Cryptexes, which the image and dyld cache supply.
+	mt, err := prebootMount(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, q := newOverlayTestMachine(t, []Mount{mt, {Guest: preboot + "/Cryptexes/App/foo", Host: t.TempDir()}})
+	onMain(func() {
+		for _, path := range []string{preboot + "/Cryptexes", preboot + "/Cryptexes/App", preboot + "/Cryptexes/App/foo"} {
+			if _, errno := q.statOf(path, true); errno != 0 {
+				t.Errorf("stat %s: %d", path, errno)
+			}
+		}
+	})
+}
+
 // Allowed system directories list their entries instead of appearing empty.
 func TestSystemDirListing(t *testing.T) {
 	p := testMountsProcess(t, "", []Mount{{Guest: GuestHome, Host: t.TempDir()}})
