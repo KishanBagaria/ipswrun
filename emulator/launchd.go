@@ -506,10 +506,15 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// An app extension telling launchd that it is up (launch_extension_check_in_live_4UIKit,
 		// which reads nothing of the answer but that there was one): launchctl then has the
 		// job as "extension alive" (macOS 27.2, of the aerials extension in a virtual Mac). A
-		// process launchd did not start is told 135, as measured natively (macOS 27.2).
+		// process launchd did not start is told 135, and an app's own XPC service (which AppKit's
+		// open and save panel service is, of the app it is started for) is told 137, each time it
+		// asks, as measured natively (macOS 27.2, a service of type Application in an app's
+		// bundle).
 		// limit(unmeasured): launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for; what it says to a daemon or an agent of a plist's, which is no extension, was not measured and stops the run
 		bare = true
 		switch {
+		case m.extensionProcs[p] == nil && p.appClient != nil:
+			reply.set("error", int64(137))
 		case p.plist == nil:
 			reply.set("error", int64(135))
 		case m.extensionProcs[p] != nil:
