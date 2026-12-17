@@ -140,6 +140,8 @@ type socket struct {
 	// socreate records SS_PRIV at creation, before any descriptor transfers.
 	privileged bool
 	selecting  [2]bool // SB_SEL, retained past a select timeout until sowakeup
+	// restrictions are the deny flags SO_RESTRICTIONS has set (see restrict).
+	restrictions uint32
 }
 
 // XNU so_update_last_owner_locked updates the executable UUID on a
@@ -818,6 +820,34 @@ const (
 	optionDefunct        = 0x1100 // SO_DEFUNCTOK
 	optionToSend         = 0x1024 // SO_NWRITE
 )
+
+// optionRestrictions is SO_RESTRICTIONS, by which Network.framework denies a socket it makes
+// ways it is not to be used. restrictIn (SO_RESTRICT_DENY_IN) has listen refused, and
+// restrictOut (SO_RESTRICT_DENY_OUT) connect, each EPERM.
+const (
+	optionRestrictions = 0x1081
+	restrictIn         = 0x1
+	restrictOut        = 0x2
+)
+
+// restrict is setsockopt SO_RESTRICTIONS, as measured on macOS 27.2 of TCP and UDP sockets of
+// both domains and of a local stream socket (tests/kernel/sockets/restrictions.c), as XNU's
+// so_set_restrictions has it: of fewer than four bytes EINVAL, of more the first four; the
+// five deny flags there are (in, out, cellular, expensive and constrained) are added to those the
+// socket has, any other bit is let go, and none ever comes off. getsockopt says all but
+// constrained (restrictionsSaid). Cellular, expensive and constrained interfaces there are none
+// of here, so those three change nothing.
+func (p *Process) restrict(s *socket, a []uint64) int64 {
+	if a[4] < 4 {
+		return -eINVAL
+	}
+	s.restrictions |= p.u32(a[3]) & 0x1f
+	return 0
+}
+
+// restrictionsSaid is SO_RESTRICTIONS as getsockopt says it: without constrained (0x10), which
+// so_get_restrictions leaves out, as measured.
+func (s *socket) restrictionsSaid() uint32 { return s.restrictions & 0xf }
 
 // optionPeerCred is LOCAL_PEERCRED, which a local socket is asked at any level but the socket's
 // own: the source looks at the option alone, and levels 0, 6 and 12345 answer alike, as measured.

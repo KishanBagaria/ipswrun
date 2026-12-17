@@ -93,6 +93,8 @@ func (b *localBase) getsockoptCommon(p *Process, f *socketFD, a []uint64, peerCr
 		return p.writeSockOptU32(a, uint32(truth(b.reusePort))*optionShare), true
 	case optionNoSignal:
 		return p.writeSockOptU32(a, uint32(truth(f.noSigpipe))), true
+	case optionRestrictions:
+		return p.writeSockOptU32(a, f.sock.restrictionsSaid()), true
 	}
 	return 0, false
 }
@@ -106,6 +108,8 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 		return -eINVAL, true
 	}
 	switch {
+	case a[1] == levelSocket && a[2] == optionRestrictions:
+		return p.restrict(f.sock, a), true
 	case a[1] == levelSocket && a[2] == optionExtensions:
 		// SO_NP_EXTENSIONS (struct so_np_extensions: flags and which of them are meant), as
 		// measured on macOS 27.2.1 of stream and datagram sockets of the local domain
@@ -319,7 +323,12 @@ func (l *localStream) bind(p *Process, s *socket, a []uint64) int64 {
 }
 
 func (l *localStream) listen(p *Process, s *socket, a []uint64) int64 {
-	if !l.bound || (!l.lone && !s.peer.gone) {
+	switch {
+	case !l.lone && !s.peer.gone:
+		return -eINVAL
+	case s.restrictions&restrictIn != 0: // before the name is looked at (solisten), as measured
+		return -ePERM
+	case !l.bound:
 		return -eINVAL
 	}
 	l.listening, l.backlog = true, clampBacklog(int(int32(a[1])))
@@ -397,6 +406,8 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		return errno
 	case l.listening:
 		return -eOPNOTSUPP
+	case s.restrictions&restrictOut != 0: // before anything is looked for at the name (soconnectlock), as measured
+		return -ePERM
 	case !l.lone:
 		return -eISCONN
 	}

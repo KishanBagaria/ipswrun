@@ -726,6 +726,9 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	if err := streamDestination(p, a[1], size); err != 0 {
 		return err
 	}
+	if s.restrictions&restrictOut != 0 { // soconnectlock, before the association goes: as measured of a fresh socket
+		return -ePERM
+	}
 	// soconnectlocked releases the previous association after copyin
 	// succeeds but before the protocol validates the new destination.
 	if u.connected && u.host == nil {
@@ -1313,6 +1316,8 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 			return le32(u.takes), 0, true
 		case optionNoSignal:
 			return le32(uint32(truth(f.noSigpipe))), 0, true
+		case optionRestrictions:
+			return le32(f.sock.restrictionsSaid()), 0, true
 		case optionError: // said once
 			failed := u.failed
 			if u.failed = 0; failed != 0 {
@@ -1487,6 +1492,8 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		return -eINVAL
 	case boundInterfaceOption(a):
 		return p.setBoundInterface(s, a, u.six, u.mapped || u.six && !u.only && u.farOlder, u.host != nil)
+	case a[1] == levelSocket && a[2] == optionRestrictions:
+		return p.restrict(s, a)
 	case a[1] != levelSix || !u.six:
 	case a[2] == optionIPv6OldPktInfo:
 		if a[4] != 4 {

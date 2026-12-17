@@ -597,6 +597,7 @@ type snapSocket struct {
 	Told       [2]uint64
 	Privileged bool
 	Selecting  [2]bool
+	Restricted uint32
 	Flushed    bool
 	WasResized bool
 	ReceiveLow int
@@ -3001,6 +3002,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		Gone:       s.gone,
 		Told:       s.told,
 		Privileged: s.privileged, Selecting: s.selecting,
+		Restricted: s.restrictions,
 	}
 	switch pr := s.proto.(type) {
 	case *localStream:
@@ -5830,6 +5832,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	s.gone = sk.Gone
 	s.told = sk.Told
 	s.privileged, s.selecting = sk.Privileged, sk.Selecting
+	s.restrictions = sk.Restricted
 
 	switch sk.ProtoKind {
 	case "localStream":

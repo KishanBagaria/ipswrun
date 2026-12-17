@@ -220,6 +220,8 @@ func (t *tcp) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	var errno int64
 	if a[1] == levelSocket && a[2] == optionNoSignal {
 		value = uint32(truth(f.noSigpipe))
+	} else if a[1] == levelSocket && a[2] == optionRestrictions {
+		value = f.sock.restrictionsSaid()
 	} else if value, errno = p.tcpGetsockopt(f.sock, a); errno != 0 {
 		return errno
 	}
@@ -726,8 +728,13 @@ func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 		if !t.finDeaf && t.waits.IsZero() {
 			return -eINVAL
 		}
+		if s.restrictions&restrictIn != 0 { // solisten, by the source
+			return -ePERM
+		}
 		t.listening, t.backlog = true, clampBacklog(int(int32(a[1])))
 		return 0
+	case s.restrictions&restrictIn != 0: // before a port is chosen (solisten), as measured
+		return -ePERM
 	case t.host != nil:
 		p.unimplemented("listen after an external TCP connect failed before its handshake", a)
 		return -eNOSYS
@@ -791,6 +798,8 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		return -eOPNOTSUPP
 	case t.state == tcpConnecting && f.flags&flagNonblock != 0: // wherever to: as measured
 		return -eALREADY
+	case s.restrictions&restrictOut != 0: // soconnectlock, as measured of a fresh socket
+		return -ePERM
 	case t.state != tcpFresh:
 		return -eISCONN
 	}
@@ -1968,6 +1977,8 @@ func (p *Process) tcpSet(f *socketFD, a []uint64) int64 {
 		// A socket that can neither send nor receive takes none, as measured of one that has
 		// ended both ways and of one that was reset; of one refused, from the source.
 		return -eINVAL
+	case a[1] == levelSocket && a[2] == optionRestrictions:
+		return p.restrict(f.sock, a)
 	case a[1] == levelSocket && a[2] == optionOOBInline:
 		if a[4] < 4 {
 			return -eINVAL
