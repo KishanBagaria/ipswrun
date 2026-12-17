@@ -16,7 +16,8 @@ static void ask(const char *predicate, uint32_t flags) {
 	kern_return_t result = 0;
 	kern_return_t kr = kext_request(mach_host_self(), flags, (vm_offset_t)request, (mach_msg_type_number_t)strlen(request) + 1,
 	    &response, &responseLength, &log, &logLength, &result);
-	printf("%s %#x: %#x %#x response %u log %.*s\n", predicate, flags, kr, result, responseLength, logLength ? (int)logLength - 1 : 0, log ? (char *)log : "");
+	printf("%s %#x: %#x %#x response %u%s log %.*s\n", predicate, flags, kr, result, responseLength, response ? "" : " (none)",
+	    logLength ? (int)logLength - 1 : 0, log ? (char *)log : "");
 	if (response) vm_deallocate(mach_task_self(), response, responseLength);
 	if (log) vm_deallocate(mach_task_self(), log, logLength);
 }

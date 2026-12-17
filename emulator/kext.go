@@ -1621,10 +1621,12 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 	k.callDepth++
 	said := k.callNow(fn, args...)
 	k.callDepth--
-	for k.callDepth == 0 && k.runPending() {
-	}
-	if k.callDepth == 0 {
-		k.answerQuietWaits()
+	for k.callDepth == 0 {
+		for k.runPending() {
+		}
+		if !k.answerQuietWaits() {
+			break
+		}
 	}
 	return said
 }

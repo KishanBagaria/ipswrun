@@ -54,9 +54,6 @@ func (p *Process) kernelHandlesKextRequest(question string) (*kextHost, bool) {
 // OSKext::handleRequest has no name the kernel exports: it is the function that says a request
 // has no predicate.
 func (k *kextHost) handleKextRequest(p *Process, privileged bool, flags uint32, question []byte) (result uint32, response, log []byte) {
-	if k.handleRequestFn == 0 && k.kernFile != nil {
-		k.handleRequestFn = k.functionNaming(k.kernFile, "Recieved kext request from user space with no predicate.")
-	}
 	if k.handleRequestFn == 0 {
 		stopKind(StopUnimplemented, "kext host: kext_request is to be answered by the kernel, and OSKext::handleRequest (which says a request has no predicate) was not found in it")
 	}
@@ -94,14 +91,16 @@ type quietWait struct {
 }
 
 // answerQuietWaits answers the waits of programs for services that have since become quiet,
-// as the kernel wakes them when a service's busy count drops to nothing (IOService::adjustBusy):
-// it is looked at each time the kernel's code has run.
-func (k *kextHost) answerQuietWaits() {
+// as the kernel wakes them when a service's busy count drops to nothing (IOService::adjustBusy),
+// and says whether it answered any: it is looked at each time the kernel's code has run, in the
+// turn in the kexts that code had.
+func (k *kextHost) answerQuietWaits() bool {
 	if len(k.quietWaits) == 0 || k.answeringQuiet {
-		return
+		return false
 	}
 	k.answeringQuiet = true
-	defer func() { k.answeringQuiet = false }()
+	k.callDepth++
+	defer func() { k.answeringQuiet = false; k.callDepth-- }()
 	waits := k.quietWaits
 	k.quietWaits = nil
 	for i, w := range waits {
@@ -113,6 +112,7 @@ func (k *kextHost) answerQuietWaits() {
 		w.answer(migCode(0))
 		k.releaseOSObject(w.obj)
 	}
+	return len(k.quietWaits) < len(waits)
 }
 
 // endQuietWaits answers kIOReturnTimeout to the waits whose time is up at now, and says when

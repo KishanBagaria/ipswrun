@@ -4480,15 +4480,21 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 		next = earlier(next, tc.due)
 	}
 	next = earlier(next, k.endTimedWaits(now))
-	next = earlier(next, k.endQuietWaits(now))
-	if len(k.runnableThreads) > 0 && k.callDepth == 0 {
+	if k.callDepth == 0 {
+		// The threads whose waits ended run, and a service they leave quiet answers its waiters
+		// before those whose time is up now are told it is.
 		prev := k.caller
 		k.caller = nil
-		for k.runPending() {
+		for {
+			for len(k.runnableThreads) > 0 && k.runPending() {
+			}
+			if !k.answerQuietWaits() {
+				break
+			}
 		}
 		k.caller = prev
 	}
-	return next
+	return earlier(next, k.endQuietWaits(now))
 }
 
 // kpiWorkLoopEventSource is IOWorkLoop::addEventSource and removeEventSource. A command gate's
@@ -4864,7 +4870,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			p.note("  IOKit wait for %s to be quiet for %dns, which is busy (%d)", s.class, wait, state)
 			return migReply{}, false
 		}
-		p.note("  IOKit wait for %s to be quiet, which is busy (%d)", s.class, state)
+		p.note("  IOKit wait for %s to be quiet for %dns, which is busy (%d)", s.class, wait, state)
 		var deadline time.Time
 		if wait != ^uint64(0) {
 			deadline = p.m.clock.now().Add(time.Duration(wait))

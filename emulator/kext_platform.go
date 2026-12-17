@@ -405,6 +405,7 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	k.hookServiceMatching()
 	k.hookCPUEvents()
 	k.addDriversFn = k.functionNaming(kern, "IOCatalogue::addDrivers() encountered non-dictionary; bailing.\n")
+	k.handleRequestFn = k.functionNaming(kern, "Recieved kext request from user space with no predicate.")
 	k.catalogPlatformExperts()
 	k.write(global, le64(k.rootNub))
 	k.call(fn)

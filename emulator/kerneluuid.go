@@ -350,7 +350,14 @@ func (p *Process) kextRequest(body []byte, privileged bool) (migReply, bool) {
 // kextRequestReply is kext_request's reply: the response and the log, each out of line, and
 // how the request went.
 func kextRequestReply(said, logged []byte, result uint32) migReply {
-	reply := migReply{complex: true, memory: []outOfLine{{at: 24 + 4, data: said}, {at: 24 + 4 + 16, data: logged}}}
+	// An empty region is passed as none, at address 0 (ipc_kmsg_copyout_ool_descriptor).
+	reply := migReply{complex: true}
+	if len(said) > 0 {
+		reply.memory = append(reply.memory, outOfLine{at: 24 + 4, data: said})
+	}
+	if len(logged) > 0 {
+		reply.memory = append(reply.memory, outOfLine{at: 24 + 4 + 16, data: logged})
+	}
 	reply.body = append(le32(2), memoryDescriptor(len(said))...)
 	reply.body = append(reply.body, memoryDescriptor(len(logged))...)
 	reply.body = append(append(reply.body, ndr...), le32(uint32(len(said)), uint32(len(logged)), result)...)

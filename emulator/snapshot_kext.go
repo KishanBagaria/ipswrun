@@ -613,6 +613,7 @@ type kextHostSnap struct {
 	MatchHandler      uint64
 	InterestHandler   uint64
 	AddDriversFn      uint64
+	HandleRequestFn   uint64
 	PlatformIC        uint64
 	ExternalInterrupt uint64
 	CPUCallbacks      []snapKextCPUCallback
@@ -726,6 +727,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		MatchHandler:       k.matchHandler,
 		InterestHandler:    k.interestHandler,
 		AddDriversFn:       k.addDriversFn,
+		HandleRequestFn:    k.handleRequestFn,
 		PlatformIC:         k.platformIC,
 		ExternalInterrupt:  k.externalInterrupt,
 		Tpidrro:            k.tpidrro,
@@ -1116,6 +1118,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		matchHandler:       ks.MatchHandler,
 		interestHandler:    ks.InterestHandler,
 		addDriversFn:       ks.AddDriversFn,
+		handleRequestFn:    ks.HandleRequestFn,
 		platformIC:         ks.PlatformIC,
 		externalInterrupt:  ks.ExternalInterrupt,
 		tpidrro:            ks.Tpidrro,
