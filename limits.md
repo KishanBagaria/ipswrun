@@ -18,7 +18,7 @@ This page ranks the main blockers and describes where guest behavior differs fro
 
 ## What to fix first
 
-1. **Everyday tools on macOS 27.2.1.** [3 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` waits for a platform expert that stays busy and `host` needs a name server.
+1. **Everyday tools on macOS 27.2.1.** [3 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` waits for a platform expert that stays busy (the kernel holds the service root busy until `kernelmanagerd` checks in, which it does not here) and `host` needs a name server.
 2. **[Release-binary startup](#empirical-surveys).** Remaining gaps include iOS sandbox registration filters, `com.apple.network.statistics` route-dependent filters and live event reports, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
 
 ## Silent divergences and deliberate exceptions
@@ -172,7 +172,7 @@ Other sysctl differences:
   - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null/fallbacks.
   - **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; it runs only on `VirtualMac2,1` ([the I/O Registry](#the-io-registry)).
   - **`keybagd`:** On `VirtualMac2,1` with `--identity` launchd starts it as it loads it, as a Mac does at boot, but beside the run's first program rather than before it. It takes messages before it has made the queue it hands them to, so a client it serves whose message is waiting as it starts (as `applekeystored`'s was when a message started it) can end it by signal 11 in libdispatch. A guest's message can be waiting; none ended it in the runs made.
-- **Spotlight (macOS 27.2.1):** With metadata services enabled, `mds` gets a bootstrap port for `_spotlight` but cannot find `com.apple.metadata.mdbulkimport` there. On `Macmini9,1`, Disk Arbitration finds no media for root, Data or Preboot. With FSKit and CoreServices active, `mdutil -s /` still reports an unknown indexing state after five seconds and `mdfind` misses TextEdit. Wildcard activation stopped at a mount update.
+- **Spotlight (macOS 27.2.1):** With metadata services enabled, `mds` gets a bootstrap port for `_spotlight` but cannot find `com.apple.metadata.mdbulkimport` there. On `Macmini9,1`, Disk Arbitration finds no media for root, Data or Preboot. With FSKit and CoreServices active, `mdutil -s /` still reports an unknown indexing state after five seconds and `mdfind` misses TextEdit. Wildcard activation stopped at a mount update. What a Mac answers depends on its index: a macOS 27.2 virtual machine with its volumes indexed finds TextEdit by its bundle identifier and not by `mdfind -name`.
 
 ## Platforms, backends and image formats
 

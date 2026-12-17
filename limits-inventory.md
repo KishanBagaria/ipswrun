@@ -2583,7 +2583,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
-| `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks a name server, and there is none to reach: no network beyond the machine |
-| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. |
-| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start, and the run has no media but on VirtualMac with --restore-disk. |
+| `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks the name servers /etc/resolv.conf names, and the run has none: with no network there is none to reach, and with --network what the guests resolve goes by the host through mDNSResponder alone and no resolver configuration is written (no /etc/resolv.conf; scutil --dns has none) |
+| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, which the run has none of (limits.md, Spotlight); the answer depends on the Mac: a macOS 27.2 virtual machine whose volumes are indexed answers this command with nothing too, and finds TextEdit only by its bundle identifier |
+| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk, storagekitd waits for the platform expert to be quiet, which the kernel holds busy from StartIOKitMatching until kernelmanagerd checks in by kext_request; the run does not start kernelmanagerd, and started it traps on the answer to its first kext_request |
 
