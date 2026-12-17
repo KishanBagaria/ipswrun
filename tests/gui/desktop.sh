@@ -1,7 +1,10 @@
 #!/bin/bash
 # desktop.sh <runner> <cache> <out>: from nothing, a virtual Mac (VirtualMac2,1) on macOS 27.2.1
 # (26B131) with a user who logs in at its login window, typing their password there, and a
-# screenshot of the desktop they get (wallpaper, menu bar, Dock) in <out>/desktop.png.
+# screenshot of the desktop they get (wallpaper, menu bar, Dock) in <out>/desktop.png, taken once
+# the desktop has been still for 45 seconds. It fails if the menu bar is not drawn on both sides
+# (the front app's menus on the left, the clock and the other status items on the right) or a
+# process of the desktop is not running at the end or ended while the guest ran.
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
 #   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
@@ -10,9 +13,9 @@
 # Each step is one run on the same data volume, with the restore image's system disk, Preboot and
 # Data volumes under Apple's APFS driver (--restore-disk --identity). The user is demo, password
 # demo, a throwaway account inside the emulated machine. A step that fails stops the script and
-# names itself and its log. The whole takes about 7 minutes, most of it the boot, which runs for
-# 300 seconds of the machine's time and is pictured then. Needs an Apple silicon Mac (the
-# paravirtual GPU).
+# names itself and its log. The whole takes about 7 minutes, most of it the boot, which ends when
+# the desktop is pictured, at most 600 seconds of the machine's time. Needs an Apple silicon Mac
+# (the paravirtual GPU) and Go (tests/gui/menubar).
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -92,12 +95,12 @@ must() {
 	[ $status = 0 ] || fail "the guest exited $status (see $out/$step.log)"
 }
 
-# boot <timeout> [flags...] <guest...>: a run that goes on to its timeout.
+# boot <timeout> [flags...] <guest...>: a run that goes on until its input ends it.
 boot() {
 	run "$@" || true
 	case $(stopped) in
-	"ipswrun: timed out"*) ;;
-	*) fail "the run did not go on to its timeout: $(stopped) (see $out/$step.log)" ;;
+	*"stopped on trigger input: end"*) ;;
+	*) fail "the run did not go on until its input ended it: $(stopped) (see $out/$step.log)" ;;
 	esac
 }
 
@@ -126,20 +129,25 @@ step=check-password # Apple's dscl takes the password.
 must 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password
 
 # The login, the machine's first boot: the user logs in at loginwindow, and their session draws
-# the desktop. The run ends at its timeout, while the guest (a long sleep) still runs, and the
-# display is pictured then.
+# the desktop. The run ends when its input does, while the guest (a long sleep) still runs, and
+# the display is pictured then.
 step=login
 # The password is typed once the login window is up: once the display has been still for five
-# seconds (but for the password field's caret), whenever that is.
-printf '20 still 5\n21 type %s\n22 key return\n' $password >"$out/login.input"
-boot 300 "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatformHIDBridge \
+# seconds (but for the password field's caret), whenever that is. The desktop is ready once the
+# display has been still again, for 45 seconds, after the login: longer than the login window is still while the user's session starts (20 seconds was not), shorter than the clock's minute.
+printf '20 still 5\n21 type %s\n22 key return\n30 still 45\n31 end\n' $password >"$out/login.input"
+boot 600 "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatformHIDBridge \
 	--input "$out/login.input" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
 [ -s "$out/desktop.png" ] || fail "no picture (see $out/$step.log)"
-# At the timeout ipswrun lists each process and its threads: the desktop's are among them.
-for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent; do
-	grep -a -q -E "^  (threads of|in) $p (\(pid|\.[0-9]+ \(pid)" "$out/$step.log" || fail "$p was not running at the end (see $out/$step.log)"
+# ipswrun names the processes running at the end, and each that ended while the guest ran: the
+# desktop's are to be among the first and none of them among the second.
+for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent ControlCenter MenuBarAgent; do
+	grep -a -q -E "^  running: $p(\.[0-9]+)? \(pid" "$out/$step.log" || fail "$p was not running at the end (see $out/$step.log)"
+	ended=$(grep -a -m1 -E "^ipswrun: $p(\.[0-9]+)? (\(pid [0-9]+\) ended by signal|exited with status)" "$out/$step.log") || true
+	[ -z "$ended" ] || fail "${ended#ipswrun: } (see $out/$step.log)"
 done
 # The menu bar is drawn: its menus and its status items (a picture with the wallpaper and the
 # Dock and an empty bar has been seen with all of the processes above running).
 bar=$(cd "$here/../.." && go run ./tests/gui/menubar "$out/desktop.png") || fail "$bar (see $out/desktop.png)"
-echo "desktop.sh: the desktop is in $out/desktop.png" >&2
+when=$(stopped)
+echo "desktop.sh: the desktop is in $out/desktop.png, pictured at ${when##*end at }" >&2
