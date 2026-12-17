@@ -1282,6 +1282,31 @@ func (k *kextHost) objectClassName(obj uint64) string {
 }
 
 // objectEntryName returns the IORegistryEntry name of a live IOService/IORegistryEntry*, or "".
+// locationInPlane is is_io_registry_entry_get_location_in_plane: the entry's own location
+// (IORegistryEntry::getLocation) in the plane named, or in none for no name, or
+// kIOReturnNotFound where it has none.
+func (s kextService) locationInPlane(p *Process, planeName string) migReply {
+	getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
+	getLocation := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry11getLocationEPK15IORegistryPlane")
+	if getPlane == 0 || getLocation == 0 {
+		stopKind(StopUnimplemented, "kext host: IORegistryEntry::getPlane or getLocation, of which the kernel answers the location of %s, is not among its symbols", s.class)
+	}
+	prev := s.k.caller
+	s.k.caller = p
+	defer func() { s.k.caller = prev }()
+	plane := uint64(0)
+	if planeName != "" {
+		cs := s.k.allocCString(planeName)
+		plane = s.k.call(getPlane, cs)
+		s.k.free(cs)
+	}
+	at := s.k.call(getLocation, s.obj, plane)
+	if at == 0 {
+		return migCode(ioReturnNotFound)
+	}
+	return migName(s.k.cstr(at))
+}
+
 func (k *kextHost) objectEntryName(obj uint64) string {
 	if k == nil || obj == 0 {
 		return ""
@@ -5082,11 +5107,11 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		}
 		return migName(s.class), true
 	case 2854: // io_registry_entry_get_location_in_plane
-		_ = r.name()
+		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		return migCode(ioReturnNotFound), true
+		return s.locationInPlane(p, plane), true
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id
