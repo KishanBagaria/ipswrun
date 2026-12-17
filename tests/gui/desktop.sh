@@ -139,4 +139,7 @@ boot 300 "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatf
 for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent; do
 	grep -a -q -E "^  (threads of|in) $p (\(pid|\.[0-9]+ \(pid)" "$out/$step.log" || fail "$p was not running at the end (see $out/$step.log)"
 done
+# The menu bar is drawn: its menus and its status items (a picture with the wallpaper and the
+# Dock and an empty bar has been seen with all of the processes above running).
+bar=$(cd "$here/../.." && go run ./tests/gui/menubar "$out/desktop.png") || fail "$bar (see $out/desktop.png)"
 echo "desktop.sh: the desktop is in $out/desktop.png" >&2
