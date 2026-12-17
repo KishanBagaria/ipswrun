@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
-| Structured `// limit(...)` annotations | 359 |
+| Structured `// limit(...)` annotations | 360 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2352,6 +2352,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
 | `unmeasured` | [`emulator/kext_cred.go`](emulator/kext_cred.go) | kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege. |
+| `unmeasured` | [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | a major's block device is kept once its character device is removed, as bsd/kern/bsd_stubs.c has it: cdevsw_remove leaves chrtoblktab as it was, and cdevsw_add sets none, so a device a driver later adds at that major by cdevsw_add is a disk's if the one removed was; from the source, not measured |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a spin lock's word is the first of it, and its type unchecked, on macOS 11 and 12 as xnu's source for arm has them. |

@@ -277,6 +277,8 @@ var kextHandlers = map[string]kextKPIHandler{
 	// kext_devfs.go
 	"kpiDevfsMakeNode":                     kpiDevfsMakeNode,
 	"kpiDevfsMadeNode":                     kpiDevfsMadeNode,
+	"kpiCdevswAddWithBdev":                 kpiCdevswAddWithBdev,
+	"kpiCdevswAddedWithBdev":               kpiCdevswAddedWithBdev,
 	"kpiDevfsRemove":                       kpiDevfsRemove,
 	"kpiRegisterSleepWakeInterest":         kpiRegisterSleepWakeInterest,
 	"kpiRegisterPrioritySleepWakeInterest": kpiRegisterPrioritySleepWakeInterest,
@@ -622,6 +624,8 @@ type kextHostSnap struct {
 	TokenCancelFn     uint64
 	DevfsNodes        []*devfsNode
 	DevfsMade         uint64
+	CharToBlock       map[uint32]uint32
+	CdevAdded         uint64
 	PlatformIC        uint64
 	ExternalInterrupt uint64
 	CPUCallbacks      []snapKextCPUCallback
@@ -660,8 +664,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		// limit(snapshot): a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk)
 		return nil, fmt.Errorf("cannot snapshot kextHost while a kext has a file open or a buffer out")
 	}
-	if len(k.devfsMakings) != 0 {
-		return nil, fmt.Errorf("cannot snapshot kextHost while a device node is being made")
+	if len(k.devfsMakings) != 0 || len(k.cdevAddings) != 0 {
+		return nil, fmt.Errorf("cannot snapshot kextHost while a device node or a device is being made")
 	}
 	if len(k.quietWaits) != 0 {
 		// limit(snapshot): a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot
@@ -742,6 +746,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		TokenCancelFn:      k.tokenCancelFn,
 		DevfsNodes:         cloneDevfsNodes(k.devfsNodes),
 		DevfsMade:          k.devfsMade,
+		CharToBlock:        maps.Clone(k.charToBlock),
+		CdevAdded:          k.cdevAdded,
 		PlatformIC:         k.platformIC,
 		ExternalInterrupt:  k.externalInterrupt,
 		Tpidrro:            k.tpidrro,
@@ -1136,6 +1142,8 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		tokenCancelFn:      ks.TokenCancelFn,
 		devfsNodes:         cloneDevfsNodes(ks.DevfsNodes),
 		devfsMade:          ks.DevfsMade,
+		charToBlock:        maps.Clone(ks.CharToBlock),
+		cdevAdded:          ks.CdevAdded,
 		platformIC:         ks.PlatformIC,
 		externalInterrupt:  ks.ExternalInterrupt,
 		tpidrro:            ks.Tpidrro,

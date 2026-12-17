@@ -193,6 +193,9 @@ type kextHost struct {
 	devfsNodes        []*devfsNode            // the nodes the kernel's drivers made in its devfs (kext_devfs.go)
 	devfsMakings      map[uint64]devfsMaking  // devfs_make_node calls not yet returned, by their stack
 	devfsMade         uint64                  // where devfs_make_node returns to (kpiDevfsMadeNode)
+	charToBlock       map[uint32]uint32       // the block device of a character device's major, as cdevsw_add_with_bdev set it (the kernel's chrtoblktab)
+	cdevAddings       map[uint64]cdevAdding   // cdevsw_add_with_bdev calls not yet returned, by their stack
+	cdevAdded         uint64                  // where cdevsw_add_with_bdev returns to (kpiCdevswAddedWithBdev)
 	contexts          map[uint64]*kextContext // the file contexts kexts hold (kext_vnodes.go)
 	contextNext       uint64
 	kernelCtx         uint64              // vfs_context_kernel, the kernel's own

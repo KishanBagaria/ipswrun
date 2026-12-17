@@ -1,6 +1,8 @@
 // A disk's device nodes, /dev/disk0 and /dev/rdisk0, as root and then as a user: what stat says
 // of them, what the disk's driver answers of its size and kind, a read of its raw node, and who
-// may open them (one not of the group operator, as root is, may not). It only reads. It prints
+// may open them (one not of the group operator, as root is, may not), and that /dev/null, of
+// the kernel's mem device, whose entry in the character switch says it is a disk (D_DISK), is
+// none: it takes what is written to it. It only reads disks. It prints
 // the same natively on a Mac as under ipswrun with --restore-disk (whose disk0 is of another size,
 // which is not printed).
 #include <errno.h>
@@ -69,6 +71,10 @@ static void asked(const char *path) {
 }
 
 int main(void) {
+	int null = open("/dev/null", O_WRONLY);
+	printf("/dev/null: open to write %s", said(null));
+	printf(", write %s\n", said(write(null, "", 1)));
+	close(null);
 	described("/dev/disk0");
 	described("/dev/rdisk0");
 	asked("/dev/disk0");

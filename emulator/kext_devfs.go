@@ -35,6 +35,56 @@ func (k *kextHost) hookDevfs() {
 	k.patchSymbol("_devfs_make_node", kpiDevfsMakeNode)
 	k.patchSymbol("_devfs_remove", kpiDevfsRemove)
 	k.devfsMade = k.allocStub("_devfs_make_node_returned", kpiDevfsMadeNode)
+	if k.patchSymbol("_cdevsw_add_with_bdev", kpiCdevswAddWithBdev) {
+		k.cdevAdded = k.allocStub("_cdevsw_add_with_bdev_returned", kpiCdevswAddedWithBdev)
+	}
+}
+
+// cdevAdding is a cdevsw_add_with_bdev that has not yet returned: the block device it was given
+// and where it returns to.
+type cdevAdding struct {
+	bdev int32
+	lr   uint64
+}
+
+// kpiCdevswAddWithBdev is cdevsw_add_with_bdev(index, csw, bdev), with which a disk's driver
+// adds its character device and says which block device it is (chrtoblk_set): the kernel's own
+// adds it, and the host keeps the pair once the kernel gives back the major it added it at (see
+// kpiCdevswAddedWithBdev).
+func kpiCdevswAddWithBdev(k *kextHost) {
+	sp := k.uc.reg(regSP)
+	if k.cdevAddings == nil {
+		k.cdevAddings = map[uint64]cdevAdding{}
+	}
+	k.cdevAddings[sp] = cdevAdding{bdev: int32(k.x(2)), lr: k.uc.reg(regLR)}
+	k.uc.setReg(regLR, k.cdevAdded)
+	k.passThrough = true
+}
+
+// kpiCdevswAddedWithBdev is where cdevsw_add_with_bdev returns to: the major it added the
+// character device at, whose block device is then the one it was given (NODEV, -1, being none),
+// or a failure, which sets nothing that is kept.
+//
+// limit(unmeasured): a major's block device is kept once its character device is removed, as bsd/kern/bsd_stubs.c has it: cdevsw_remove leaves chrtoblktab as it was, and cdevsw_add sets none, so a device a driver later adds at that major by cdevsw_add is a disk's if the one removed was; from the source, not measured
+func kpiCdevswAddedWithBdev(k *kextHost) {
+	sp := k.uc.reg(regSP)
+	c, ok := k.cdevAddings[sp]
+	if !ok {
+		stopf("kext host: cdevsw_add_with_bdev returned to a stack it was not called on (%#x)\n%s", sp, k.backtrace())
+	}
+	delete(k.cdevAddings, sp)
+	if major := int32(k.x(0)); major >= 0 {
+		if k.charToBlock == nil {
+			k.charToBlock = map[uint32]uint32{}
+		}
+		if c.bdev < 0 {
+			delete(k.charToBlock, uint32(major))
+		} else {
+			k.charToBlock[uint32(major)] = uint32(c.bdev)
+		}
+	}
+	k.uc.setReg(regLR, c.lr)
+	k.resumeAt = c.lr
 }
 
 // kpiDevfsMakeNode is devfs_make_node(dev, chrblk, uid, gid, perms, fmt, ...): the kernel's own
@@ -87,8 +137,8 @@ func kpiDevfsRemove(k *kextHost) {
 	k.passThrough = true
 }
 
-// diskNode is the node /dev/<name> of a disk, or nil: one whose device's switch entry says it
-// is a disk (D_DISK), as IOMediaBSDClient's are.
+// diskNode is the node /dev/<name> of a disk, or nil: one isDisk says is a disk's, as
+// IOMediaBSDClient's are.
 //
 // limit(divergence): of the kernel's device nodes the guest's /dev has those of disks alone; the others the kernel makes (console, klog, oslog and the drivers' own) are not there, and /dev/null, zero, random, urandom, tty and the terminals are answered by the host
 func (k *kextHost) diskNode(name string) *devfsNode {
@@ -111,10 +161,20 @@ func (k *kextHost) diskNodeNames() []string {
 	return names
 }
 
-// isDisk is whether a node's device switch entry has the type of a disk (d_type, D_DISK).
+// isDisk is whether a node is a disk's, as the kernel's isdisk says: a block device whose entry
+// in the block device switch has the type of a disk (d_type, D_DISK), or a character device
+// that is such a block device (chrtoblk). The kernel's own isdisk is not asked: of a character
+// device it indexes the block switch by the whole device number chrtoblk gives back rather than
+// its major, as the source has it and as the kernel of macOS 27.2.1 does (an access far past the
+// table), and the kernel's mem device (/dev/null and /dev/zero) is D_DISK in its character switch
+// and no block device.
 func (k *kextHost) isDisk(n *devfsNode) bool {
 	const dDisk = 2
-	return k.deviceType(n.Dev, n.Block) == dDisk
+	if n.Block {
+		return k.deviceType(n.Dev, true) == dDisk
+	}
+	block, ok := k.charToBlock[n.Dev>>24]
+	return ok && k.deviceType(block<<24, true) == dDisk
 }
 
 // formatVarargs is what the kernel's own vsnprintf makes of a format and the arguments that
