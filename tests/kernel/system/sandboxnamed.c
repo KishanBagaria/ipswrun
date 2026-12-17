@@ -70,10 +70,15 @@ static void call(const char *what, const char *class, uint64_t kind, const char 
 		shape(what, room);
 }
 
-static char *issued(uint64_t kind, uint64_t flags, uint64_t pid, uint64_t version) {
+// issue is a token the call itself gives, or none.
+static char *issue(const char *class, uint64_t kind, const char *name, uint64_t flags, uint64_t pid, uint64_t version) {
 	memset(room, 0, sizeof room);
-	uint64_t a[7] = {(uint64_t) "x.y", kind, kind == 0 ? (uint64_t) "/private/tmp" : (uint64_t) "com.apple.x", flags, (uint64_t)room, pid, version};
+	uint64_t a[7] = {(uint64_t)class, kind, (uint64_t)name, flags, (uint64_t)room, pid, version};
 	return __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
+}
+
+static char *issued(uint64_t kind, uint64_t flags, uint64_t pid, uint64_t version) {
+	return issue("x.y", kind, kind == 0 ? "/private/tmp" : "com.apple.x", flags, pid, version);
 }
 
 static void take(const char *what, const char *token) {
@@ -192,15 +197,8 @@ int main(int argc, char **argv) {
 	issue_all();
 	char *prefixed[] = {issued(1, 4, 0, 0), issued(1, 0x30004, self_pid, self_version), issued(3, 4, 0, 0)};
 	char *unclassed = issued(0, 0x40, 0, 0), *same_iokit = issued(2, 0, 0, 0);
-	memset(room, 0, sizeof room);
-	uint64_t a[7] = {(uint64_t) "x.z", 0, (uint64_t) "/private/tmp", 0, (uint64_t)room, 0, 0};
-	char *other_class = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
-	a[0] = (uint64_t) "x.y", a[1] = 1, a[2] = (uint64_t) "com.apple.X";
-	char *other_name = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
-	a[0] = (uint64_t) "a;", a[2] = (uint64_t) "b";
-	char *semicolon_class = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
-	a[0] = (uint64_t) "a", a[2] = (uint64_t) ";b";
-	char *semicolon_name = __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(room);
+	char *other_class = issue("x.z", 0, "/private/tmp", 0, 0, 0), *other_name = issue("x.y", 1, "com.apple.X", 0, 0, 0);
+	char *semicolon_class = issue("a;", 1, "b", 0, 0, 0), *semicolon_name = issue("a", 1, ";b", 0, 0, 0);
 	take_all("a process that is not confined");
 	take("a generic one with the flag 4", prefixed[2]);
 	let_go(1);
@@ -210,24 +208,19 @@ int main(int argc, char **argv) {
 		_exit(0);
 	}
 	waitpid(child, NULL, 0);
-	child = fork();
-	if (!child) {
-		issue_all();
-		char *args[] = {argv[0], "not confined", tokens[0][1], tokens[1][1], tokens[2][1], tokens[3][1], NULL};
-		execv(argv[0], args);
-		_exit(9);
+	for (int confined = 0; confined < 2; confined++) { // a process that becomes another program, with tokens for itself
+		child = fork();
+		if (!child) {
+			issue_all();
+			char *error = NULL;
+			if (confined)
+				sandbox_init("(version 1)(allow default)", 0, &error);
+			char *args[] = {argv[0], confined ? "confined" : "not confined", tokens[0][1], tokens[1][1], tokens[2][1], tokens[3][1], NULL};
+			execv(argv[0], args);
+			_exit(9);
+		}
+		waitpid(child, NULL, 0);
 	}
-	waitpid(child, NULL, 0);
-	child = fork();
-	if (!child) {
-		issue_all();
-		char *error = NULL;
-		sandbox_init("(version 1)(allow default)", 0, &error);
-		char *args[] = {argv[0], "confined", tokens[0][1], tokens[1][1], tokens[2][1], tokens[3][1], NULL};
-		execv(argv[0], args);
-		_exit(9);
-	}
-	waitpid(child, NULL, 0);
 	child = fork();
 	if (!child) {
 		char *error = NULL;
