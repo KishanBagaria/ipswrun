@@ -909,7 +909,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return -eNOSYS
 	case len(to) == 0 && u.connected:
 		p.m.nstatDatagram(s, nil, len(data))
-		p.udpUnreachable(u, data, port, older, u.service(), u.hops())
+		p.udpUnreachable(u, data, port, older)
 		u.failed = eCONNREFUSED
 		// limit(unmeasured): XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams.
 		s.networkWake(p.m, true, true)
@@ -917,7 +917,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return int64(len(data))
 	case len(to) == 0:
 		p.m.nstatDatagram(s, nil, len(data))
-		p.udpUnreachable(u, data, port, older, u.service(), u.hops())
+		p.udpUnreachable(u, data, port, older)
 		return int64(len(data))
 	}
 	r := to[0]

@@ -65,13 +65,6 @@ func randomBits(n uint) uint32 {
 	return binary.BigEndian.Uint32(b[:]) & (1<<n - 1)
 }
 
-func sockaddr4(ip [4]byte) []byte {
-	b := make([]byte, 16)
-	b[0], b[1] = 16, domainInternet
-	copy(b[4:8], ip[:])
-	return b
-}
-
 func sockaddr6(ip [16]byte) []byte {
 	b := make([]byte, 28)
 	b[0], b[1] = 28, domainSix
@@ -105,8 +98,16 @@ func pseudo4(src, dst [4]byte, proto byte, n int) []byte {
 }
 
 func pseudo6(src, dst [16]byte, next byte, n int) []byte {
-	b := append(append(append([]byte(nil), src[:]...), dst[:]...), byte(n>>24), byte(n>>16), byte(n>>8), byte(n), 0, 0, 0, next)
-	return b
+	return append(append(append([]byte(nil), src[:]...), dst[:]...), byte(n>>24), byte(n>>16), byte(n>>8), byte(n), 0, 0, 0, next)
+}
+
+// chosenFlow is a socket's IPv6 flow label with 1<<31, chosen at its first send and kept after
+// (net.inet6.ip6.auto_flowlabel, 1 as measured).
+func chosenFlow(flow *uint32) uint32 {
+	if *flow == 0 {
+		*flow = 1<<31 | randomBits(20)
+	}
+	return *flow
 }
 
 // asReceived4 is an IPv4 packet in the network's order as ip_input leaves it for a raw socket:
@@ -122,9 +123,11 @@ func asReceived4(pkt []byte) []byte {
 // ripInput4 is rip_input: a packet that came by loopback goes to every raw socket of the older
 // domain of its protocol or of none, bound to its destination or to nothing, and connected to its
 // source or to nobody, each of which receives all of it, its header as ip_input leaves it. ICMP's
-// datagram sockets are among them, as measured: two of them both receive the one error.
+// datagram sockets are among them, as measured: two of them both receive the one error. What
+// they are handed is theirs, and only read, so they share it.
 func (p *Process) ripInput4(pkt []byte) {
 	src, dst := [4]byte(pkt[12:16]), [4]byte(pkt[16:20])
+	from := inetAddress(src[:]...)
 	for _, s := range p.m.rips {
 		ic := s.icmpProto()
 		switch {
@@ -135,7 +138,7 @@ func (p *Process) ripInput4(pkt []byte) {
 		case ic.connected && [4]byte(ic.distant[4:8]) != src:
 			continue
 		}
-		p.ripAppend(s, icmpDatagram{data: slices.Clone(pkt), from: sockaddr4(src)}, uint32(pkt[8]), uint32(pkt[1]))
+		p.ripAppend(s, icmpDatagram{data: pkt, from: from}, uint32(pkt[8]), uint32(pkt[1]))
 	}
 }
 
@@ -144,7 +147,7 @@ func (p *Process) ripInput4(pkt []byte) {
 // it is filtered from), bound to its destination or to nothing and connected to its source or to
 // nobody, without its IPv6 header. Whether any took it is said.
 func (p *Process) ripInput6(next byte, src, dst [16]byte, payload []byte, hops, class uint32) bool {
-	taken := false
+	taken, from := false, sockaddr6(src)
 	for _, s := range p.m.rips {
 		ic := s.icmpProto()
 		switch {
@@ -162,7 +165,7 @@ func (p *Process) ripInput6(next byte, src, dst [16]byte, payload []byte, hops, 
 			continue // a socket told to have a checksum at a place has what does not sum there dropped
 		}
 		taken = true
-		p.ripAppend(s, icmpDatagram{data: slices.Clone(payload), from: sockaddr6(src)}, hops, class)
+		p.ripAppend(s, icmpDatagram{data: payload, from: from}, hops, class)
 	}
 	return taken
 }
@@ -313,6 +316,18 @@ func (p *Process) answerHome4(answer []byte) bool {
 	return to == loopback4
 }
 
+// header4 is an IPv4 header of a packet of so much payload, as ip_output makes one: a random
+// identification (ip_randomid), no fragment field, and the checksum left to lo0.
+func header4(tos, ttl, proto byte, n int, src, dst [4]byte) []byte {
+	b := make([]byte, 20, 20+n)
+	b[0], b[1], b[8], b[9] = 0x45, tos, ttl, proto
+	binary.BigEndian.PutUint16(b[2:], uint16(20+n))
+	binary.BigEndian.PutUint16(b[4:], uint16(randomBits(16)))
+	copy(b[12:16], src[:])
+	copy(b[16:20], dst[:])
+	return b
+}
+
 // header6 is an IPv6 header of a packet of so much payload.
 func header6(class, flow uint32, n int, next byte, hops uint32, src, dst [16]byte) []byte {
 	b := make([]byte, 40, 40+n)
@@ -398,7 +413,7 @@ func (p *Process) icmp6Error(pkt []byte, kind, code byte, word uint32) {
 
 // rawSend4 is rip_output of a raw socket of the older domain to 127.0.0.1: the header it is
 // given (IP_HDRINCL) or the one it is made, and what the machine does with what it receives.
-func (p *Process) rawSend4(ic *icmp, data []byte, tos byte) int64 {
+func (p *Process) rawSend4(ic *icmp, data []byte) int64 {
 	var pkt []byte
 	if ic.kept[[2]uint64{0, optionIPHdrIncl}] != 0 {
 		if len(data) > ipMaxPacket {
@@ -429,17 +444,11 @@ func (p *Process) rawSend4(ic *icmp, data []byte, tos byte) int64 {
 		if len(data)+20 > ipMaxPacket {
 			return -eMSGSIZE
 		}
-		pkt = make([]byte, 20, 20+len(data))
-		pkt[0], pkt[1], pkt[8], pkt[9] = 0x45, tos, byte(ic.kept[[2]uint64{0, 4}]), ic.proto
-		binary.BigEndian.PutUint16(pkt[2:], uint16(20+len(data)))
-		binary.BigEndian.PutUint16(pkt[4:], uint16(randomBits(16)))
 		src := loopback4
 		if len(ic.local) >= 8 && [4]byte(ic.local[4:8]) != [4]byte{} {
 			src = [4]byte(ic.local[4:8])
 		}
-		copy(pkt[12:16], src[:])
-		copy(pkt[16:20], loopback4[:])
-		pkt = append(pkt, data...)
+		pkt = append(header4(byte(ic.kept[[2]uint64{0, 3}]), byte(ic.kept[[2]uint64{0, 4}]), ic.proto, len(data), src, loopback4), data...)
 	}
 	pkt[10], pkt[11] = 0, 0 // ip_output clears it, and lo0 leaves it to be made by nobody (measured: quoted as 0)
 	if len(pkt) > loopbackMTU {
@@ -478,14 +487,11 @@ func (p *Process) rawSend6(ic *icmp, data []byte, hops, class uint32) int64 {
 		p.unimplemented("a raw IPv6 packet larger than the loopback interface's MTU, which is fragmented", []uint64{uint64(len(data))})
 		return -eNOSYS
 	}
-	if ic.flow == 0 { // net.inet6.ip6.auto_flowlabel (1, as measured): one chosen at its first send, which it keeps
-		ic.flow = 1<<31 | randomBits(20)
-	}
 	src := loopback6
 	if len(ic.local) >= 24 && [16]byte(ic.local[8:24]) != [16]byte{} {
 		src = [16]byte(ic.local[8:24])
 	}
-	pkt := append(header6(class, ic.flow, len(data), ic.proto, hops, src, loopback6), data...)
+	pkt := append(header6(class, chosenFlow(&ic.flow), len(data), ic.proto, hops, src, loopback6), data...)
 	if off >= 0 {
 		body := pkt[40:]
 		body[off], body[off+1] = 0, 0
@@ -498,27 +504,22 @@ func (p *Process) rawSend6(ic *icmp, data []byte, hops, class uint32) int64 {
 // udpUnreachable is the ICMP a UDP datagram a socket sent over loopback to a port nobody has
 // brings (udp_input, udp6_input): the datagram as its kernel sent it, its checksum 0 (as
 // measured of what is quoted), is answered as one a raw socket sent is.
-func (p *Process) udpUnreachable(u *udp, data []byte, port uint16, older bool, service, hops uint32) {
+// Only as much of the datagram is made as the error quotes.
+func (p *Process) udpUnreachable(u *udp, data []byte, port uint16, older bool) {
 	if len(p.m.rips) == 0 {
 		return
 	}
-	udp := make([]byte, 8, 8+len(data))
+	n := 8 + len(data)
+	udp := make([]byte, 8, n)
 	binary.BigEndian.PutUint16(udp, u.port)
 	binary.BigEndian.PutUint16(udp[2:], port)
-	binary.BigEndian.PutUint16(udp[4:], uint16(8+len(data)))
-	udp = append(udp, data...)
+	binary.BigEndian.PutUint16(udp[4:], uint16(n))
 	if older {
-		hdr := make([]byte, 20)
-		hdr[0], hdr[1], hdr[8], hdr[9] = 0x45, byte(service), byte(hops), protoUDP
-		binary.BigEndian.PutUint16(hdr[2:], uint16(20+len(udp)))
-		binary.BigEndian.PutUint16(hdr[4:], uint16(randomBits(16)))
-		copy(hdr[12:16], loopback4[:])
-		copy(hdr[16:20], loopback4[:])
-		p.icmpUnreachable4(append(hdr, udp...), 3)
+		p.icmpUnreachable4(append(header4(byte(u.service()), byte(u.hops()), protoUDP, n, loopback4, loopback4), udp...), 3)
 		return
 	}
-	if u.flow == 0 { // as a raw socket's, kept from the first (measured: the one quoted)
-		u.flow = 1<<31 | randomBits(20)
-	}
-	p.icmp6Error(append(header6(service, u.flow, len(udp), protoUDP, hops, loopback6, loopback6), udp...), 1, 4, 0)
+	// As a raw socket's, its flow label is kept from the first (measured: the one quoted).
+	pkt := header6(u.service(), chosenFlow(&u.flow), n, protoUDP, u.hops(), loopback6, loopback6)
+	pkt = append(append(pkt, udp...), data[:min(len(data), icmp6MostSaid-len(pkt)-8)]...)
+	p.icmp6Error(pkt, 1, 4, 0)
 }

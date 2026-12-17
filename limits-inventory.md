@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 786 sites across 131 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 785 sites across 131 files |
 | Structured `// limit(...)` annotations | 321 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
@@ -94,7 +94,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
-| [`emulator/icmp.go`](emulator/icmp.go) | 2 | unimplemented |
+| [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 6 | unimplemented |
@@ -635,12 +635,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/icmp.go</code> (2)</summary>
+<summary><code>emulator/icmp.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.icmpStops` | `unimplemented` | <what> of a raw Internet socket |
-| `Process.icmpStops` | `unimplemented` | <what> of an ICMP datagram socket, which was not measured |
+| `Process.icmpStops` | `unimplemented` | <what><of> |
 
 </details>
 

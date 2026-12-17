@@ -71,11 +71,8 @@ func (p *Process) icmpSocket(six, raw bool, proto byte) int64 {
 		sends: icmpDefaultBuf,
 		takes: icmpDefaultBuf,
 		// IP_TTL, IPV6_USE_MIN_MTU and IPV6_UNICAST_HOPS: 64, -1 and -1, as measured.
-		kept: map[[2]uint64]uint32{{0, 4}: 64, {levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF, {levelSix, 4}: 0xFFFFFFFF},
-		filter6: [8]uint32{
-			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-		},
+		kept:    map[[2]uint64]uint32{{0, 4}: 64, {levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF, {levelSix, 4}: 0xFFFFFFFF},
+		filter6: passAll6,
 	}
 	s := &socket{proto: ic, pair: &socketPair{id: p.m.pipes}}
 	p.m.rips = append(p.m.rips, s)
@@ -83,11 +80,11 @@ func (p *Process) icmpSocket(six, raw bool, proto byte) int64 {
 }
 
 func (p *Process) icmpStops(s *socket, what string, a []uint64) bool {
-	if s != nil && s.icmpProto().raw {
-		p.unimplemented(what+" of a raw Internet socket", a)
-	} else {
-		p.unimplemented(what+" of an ICMP datagram socket, which was not measured", a)
+	of := " of an ICMP datagram socket, which was not measured"
+	if s.icmpProto().raw {
+		of = " of a raw Internet socket"
 	}
+	p.unimplemented(what+of, a)
 	return true
 }
 
@@ -176,45 +173,8 @@ func (ic *icmp) name() []byte {
 	return b
 }
 
-func icmpChecksum(b []byte) uint16 {
-	var sum uint32
-	for i := 0; i+1 < len(b); i += 2 {
-		sum += uint32(b[i])<<8 | uint32(b[i+1])
-	}
-	if len(b)%2 == 1 {
-		sum += uint32(b[len(b)-1]) << 8
-	}
-	for sum>>16 != 0 {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-	return ^uint16(sum)
-}
-
-func icmp6Checksum(src, dst [16]byte, payload []byte) uint16 {
-	var sum uint32
-	addBytes := func(b []byte) {
-		for i := 0; i+1 < len(b); i += 2 {
-			sum += uint32(b[i])<<8 | uint32(b[i+1])
-		}
-		if len(b)%2 == 1 {
-			sum += uint32(b[len(b)-1]) << 8
-		}
-	}
-	addBytes(src[:])
-	addBytes(dst[:])
-	var pseudo [8]byte
-	pseudo[0] = byte(len(payload) >> 24)
-	pseudo[1] = byte(len(payload) >> 16)
-	pseudo[2] = byte(len(payload) >> 8)
-	pseudo[3] = byte(len(payload))
-	pseudo[7] = protoICMPv6
-	addBytes(pseudo[:])
-	addBytes(payload)
-	for sum>>16 != 0 {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-	return ^uint16(sum)
-}
+// passAll6 is an ICMP6_FILTER that lets every type through, a socket's from the start.
+var passAll6 = [8]uint32{0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff}
 
 func (ic *icmp) filter6Passes(typ byte) bool {
 	return (ic.filter6[typ>>5] & (1 << (typ & 31))) != 0
@@ -460,8 +420,8 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 	} else {
 		return -eDESTADDRREQ
 	}
-	loopback := !ic.six && [4]byte(dst[4:8]) == [4]byte{127, 0, 0, 1} ||
-		ic.six && [16]byte(dst[8:24]) == [16]byte{15: 1} && le.Uint32(dst[24:]) == 0
+	loopback := !ic.six && [4]byte(dst[4:8]) == loopback4 ||
+		ic.six && [16]byte(dst[8:24]) == loopback6 && le.Uint32(dst[24:]) == 0
 	hops := ic.kept[[2]uint64{levelSix, 4}]
 	if hasHops {
 		hops = hopsOverride
@@ -492,7 +452,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 		case ic.six:
 			return p.rawSend6(ic, data, hops, class)
 		}
-		return p.rawSend4(ic, data, byte(ic.kept[[2]uint64{0, 3}]))
+		return p.rawSend4(ic, data)
 	}
 	if !loopback && flags&^messageDontWait != 0 {
 		p.icmpStops(s, "outbound send with flags", []uint64{flags})
@@ -515,7 +475,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 				p.icmpStops(s, "a send with a header of its own (IP_HDRINCL)", nil)
 				return -eNOSYS
 			}
-			return p.rawSend4(ic, data, byte(ic.kept[[2]uint64{0, 3}]))
+			return p.rawSend4(ic, data)
 		}
 		if !p.m.cfg.Network {
 			return -eNETUNREACH
@@ -752,7 +712,7 @@ func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		case !ic.six:
 			return -eINVAL
 		case a[4] == 0:
-			ic.filter6 = [8]uint32{0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff}
+			ic.filter6 = passAll6
 			return 0
 		case a[4] != 32:
 			return -eMSGSIZE

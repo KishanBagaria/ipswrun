@@ -97,7 +97,7 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 		ext[0], ext[1], ext[4], ext[5], ext[6], ext[7] = 16, domainInternet, 1, 1, 1, 1
 		p.write(saAddr+32, ext)
 		echo := append([]byte{8, 0, 0, 0, 0x12, 0x34, 0x00, 0x07}, []byte("hello-ping")...)
-		cs := icmpChecksum(echo)
+		cs := inetSum(echo)
 		echo[2], echo[3] = byte(cs>>8), byte(cs)
 		p.write(pktAddr, echo)
 		if r := sysSendto(p, []uint64{uint64(s), pktAddr, uint64(len(echo)), 0, saAddr + 32, 16}); r != -eNETUNREACH {
@@ -142,8 +142,8 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 		if reply[0] != 0 || reply[1] != 0 || reply[4] != 0x12 || reply[5] != 0x34 || reply[6] != 0x00 || reply[7] != 0x07 || !bytes.Equal(reply[8:], []byte("hello-ping")) {
 			t.Errorf("unexpected ICMP reply: %x", reply)
 		}
-		if icmpChecksum(reply) != 0 {
-			t.Errorf("ICMP reply checksum invalid: %#x", icmpChecksum(reply))
+		if inetSum(reply) != 0 {
+			t.Errorf("ICMP reply checksum invalid: %#x", inetSum(reply))
 		}
 		// Check cmsgs: SO_TIMESTAMP_MONOTONIC (20) + IP_RECVIF (32) + IP_RECVTTL (16 padded) = 68.
 		clen := p.u32(msgAddr + 40)
@@ -196,7 +196,7 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 		}
 		ts := make([]byte, 20)
 		ts[0], ts[4], ts[5] = 13, 0xaa, 0xbb
-		tsum := icmpChecksum(ts)
+		tsum := inetSum(ts)
 		ts[2], ts[3] = byte(tsum>>8), byte(tsum)
 		p.write(pktAddr, ts)
 		if r := sysSendto(p, []uint64{uint64(s), pktAddr, 20, 0, 0, 0}); r != 20 {
@@ -374,7 +374,7 @@ func TestICMPv6LoopbackFilterAndCmsgs(t *testing.T) {
 			t.Errorf("unexpected ICMPv6 reply: %x", reply)
 		}
 		loopAddr := [16]byte{15: 1}
-		if icmp6Checksum(loopAddr, loopAddr, reply) != 0 {
+		if inetSum(pseudo6(loopAddr, loopAddr, protoICMPv6, len(reply)), reply) != 0 {
 			t.Errorf("ICMPv6 reply checksum invalid")
 		}
 		clen := p.u32(msgAddr + 40)
