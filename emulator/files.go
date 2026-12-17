@@ -2036,13 +2036,12 @@ func statBuf(i fileInfo, owner user) []byte {
 		}
 	}
 	le.PutUint32(b[112:], volumeBlockSize)
-	if i.dev == devfsID && i.mode&syscall.S_IFMT == syscall.S_IFCHR {
+	if kind := i.mode & syscall.S_IFMT; i.dev == devfsID && (kind == syscall.S_IFCHR || kind == syscall.S_IFBLK) {
 		le.PutUint32(b[24:], i.rdev)
 		le.PutUint32(b[112:], 65536) // devfs_getattr: MAXPHYSIO
-	}
-	if i.dev == devfsID && i.mode&syscall.S_IFMT == syscall.S_IFBLK {
-		le.PutUint32(b[24:], i.rdev)
-		le.PutUint32(b[112:], 2048) // devfs_getattr: BLKDEV_IOSIZE
+		if kind == syscall.S_IFBLK {
+			le.PutUint32(b[112:], 2048) // BLKDEV_IOSIZE
+		}
 	}
 	le.PutUint32(b[116:], i.flags)
 	return b
@@ -5059,10 +5058,11 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			kind = syscall.DT_LNK
 		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
 			kind = 0 // as measured
-		} else if n := p.diskNodeNamed(child); next >= 2 && pathpkg.Clean(b.path) == "/dev" && n != nil && n.Block {
-			kind = syscall.DT_BLK
 		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" {
 			kind = syscall.DT_CHR
+			if n := p.diskNodeNamed(child); n != nil && n.Block {
+				kind = syscall.DT_BLK
+			}
 		} else if next >= 2 && p.terminalNamed(child) != nil {
 			kind = syscall.DT_CHR
 		} else if listed, ok := dir.entries[name]; ok {

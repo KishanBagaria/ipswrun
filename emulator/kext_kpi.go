@@ -1281,7 +1281,6 @@ func (k *kextHost) objectClassName(obj uint64) string {
 	return k.metaName(k.call(getMeta, obj))
 }
 
-// objectEntryName returns the IORegistryEntry name of a live IOService/IORegistryEntry*, or "".
 // locationInPlane is is_io_registry_entry_get_location_in_plane: the entry's own location
 // (IORegistryEntry::getLocation) in the plane named, or in none for no name, or
 // kIOReturnNotFound where it has none.
@@ -1291,9 +1290,7 @@ func (s kextService) locationInPlane(p *Process, planeName string) migReply {
 	if getPlane == 0 || getLocation == 0 {
 		stopKind(StopUnimplemented, "kext host: IORegistryEntry::getPlane or getLocation, of which the kernel answers the location of %s, is not among its symbols", s.class)
 	}
-	prev := s.k.caller
-	s.k.caller = p
-	defer func() { s.k.caller = prev }()
+	defer s.k.callingAs(p)()
 	plane := uint64(0)
 	if planeName != "" {
 		cs := s.k.allocCString(planeName)
@@ -1306,6 +1303,8 @@ func (s kextService) locationInPlane(p *Process, planeName string) migReply {
 	}
 	return migName(s.k.cstr(at))
 }
+
+// objectEntryName returns the IORegistryEntry name of a live IOService/IORegistryEntry*, or "".
 
 func (k *kextHost) objectEntryName(obj uint64) string {
 	if k == nil || obj == 0 {

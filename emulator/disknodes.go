@@ -66,21 +66,16 @@ func (p *Process) openDisk(path string, flags uint64) (int64, bool) {
 	k := p.m.kext
 	_, v := k.deviceNode("/dev/" + n.Name)
 	fmode := (flags + 1) & 0xFFFFFFFF
-	prev := k.caller
-	k.caller = p
+	restore := k.callingAs(p)
 	err := k.openDevice(v, fmode, k.bsdProcFor(p))
-	k.caller = prev
+	restore()
 	if err != 0 {
 		return -int64(err), true
 	}
 	v.usecount++
 	f := &diskFD{refFD: refFD{fdBase: fdBase{path: "/dev/" + n.Name, flags: uint32(flags) & 3}, refs: 1}, node: n, vnode: v, fmode: fmode}
 	f.opened(flags)
-	fd := p.newFD(f)
-	if flags&0x1000000 != 0 { // O_CLOEXEC
-		p.cloexec[fd] = true
-	}
-	return int64(fd), true
+	return int64(p.newFD(f)), true
 }
 
 // drop is close: the device is closed at its last close (spec_close).
@@ -90,10 +85,9 @@ func (f *diskFD) drop(p *Process) {
 		return
 	}
 	k := p.m.kext
-	prev := k.caller
-	k.caller = p
+	restore := k.callingAs(p)
 	k.closeDevice(f.vnode, f.fmode, k.bsdProcFor(p))
-	k.caller = prev
+	restore()
 }
 
 func (f *diskFD) fstat(*Process) ([]byte, int64) { return statBuf(diskNodeInfo(f.node), user{}), 0 }
@@ -118,8 +112,7 @@ func (f *diskFD) ioctl(p *Process, a []uint64) int64 {
 	size := uint64(cmd >> 16 & iocparmMask)
 	switch cmd {
 	case ioctlCloseOnExec, ioctlKeepOnExec: // the kernel's ioctl itself
-		p.cloexec[a[0]] = cmd == ioctlCloseOnExec
-		return 0
+		return p.fileIoctl(f, a)
 	case tiocRevoke, tiocRevokeClear, fsiocAuthFS:
 		return -eNOTTY
 	case dkiocSetBlockSize:
@@ -130,7 +123,7 @@ func (f *diskFD) ioctl(p *Process, a []uint64) int64 {
 	}
 	k := p.m.kext
 	if cmd == fiodtype {
-		p.write(arg, le32(k.deviceType(f.vnode)))
+		p.write(arg, le32(k.deviceType(f.vnode.dev, f.vnode.kind == vnodeBlock)))
 		return 0
 	}
 	data := k.mallocZero(max(size, 8))
@@ -141,10 +134,9 @@ func (f *diskFD) ioctl(p *Process, a []uint64) int64 {
 	case cmd&iocVoid != 0 && size == 0:
 		k.write(data, le64(arg))
 	}
-	prev := k.caller
-	k.caller = p
+	restore := k.callingAs(p)
 	err := k.call(k.deviceSwitch(f.vnode, 24, 32), uint64(f.vnode.dev), uint64(cmd), data, f.fmode&fmask, k.bsdProcFor(p)) & 0xFFFFFFFF
-	k.caller = prev
+	restore()
 	if err != 0 {
 		return -int64(err)
 	}
@@ -181,9 +173,7 @@ func (f *diskFD) readAt(p *Process, off, n uint64) ([]byte, int64) {
 	if f.fmode&fnonblock != 0 {
 		ioflag |= ioNdelay
 	}
-	prev := k.caller
-	k.caller = p
-	defer func() { k.caller = prev }()
+	defer k.callingAs(p)()
 	buf := k.malloc(n)
 	defer k.free(buf)
 	uio := k.call(uioCreate, 1, off, uioSysspace, uioRead)

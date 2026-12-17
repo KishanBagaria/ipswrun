@@ -75,19 +75,29 @@ func (k *kextHost) vnodeAt(at uint64, call string) *kextVnode {
 	return v
 }
 
-// deviceSwitch is the entry of the kernel's device switch a vnode's device has: bdevsw or
-// cdevsw, which are the kernel's own tables (sys/conf.h, what bdevsw_add and cdevsw_add fill),
-// and in it the function at a field of struct bdevsw or cdevsw.
-func (k *kextHost) deviceSwitch(v *kextVnode, blockField, charField uint64) uint64 {
-	table, size, field := "_bdevsw", uint64(56), blockField
-	if v.kind == vnodeChar {
-		table, size, field = "_cdevsw", 112, charField
+// deviceEntry is where a device's entry is in the kernel's device switch: bdevsw or cdevsw,
+// which are the kernel's own tables (sys/conf.h, what bdevsw_add and cdevsw_add fill), of
+// entries of struct bdevsw or cdevsw.
+func (k *kextHost) deviceEntry(dev uint32, block bool) uint64 {
+	table, size := "_cdevsw", uint64(112)
+	if block {
+		table, size = "_bdevsw", 56
 	}
 	at := k.symByName[table]
 	if at == 0 {
 		stopKind(StopUnimplemented, "kext host: the kernel's device switch (%s) is not among its symbols\n%s", table[1:], k.backtrace())
 	}
-	fn := k.u64(at+uint64(v.dev>>24)*size+field) & 0x0000_FFFF_FFFF_FFFF
+	return at + uint64(dev>>24)*size
+}
+
+// deviceSwitch is the function at a field of the entry of a vnode's device in the kernel's
+// device switch.
+func (k *kextHost) deviceSwitch(v *kextVnode, blockField, charField uint64) uint64 {
+	field := blockField
+	if v.kind == vnodeChar {
+		field = charField
+	}
+	fn := k.u64(k.deviceEntry(v.dev, v.kind != vnodeChar)+field) & 0x0000_FFFF_FFFF_FFFF
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch\n%s", v.name, v.dev>>24, v.dev&0xFFFFFF, k.backtrace())
 	}
@@ -217,22 +227,13 @@ func (k *kextHost) closeDevice(v *kextVnode, flags, proc uint64) uint64 {
 	return k.call(k.deviceSwitch(v, 8, 8), uint64(v.dev), flags, v.mode(), proc) & 0xFFFFFFFF
 }
 
-// deviceType is the type of a vnode's device as its switch entry says it (d_type).
-func (k *kextHost) deviceType(v *kextVnode) uint32 {
-	return deviceTypeOf(k, v.dev, v.kind == vnodeBlock)
-}
-
-// deviceTypeOf is d_type of a device's entry in the kernel's block or character device switch.
-func deviceTypeOf(k *kextHost, dev uint32, block bool) uint32 {
-	table, size, field := "_cdevsw", uint64(112), uint64(104)
+// deviceType is d_type of a device's entry in the kernel's block or character device switch.
+func (k *kextHost) deviceType(dev uint32, block bool) uint32 {
+	field := uint64(104)
 	if block {
-		table, size, field = "_bdevsw", 56, 48
+		field = 48
 	}
-	at := k.symByName[table]
-	if at == 0 {
-		return 0
-	}
-	return k.u32(at + uint64(dev>>24)*size + field)
+	return k.u32(k.deviceEntry(dev, block) + field)
 }
 
 // kpiVnodeSetMountedOn is vnode_setmountedon: a filesystem says a device is mounted on, which

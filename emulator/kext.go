@@ -222,7 +222,7 @@ type kextHost struct {
 	trapErr           string
 	earlyReturn       bool
 	passThrough       bool                 // the trapped function runs on after the handler (kextTrap.orig is a hint)
-	resumeAt          uint64               // where the code runs on after the handler, if not at its link register (see returnTo)
+	resumeAt          uint64               // where the code runs on after the handler, if not at its link register (a stub that sees a call return: kpiDevfsMadeNode)
 	dtPers            []dtPersonality      // personalities that name device tree nodes (kext_matching.go)
 	lookedFor         map[string]bool      // classes and interrupt controllers whose drivers were catalogued
 	catalogued        map[string]bool      // personalities put in the catalogue, by bundle and name
@@ -1650,6 +1650,13 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 		}
 	}
 	return said
+}
+
+// callingAs makes p the program the kernel's code runs for, until what it returns is called.
+func (k *kextHost) callingAs(p *Process) (restore func()) {
+	prev := k.caller
+	k.caller = p
+	return func() { k.caller = prev }
 }
 
 // runPending runs what is to run once the code running now lets go of the processor: the

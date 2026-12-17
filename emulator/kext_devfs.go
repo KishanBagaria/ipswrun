@@ -1,10 +1,5 @@
 package emulator
 
-import (
-	"fmt"
-	"strings"
-)
-
 // The kernel's device nodes. A driver makes the nodes of its devices in the kernel's own devfs
 // (devfs_make_node, which the kernel's own code runs here): a name, the device's number, block
 // or character, and an owner, a group and permissions, as IOMediaBSDClient makes a disk's
@@ -51,7 +46,7 @@ func kpiDevfsMakeNode(k *kextHost) {
 	}
 	sp := k.uc.reg(regSP)
 	node := devfsNode{
-		Name:  k.formatVarargs(k.cstr(k.x(5)), sp),
+		Name:  k.formatVarargs(k.x(5), sp),
 		Dev:   uint32(k.x(0)),
 		Block: chrblk == 1,
 		UID:   uint32(k.x(2)),
@@ -122,81 +117,20 @@ func (k *kextHost) diskNodeNames() []string {
 // isDisk is whether a node's device switch entry has the type of a disk (d_type, D_DISK).
 func (k *kextHost) isDisk(n *devfsNode) bool {
 	const dDisk = 2
-	return deviceTypeOf(k, n.Dev, n.Block) == dDisk
+	return k.deviceType(n.Dev, n.Block) == dDisk
 }
 
-// formatVarargs is what the kernel's printf makes of a format and the arguments that follow
-// it, which a variadic call has on the stack at sp, each in a slot of 8 bytes. Only the
-// conversions a driver's node names have been seen to use are known; any other stops.
-func (k *kextHost) formatVarargs(format string, sp uint64) string {
-	var b strings.Builder
-	slot := sp
-	next := func() uint64 {
-		v := k.u64(slot)
-		slot += 8
-		return v
+// formatVarargs is what the kernel's own vsnprintf makes of a format and the arguments that
+// follow it, which a variadic call has on the stack at sp (an arm64 Darwin va_list is the address
+// of the first of them), in room for a node's name (DEVMAXNAMESIZE, 32 in the source).
+func (k *kextHost) formatVarargs(format, sp uint64) string {
+	const size = 64
+	vsnprintf := k.symByName["_vsnprintf"]
+	if vsnprintf == 0 {
+		stopKind(StopUnimplemented, "kext host: the kernel's vsnprintf, which names a device's node, is not among its symbols")
 	}
-	for i := 0; i < len(format); i++ {
-		c := format[i]
-		if c != '%' {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		long := 0
-		for i < len(format) && (format[i] == 'l' || format[i] == 'q' || format[i] == 'z') {
-			long++
-			i++
-		}
-		if i >= len(format) {
-			stopKind(StopUnimplemented, "kext host: a device node's name %q ends in a conversion", format)
-		}
-		switch format[i] {
-		case '%':
-			b.WriteByte('%')
-		case 'd', 'i':
-			if long > 0 {
-				fmt.Fprintf(&b, "%d", int64(next()))
-			} else {
-				fmt.Fprintf(&b, "%d", int32(next()))
-			}
-		case 'u':
-			if long > 0 {
-				fmt.Fprintf(&b, "%d", next())
-			} else {
-				fmt.Fprintf(&b, "%d", uint32(next()))
-			}
-		case 'x':
-			if long > 0 {
-				fmt.Fprintf(&b, "%x", next())
-			} else {
-				fmt.Fprintf(&b, "%x", uint32(next()))
-			}
-		case 's':
-			if at := next(); at != 0 {
-				b.WriteString(k.cstr(at))
-			} else {
-				b.WriteString("(null)")
-			}
-		default:
-			stopKind(StopUnimplemented, "kext host: a device node's name %q has a conversion %%%c, which is not known here", format, format[i])
-		}
-	}
-	return b.String()
-}
-
-func devfsNodesSnap(nodes []*devfsNode) []devfsNode {
-	var out []devfsNode
-	for _, n := range nodes {
-		out = append(out, *n)
-	}
-	return out
-}
-
-func devfsNodesRestored(nodes []devfsNode) []*devfsNode {
-	var out []*devfsNode
-	for i := range nodes {
-		out = append(out, &nodes[i])
-	}
-	return out
+	buf := k.mallocZero(size)
+	defer k.free(buf)
+	k.call(vsnprintf, buf, size, format, sp)
+	return k.cstr(buf)
 }

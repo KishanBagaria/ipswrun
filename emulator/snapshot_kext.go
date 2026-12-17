@@ -620,7 +620,7 @@ type kextHostSnap struct {
 	AddDriversFn      uint64
 	HandleRequestFn   uint64
 	TokenCancelFn     uint64
-	DevfsNodes        []devfsNode
+	DevfsNodes        []*devfsNode
 	DevfsMade         uint64
 	PlatformIC        uint64
 	ExternalInterrupt uint64
@@ -740,7 +740,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		AddDriversFn:       k.addDriversFn,
 		HandleRequestFn:    k.handleRequestFn,
 		TokenCancelFn:      k.tokenCancelFn,
-		DevfsNodes:         devfsNodesSnap(k.devfsNodes),
+		DevfsNodes:         k.devfsNodes,
 		DevfsMade:          k.devfsMade,
 		PlatformIC:         k.platformIC,
 		ExternalInterrupt:  k.externalInterrupt,
@@ -1134,7 +1134,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		addDriversFn:       ks.AddDriversFn,
 		handleRequestFn:    ks.HandleRequestFn,
 		tokenCancelFn:      ks.TokenCancelFn,
-		devfsNodes:         devfsNodesRestored(ks.DevfsNodes),
+		devfsNodes:         ks.DevfsNodes,
 		devfsMade:          ks.DevfsMade,
 		platformIC:         ks.PlatformIC,
 		externalInterrupt:  ks.ExternalInterrupt,

@@ -106,13 +106,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
 | [`emulator/kext_cred.go`](emulator/kext_cred.go) | 10 | stopKind |
-| [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | 2 | stopKind |
+| [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | 1 | stopKind |
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 40 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -787,12 +787,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_devfs.go</code> (2)</summary>
+<summary><code>emulator/kext_devfs.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `kextHost.formatVarargs` | `stopKind` | kext host: a device node's name %q ends in a conversion |
-| `kextHost.formatVarargs` | `stopKind` | kext host: a device node's name %q has a conversion %%%c, which is not known here |
+| `kextHost.formatVarargs` | `stopKind` | kext host: the kernel's vsnprintf, which names a device's node, is not among its symbols |
 
 </details>
 
@@ -857,7 +856,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (39)</summary>
+<summary><code>emulator/kext_kpi.go</code> (40)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -871,6 +870,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.restoreKeys` | `stopKind` | kext host: AppleKeyStore's set_env, by which a restore has the keystore make the machine's keys, is not among the kernel's |
 | `kextHost.runGated` | `stopKind` | kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
+| `kextService.locationInPlane` | `stopKind` | kext host: IORegistryEntry::getPlane or getLocation, of which the kernel answers the location of %s, is not among its symbols |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash: %s's code directory hash %q |
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
@@ -1009,8 +1009,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.restoreMedium` | `stopKind` | no IOMedia for restore volume |
 | `Machine.restoreMedium` | `stopKind` | restore volume %s has no unique BSD device |
 | `kextHost.contextProc` | `stopKind` | kext host: a device is opened or asked for a context of the kernel's own making (%#x) |
+| `kextHost.deviceEntry` | `stopKind` | kext host: the kernel's device switch (%s) is not among its symbols |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch |
-| `kextHost.deviceSwitch` | `stopKind` | kext host: the kernel's device switch (%s) is not among its symbols |
 | `kextHost.kernelContext` | `stopKind` | kext host: the kernel's vfs_context_kernel is not among its symbols |
 | `kextHost.mediaProperty` | `stopKind` | kext host: cannot read disk property |
 | `kextHost.mediaString` | `stopKind` | kext host: cannot read disk string |
