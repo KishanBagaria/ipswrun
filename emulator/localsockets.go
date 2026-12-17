@@ -475,6 +475,22 @@ func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, w
 	return p.sendOp(&pipeOp{f: f, data: data, sending: true, flags: flags}, written)
 }
 
+// connectAddress is getsockaddr and getsockaddr_s, by which connect reads the address it is
+// given before the socket is looked at, as measured of a TCP socket that listens, is
+// connecting or is connected: no address is EINVAL but where it is longer than a
+// sockaddr_storage, and is then read from where it is not.
+func connectAddress(p *Process, addr uint64, size uint32) int64 {
+	switch {
+	case size > mostOfAddress:
+		return -eNAMETOOLONG
+	case size < 2 || addr == 0 && size <= 128:
+		return -eINVAL
+	case !p.readableAll(addr, uint64(size)):
+		return -eFAULT
+	}
+	return 0
+}
+
 // XNU sendit copies in the address before uipc_send uses the connected
 // stream peer regardless of the supplied destination.
 func streamDestination(p *Process, addr uint64, size uint32) int64 {

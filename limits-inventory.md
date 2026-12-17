@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 795 sites across 132 files |
-| Structured `// limit(...)` annotations | 327 |
+| Structured `// limit(...)` annotations | 328 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2139,6 +2139,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
+| `diverge` | [`emulator/sockets.go`](emulator/sockets.go) | the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write. An exited process keeps its memory until the run ends on Unicorn engines, as the run's own program does on every engine. |
 | `diverge` | [`emulator/spawnports.go`](emulator/spawnports.go) | Ports watched for a task's importance are checked and not kept: threads have no priorities here, and so a POSIX_SPAWN_SETEXEC with watched ports by a task that still has a boost from its own is not EINVAL, as the source has it. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest TCP delivers data and ACK wakeups synchronously. Native SIGIO can arrive later and coalesce differently. |

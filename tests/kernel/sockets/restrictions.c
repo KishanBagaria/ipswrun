@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -37,6 +38,13 @@ static socklen_t loopback(struct sockaddr_storage *a, int six) {
 
 static void result(const char *what, int r) { printf("%s: %s\n", what, r < 0 ? strerror(errno) : "0"); }
 
+static void named(const char *what, int s) {
+	struct sockaddr_storage a;
+	socklen_t n = sizeof a;
+	getsockname(s, (void *)&a, &n);
+	printf("%s: port %s\n", what, ((struct sockaddr_in *)&a)->sin_port ? "given" : "none");
+}
+
 int main(void) {
 	const int kinds[] = {SOCK_STREAM, SOCK_DGRAM};
 	for (int six = 0; six < 2; six++) {
@@ -55,13 +63,14 @@ int main(void) {
 			set("all", s, ~0u, 4), kept("then", s);
 			close(s);
 
-			// Denied coming in: listening is refused; denied going out: connecting and sending.
+			// Denied coming in: listening is refused; denied going out: connecting, but not sending.
 			struct sockaddr_storage a;
 			socklen_t n = loopback(&a, six);
 			s = socket(six ? AF_INET6 : AF_INET, type, 0);
 			set("deny in", s, 1, 4);
 			result("bind", bind(s, (void *)&a, n));
-			if (type == SOCK_STREAM) result("listen", listen(s, 4)), result("listen again", listen(s, 4));
+			result("listen", listen(s, 4));
+			if (type == SOCK_STREAM) result("listen again", listen(s, 4));
 			close(s);
 			int l = socket(six ? AF_INET6 : AF_INET, type, 0);
 			bind(l, (void *)&a, n);
@@ -70,14 +79,45 @@ int main(void) {
 			getsockname(l, (void *)&a, &m);
 			s = socket(six ? AF_INET6 : AF_INET, type, 0);
 			set("deny out", s, 2, 4);
+			result("connect to no address", connect(s, NULL, 0));
 			result("connect", connect(s, (void *)&a, n));
 			if (type == SOCK_DGRAM) result("sendto", (int)sendto(s, "x", 1, 0, (void *)&a, n));
+			close(s);
+			// Refused before the address it is to be sent from is taken.
+			s = socket(six ? AF_INET6 : AF_INET, type, 0);
+			set("deny out", s, 2, 4);
+			struct sockaddr_storage from;
+			loopback(&from, six);
+			sa_endpoints_t ep = {.sae_srcaddr = (void *)&from, .sae_srcaddrlen = n, .sae_dstaddr = (void *)&a, .sae_dstaddrlen = n};
+			result("connectx from an address", connectx(s, &ep, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL));
+			named("then", s);
 			close(s);
 			s = socket(six ? AF_INET6 : AF_INET, type, 0);
 			result("connect first", connect(s, (void *)&a, n));
 			set("then deny out", s, 2, 4);
 			result("send", (int)send(s, "x", 1, 0));
+			if (type == SOCK_DGRAM) {
+				ep.sae_srcaddr = NULL, ep.sae_srcaddrlen = 0;
+				result("connectx again", connectx(s, &ep, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL));
+				result("send", (int)send(s, "x", 1, 0));
+			} else {
+				// What a listener is denied, the one it accepts is not given.
+				int c = accept(l, NULL, NULL);
+				kept("accepted", c);
+				close(c);
+			}
 			close(s), close(l);
+			if (type == SOCK_STREAM) {
+				l = socket(six ? AF_INET6 : AF_INET, type, 0);
+				set("listener denied out", l, 2, 4);
+				result("bind", bind(l, (void *)&a, n));
+				result("listen", listen(l, 4));
+				s = socket(six ? AF_INET6 : AF_INET, type, 0);
+				result("connect to it", connect(s, (void *)&a, n));
+				int c = accept(l, NULL, NULL);
+				kept("accepted", c);
+				close(c), close(s), close(l);
+			}
 		}
 	}
 	printf("-- local stream\n");
@@ -85,7 +125,8 @@ int main(void) {
 	kept("new", s);
 	set("deny in and out", s, 3, 4), kept("then", s);
 	struct sockaddr_un u = {.sun_family = AF_UNIX};
-	snprintf(u.sun_path, sizeof u.sun_path, "/tmp/restrictions.%d", (int)getpid());
+	const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+	snprintf(u.sun_path, sizeof u.sun_path, "%s/restrictions.%d", tmp, (int)getpid());
 	u.sun_len = sizeof u;
 	result("bind", bind(s, (void *)&u, sizeof u));
 	result("listen", listen(s, 4));
@@ -99,6 +140,34 @@ int main(void) {
 	s = socket(AF_UNIX, SOCK_STREAM, 0);
 	set("deny out", s, 2, 4);
 	result("connect to nothing there", connect(s, (void *)&u, sizeof u));
+	sa_endpoints_t ep = {.sae_dstaddr = (void *)&u, .sae_dstaddrlen = sizeof u};
+	result("connectx", connectx(s, &ep, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL));
 	close(s);
+	// A listener denied going out, and the one it accepts.
+	int l = socket(AF_UNIX, SOCK_STREAM, 0);
+	set("listener denied out", l, 2, 4);
+	bind(l, (void *)&u, sizeof u), listen(l, 4);
+	s = socket(AF_UNIX, SOCK_STREAM, 0);
+	result("connect to it", connect(s, (void *)&u, sizeof u));
+	int c = accept(l, NULL, NULL);
+	kept("accepted", c);
+	close(c), close(s), close(l);
+	unlink(u.sun_path);
+
+	printf("-- local datagram\n");
+	l = socket(AF_UNIX, SOCK_DGRAM, 0);
+	bind(l, (void *)&u, sizeof u);
+	s = socket(AF_UNIX, SOCK_DGRAM, 0);
+	set("deny in", s, 1, 4), kept("then", s);
+	result("listen", listen(s, 4));
+	close(s);
+	s = socket(AF_UNIX, SOCK_DGRAM, 0);
+	result("connect first", connect(s, (void *)&u, sizeof u));
+	set("then deny out", s, 2, 4);
+	result("connect again", connect(s, (void *)&u, sizeof u));
+	result("connectx", connectx(s, &ep, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL));
+	result("send", (int)send(s, "x", 1, 0));
+	close(s), close(l);
+	unlink(u.sun_path);
 	return 0;
 }

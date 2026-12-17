@@ -837,6 +837,8 @@ const (
 // socket has, any other bit is let go, and none ever comes off. getsockopt says all but
 // constrained (restrictionsSaid). Cellular, expensive and constrained interfaces there are none
 // of here, so those three change nothing.
+//
+// limit(diverge): the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same.
 func (p *Process) restrict(s *socket, a []uint64) int64 {
 	if a[4] < 4 {
 		return -eINVAL

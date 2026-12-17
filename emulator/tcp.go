@@ -792,13 +792,16 @@ func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 
 func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial []stretch) int64 {
 	s, t := f.sock, f.sock.tcpProto()
+	if errno := connectAddress(p, a[1], uint32(a[2])); errno != 0 {
+		return errno
+	}
 	s.usedBy(p) // soconnectlock and soconnectxlocked
 	switch {
 	case t.state == tcpListening:
 		return -eOPNOTSUPP
 	case t.state == tcpConnecting && f.flags&flagNonblock != 0: // wherever to: as measured
 		return -eALREADY
-	case s.restrictions&restrictOut != 0: // soconnectlock, as measured of a fresh socket
+	case s.restrictions&restrictOut != 0: // soconnectlock, as measured
 		return -ePERM
 	case t.state != tcpFresh:
 		return -eISCONN
@@ -807,8 +810,6 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	older := !t.six || where == toMapped // it goes by the older domain
 	familyless := errno == 0 && p.read(a[1], 2)[1] == 0
 	switch {
-	case errno == -eINVAL && (a[1] == 0 || uint32(a[2]) < 2):
-		return errno // getsockaddr_s failed before TCP could assign a port
 	case errno == -eINVAL && t.six && p.read(a[1], 2)[1] == 0:
 		return p.tcpUnplaced(s, errno, loneWhich)
 	case errno == -eINVAL:

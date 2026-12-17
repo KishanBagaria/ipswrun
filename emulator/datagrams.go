@@ -58,14 +58,13 @@ func (d *datagrams) bind(p *Process, s *socket, a []uint64) int64 {
 
 func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 	// One connected already is connected to nobody before the address is judged, by the
-	// source, but for an address that cannot be read at all.
-	switch {
-	case a[2] > mostOfAddress:
-		return -eNAMETOOLONG
-	case a[2] < 2 || a[1] == 0 && a[2] <= 128:
-		return -eINVAL
-	case !p.readableAll(a[1], a[2]):
-		return -eFAULT
+	// source, but for an address that cannot be read at all, and for one denied going out,
+	// which stays connected (soconnectlock), as measured.
+	if errno := connectAddress(p, a[1], uint32(a[2])); errno != 0 {
+		return errno
+	}
+	if f.sock.restrictions&restrictOut != 0 {
+		return -ePERM
 	}
 	f.sock.disconnect()
 	path, _, errno := p.localPath(a[1], a[2], false)

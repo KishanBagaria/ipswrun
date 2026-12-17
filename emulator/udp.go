@@ -713,20 +713,10 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 		want = 28
 	}
 	size := uint32(a[2])
-	if a[1] == 0 {
-		switch {
-		case size > mostOfAddress:
-			return -eNAMETOOLONG
-		case size > 128:
-			return -eFAULT
-		default:
-			return -eINVAL
-		}
-	}
-	if err := streamDestination(p, a[1], size); err != 0 {
+	if err := connectAddress(p, a[1], size); err != 0 {
 		return err
 	}
-	if s.restrictions&restrictOut != 0 { // soconnectlock, before the association goes: as measured of a fresh socket
+	if s.restrictions&restrictOut != 0 { // soconnectlock, before the association goes: as measured
 		return -ePERM
 	}
 	// soconnectlocked releases the previous association after copyin

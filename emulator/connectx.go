@@ -70,13 +70,21 @@ func (p *Process) connectInitial(f *socketFD, from, to []uint64, scope, flags ui
 		// soconnectxlocked checks state before calling the protocol's
 		// pru_connectx_notsupp. It disconnects a datagram socket first,
 		// leaving the peer's reverse association intact (tcpx.c).
+		// One denied going out is refused before that, as measured (soconnectxlocked).
 		switch v := s.proto.(type) {
 		case *localStream:
-			if !v.listening && !v.defunct && !v.lone {
+			switch {
+			case v.listening || v.defunct:
+			case s.restrictions&restrictOut != 0:
+				return 0, 0, -ePERM
+			case !v.lone:
 				return 0, 0, -eISCONN
 			}
 			return 0, 0, -eOPNOTSUPP
 		case *datagrams:
+			if s.restrictions&restrictOut != 0 {
+				return 0, 0, -ePERM
+			}
 			s.disconnect()
 			return 0, 0, -eOPNOTSUPP
 		case *icmp:
@@ -95,6 +103,8 @@ func (p *Process) connectInitial(f *socketFD, from, to []uint64, scope, flags ui
 		return 0, 0, -eNOSYS
 	case t != nil && t.state != tcpFresh:
 		return 0, 0, p.tcpConnect(f, to, true)
+	case s.restrictions&restrictOut != 0: // before the interface and the address it is from are taken
+		return 0, 0, -ePERM
 	case u != nil && u.host != nil:
 		p.unimplemented("connectx on an outbound UDP socket", to)
 		return 0, 0, -eNOSYS
