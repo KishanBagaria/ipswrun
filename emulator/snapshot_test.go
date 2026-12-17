@@ -1367,22 +1367,23 @@ func TestSnapshotRejectsUntypedUlock(t *testing.T) {
 	}
 }
 
-// A snapshot whose kernel brought IOKit up without an identity is not given one: its drivers read
-// the device's tree at boot. One whose kernel did not, or that has one, is not refused for it.
-func TestSnapshotRefusesIdentityAfterIOKitBoot(t *testing.T) {
+// A snapshot whose machine made its device tree without an identity is not given one: the tree
+// holds it, and the saved processes and the kernel read the tree. One that had not made it, or
+// that has an identity, is not refused for it.
+func TestSnapshotRefusesIdentityAfterDeviceTree(t *testing.T) {
 	var snap Snapshot
 	snap.state.Magic = snapshotMagic
-	snap.state.Kext = &kextHostSnap{IOKitBoots: true}
+	snap.state.IORootID = 1
 	if _, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Identity: &Identity{}}}); !errors.Is(err, errSnapshotBootedWithoutIdentity) {
-		t.Fatalf("identity given to a snapshot booted without one: %v", err)
+		t.Fatalf("identity given to a snapshot whose device tree has none: %v", err)
 	}
 	snap.state.Identity = &Identity{}
 	if err := snap.takesIdentity(); err != nil {
 		t.Fatalf("snapshot saved with an identity: %v", err)
 	}
-	snap.state.Identity, snap.state.Kext.IOKitBoots = nil, false
+	snap.state.Identity, snap.state.IORootID = nil, 0
 	if err := snap.takesIdentity(); err != nil {
-		t.Fatalf("snapshot whose kernel did not bring IOKit up: %v", err)
+		t.Fatalf("snapshot whose machine had not made its device tree: %v", err)
 	}
 }
 

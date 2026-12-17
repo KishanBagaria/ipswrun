@@ -185,7 +185,7 @@ Other sysctl differences:
 - **Older snapshots:** Without a saved bootstrap domain, a changed UID or missing job plist can put a restored process in the wrong domain. Restore rejects queued UDP datagrams without receive metadata and pending nonempty polls without saved descriptor arrays. Detached FIFOs retain only their mode in older snapshots. Missing event sizes prevent delivery to blocked `kevent` callers. UDP generation numbers, socket privilege flags and pending selection state may also be absent.
 - **Cross-backend warm snapshots with `pacga`:** snapshots that hold live CoreFoundation/Foundation objects signed with `pacga` fail authentication checks (`brk #0xc470` / Foundation trap) if restored on another CPU backend (`--backend`), because Unicorn computes software `pacga` hashes while Hypervisor executes `pacga` with the hardware `APGAKey` (KVM/cross-host restores not measured); use matching backends for warmed system daemons.
 - **Snapshot storage.** Restoring `VirtualMac2,1` discards subsequent NVRAM and xART writes even with `--data`.
-- **Snapshot identity.** A `VirtualMac2,1` snapshot saved with kernel extensions and without `--identity` cannot be restored with one: its kernel read the device tree, which the identity is part of, at boot.
+- **Snapshot identity.** A snapshot saved without `--identity` cannot be restored with one once its machine has made the device tree (the I/O Registry, which a process's IOKit or `gethostuuid` call or the kernel extensions make): the identity is part of the tree, which its processes and kernel read without it.
 - **Snapshot connections.** Restoring a host-backed TCP connection returns `ECONNRESET`.
 
 ## Desktop and apps

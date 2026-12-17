@@ -14,16 +14,17 @@ import (
 
 var errRestoreDiskSnapshot = errors.New("snapshots do not preserve the restore disk attachment")
 
-// errSnapshotBootedWithoutIdentity is a snapshot whose kernel brought IOKit up (canBootIOKit)
-// with no identity, given one now: the boot loader puts a device's identity in the tree it hands
-// the kernel, and the platform expert and the drivers that started read it there at boot (the
-// device's serial numbers, its UUID, made of the ECID), so one given after is not one any of them
-// has, and AppleMobileFileIntegrity panics without it as it starts.
-var errSnapshotBootedWithoutIdentity = errors.New("the snapshot's kernel was brought up without an identity, which its drivers read at boot: save the snapshot with --identity, or run it without")
+// errSnapshotBootedWithoutIdentity is a snapshot whose machine made its device tree with no
+// identity, given one now: the boot loader puts a device's identity in the tree (its serial
+// numbers, its UUID, made of the ECID), which the I/O Registry is and the kernel is handed, so
+// what the saved processes, the platform expert and the drivers that started read of it has none,
+// and AppleMobileFileIntegrity panics without it as it starts.
+var errSnapshotBootedWithoutIdentity = errors.New("the snapshot's machine made its device tree without an identity, which the tree holds: save the snapshot with --identity, or run it without")
 
-// takesIdentity says whether the snapshot can be given an identity it was saved without.
+// takesIdentity says whether the snapshot can be given an identity it was saved without: only
+// if its machine had not yet made the device tree.
 func (s *Snapshot) takesIdentity() error {
-	if s.state.Identity == nil && s.state.Kext != nil && s.state.Kext.IOKitBoots {
+	if s.state.Identity == nil && s.state.IORootID != 0 {
 		return errSnapshotBootedWithoutIdentity
 	}
 	return nil
