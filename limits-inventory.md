@@ -13,9 +13,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 45 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 807 sites across 134 files |
-| Structured `// limit(...)` annotations | 339 |
+| Structured `// limit(...)` annotations | 341 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2105,6 +2105,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Profile application lacks full validation and confines only unstarted Mach service check-in. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | SKIP_MTIME_UPDATE still leaves modification times under host filesystem control. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | kern.monotonicclock_usecs and kern.monotonicclock count from boot on a Mac other than VirtualMac2,1, where a Mac15,9's did not (macOS 27.3: 587 days, 2.6 days after it booted) |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
@@ -2271,6 +2272,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of removing a file is denied of what is restricted or not to be removed and allowed of the rest, as measured of root and a user unconfined on macOS 27.2 with the system's integrity protection on |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.monotonicclock_rate_usecs is left out but on VirtualMac2,1; a Mac15,9 answers 30 (macOS 27.3), other Macs were not measured |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |

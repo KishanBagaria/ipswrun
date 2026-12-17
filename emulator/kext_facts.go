@@ -121,6 +121,9 @@ func kpiKernelSysctlByName(k *kextHost) {
 			}
 		}
 	}
+	if name == "kern.monotonicclock_usecs" && oldlenp != 0 {
+		data = monotonicUsecsFor(data, oldp != 0, k.u64(oldlenp))
+	}
 	const eNOMEMErr = 12
 	if oldp != 0 && oldlenp != 0 && k.u64(oldlenp) < uint64(len(data)) {
 		k.write(oldlenp, le64(0))

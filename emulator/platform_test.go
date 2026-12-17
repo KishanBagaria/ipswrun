@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
@@ -379,6 +380,30 @@ func TestMonotonicClockSysctl(t *testing.T) {
 		t.Errorf("kern.monotonicclock missing on macOS")
 	} else if b, isBytes := v.([]byte); !isBytes || len(b) != 4 {
 		t.Errorf("kern.monotonicclock = %T len=%d, want 4-byte slice", v, len(b))
+	}
+	if _, ok := p.sysctlValue("kern.monotonicclock_rate_usecs"); ok {
+		t.Errorf("kern.monotonicclock_rate_usecs on a Mac it was not measured of")
+	}
+	// The virtual platform's, as measured in a virtual machine (macOS 27.2).
+	p.os = map[string]string{"model": "VirtualMac2,1"}
+	if v, ok := p.sysctlValue("kern.monotonicclock_rate_usecs"); !ok || v != uint64(1000000) {
+		t.Errorf("kern.monotonicclock_rate_usecs of VirtualMac2,1 = %v", v)
+	}
+	if v, _ := p.sysctlValue("kern.monotonicclock"); len(v.([]byte)) != 8 {
+		t.Errorf("kern.monotonicclock of VirtualMac2,1 = %x, want eight bytes", v)
+	}
+	v, _ := p.sysctlValue("kern.monotonicclock_usecs")
+	if usecs := le.Uint64(v.([]byte)); time.Since(time.UnixMicro(int64(usecs))).Abs() > time.Minute {
+		t.Errorf("kern.monotonicclock_usecs of VirtualMac2,1 = %d, want the time of day", usecs)
+	}
+	for _, tc := range []struct {
+		buffer bool
+		room   uint64
+		want   int
+	}{{false, 0, 8}, {false, 4, 8}, {false, 16, 16}, {true, 8, 8}, {true, 4, 16}, {true, 12, 16}, {true, 32, 16}} {
+		if got := len(monotonicUsecsFor(v.([]byte), tc.buffer, tc.room)); got != tc.want {
+			t.Errorf("buffer %v, room %d: %d bytes, want %d", tc.buffer, tc.room, got, tc.want)
+		}
 	}
 	p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
 	for _, name := range []string{"kern.monotonicclock_usecs", "kern.monotonicclock"} {

@@ -3841,6 +3841,7 @@ var sysctlFormats = map[string]struct {
 	"machdep.remotetime.conversion_params":      {0x80e00005, "S,bt_params"},
 	"kern.monotonicclock":                       {0x81400002, "IU"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
+	"kern.monotonicclock_rate_usecs":            {0x81400004, "Q"},
 	"vfs.generic.maxtypenum":                    {0x81e00002, "I"},
 	"vfs.generic.conf":                          {0x80e00001, "N"},
 	"vfs.generic.vfsidlist":                     {0x80e00005, "S,fsid"},
@@ -4478,17 +4479,37 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		boot := p.m.clock.bootTime()
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
 	}
+	if name == "kern.monotonicclock_rate_usecs" {
+		// How often the real-time clock the monotonic clock is read from ticks, in microseconds:
+		// the virtual platform's every second, as measured in a virtual machine (macOS 27.2).
+		// limit(unmeasured): kern.monotonicclock_rate_usecs is left out but on VirtualMac2,1; a Mac15,9 answers 30 (macOS 27.3), other Macs were not measured
+		if p.os["model"] != "VirtualMac2,1" {
+			return nil, false
+		}
+		return uint64(1000000), true
+	}
 	if name == "kern.monotonicclock_usecs" || name == "kern.monotonicclock" {
 		if p.cache != nil && p.cache.Platform.Embedded() {
 			return nil, false // not measured on iOS
 		}
+		if p.os["model"] == "VirtualMac2,1" {
+			// The virtual platform's real-time clock is the time of day: microseconds of it and
+			// mach_absolute_time ticks, and its whole seconds as a uint64, as measured in a
+			// virtual machine (macOS 27.2).
+			wall, _, ticks := p.m.clock.wallBootTicks()
+			if name == "kern.monotonicclock" {
+				return le64(uint64(wall.Unix())), true
+			}
+			return le64(uint64(wall.UnixMicro()), ticks), true
+		}
+		// limit(diverge): kern.monotonicclock_usecs and kern.monotonicclock count from boot on a Mac other than VirtualMac2,1, where a Mac15,9's did not (macOS 27.3: 587 days, 2.6 days after it booted)
 		usecs := uint64(p.m.clock.now().Sub(p.m.clock.boot).Microseconds())
 		if name == "kern.monotonicclock" {
 			// The same clock in whole seconds, as a uint32: on macOS 27.2.1 it reads the first
 			// half of kern.monotonicclock_usecs divided by a million.
 			return le32(uint32(usecs / 1000000)), true
 		}
-		// Two uint64s: microseconds since boot and mach_absolute_time ticks, as measured on macOS 27.2.1.
+		// Two uint64s: microseconds and mach_absolute_time ticks, as measured on macOS 27.2.1.
 		return le64(usecs, p.m.clock.ticks()), true
 	}
 	if name == "vm.loadavg" {
@@ -4552,7 +4573,21 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 		}
 		data = data[:min(uint64(len(data)), p.u64(oldlenp))]
 	}
+	if name == "kern.monotonicclock_usecs" && oldlenp != 0 {
+		data = monotonicUsecsFor(data, oldp != 0, p.u64(oldlenp))
+	}
 	return p.sysctlPieces(oldp, oldlenp, data)
+}
+
+// monotonicUsecsFor is what of kern.monotonicclock_usecs's two numbers is copied to a buffer of
+// room bytes: the first alone to one of eight, or for a size asked with no buffer and less room
+// than sixteen; both otherwise, and ENOMEM where they do not fit, as measured on macOS 27.2
+// (VirtualMac2,1) and 27.3 (Mac15,9).
+func monotonicUsecsFor(data []byte, buffer bool, room uint64) []byte {
+	if room < 16 && (room == 8 || !buffer) {
+		return data[:8]
+	}
+	return data
 }
 
 // sysMadvise is madvise(address, length, advice): advice the emulator has no use for, taken of
