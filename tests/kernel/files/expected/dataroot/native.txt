@@ -1,0 +1,16 @@
+/System/Volumes/Data: device the root's, number 2, marked; flags 0x100000, mode 40755
+  statfs: its own id, mounted on /System/Volumes/Data
+  getattrlist: object 2, file id stat's, mount status 0x1
+  listed in /System/Volumes: another number
+  ..: /System/Volumes
+/System/Volumes/Preboot: device its own, number 2; flags 0, mode 40755
+  statfs: its own id, mounted on /System/Volumes/Preboot
+  getattrlist: object 2, file id stat's, mount status 0x1
+  listed in /System/Volumes: another number
+  ..: /System/Volumes
+the root by its number: /System/Volumes/Data
+token of /System/Volumes/Data: there 01, number 0000000000000002, class 02, path /system/volumes/data
+token of /System/Volumes/Data/: there 01, number 0000000000000002, class 02, path /system/volumes/data
+token of /System/Volumes/Data/dataroot-not-there: there 00, number 0000000000000002, class 01, path /system/volumes/data/dataroot-not-there
+rename into /usr: Cross-device link
+link into /usr: Operation not permitted

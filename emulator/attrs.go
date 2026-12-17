@@ -56,6 +56,9 @@ func (p *Process) imageInode(path string, inode *Inode) uint64 {
 	if path == volumeOf(path).mount {
 		return rootInode
 	}
+	if path == dataMount && !p.cache.Platform.Embedded() {
+		return dataRootInode
+	}
 	if pinned := p.inodes[path]; pinned != 0 {
 		return pinned
 	}
@@ -312,6 +315,12 @@ type fileID struct {
 }
 
 const rootInode = 2 // of every volume's root directory
+
+// dataRootInode is what a Mac's data volume says of its root where it is mounted: the root's
+// own number, marked as the system volume's numbers are (SYSTEM_OBJ_ID_MARK), as stat, fstat,
+// getattrlist's ATTR_CMN_FILEID and the root's own "." say of /System/Volumes/Data, whose
+// ATTR_CMN_OBJID is 2 (measured on macOS 27.2).
+const dataRootInode = 0x0fffffff00000000 | rootInode
 
 // attr is one attribute of getattrlist: its bit, its size (0: variable, returned through a
 // reference) and its value. An attribute without a value is zeros, or an empty string.

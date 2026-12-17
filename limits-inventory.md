@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 815 sites across 136 files |
-| Structured `// limit(...)` annotations | 351 |
+| Structured `// limit(...)` annotations | 353 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2143,6 +2143,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | getattrlistbulk gives a mounted volume's root where a Mac gives the directory beneath it, of the system volume's device (measured on macOS 27.2). |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Guest purgeable objects are charged per materialized view. XNU can charge a different owner for a shared object. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Page grabs count guest faults, tables and cached writes, excluding kernel heap, device page lists and external file-cache activity. |
@@ -2407,6 +2408,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | Guest root bypasses owner write permission on directories as in XNU. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common or directory attributes, one of devfs, and a name longer than APFS takes, whose answer was not measured |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
+| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the data volume's root (/System/Volumes/Data) is not kept on the host, and is taken to be the system volume's here; what changing it says on a Mac was not measured. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS. |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |

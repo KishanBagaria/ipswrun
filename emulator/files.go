@@ -1959,6 +1959,21 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	return target{}, false
 }
 
+// coveredDirectory is, of a Mac's volume mounted at a path (the data volume, Preboot), the number
+// of the system volume's own directory there, which a listing of the directory it is in gives,
+// and not the mounted volume's root: as measured of /System/Volumes/Data and Preboot by
+// getdirentries64 (macOS 27.2). It is zero of any other path.
+// limit(diverge): getattrlistbulk gives a mounted volume's root where a Mac gives the directory beneath it, of the system volume's device (measured on macOS 27.2).
+func (p *Process) coveredDirectory(path string) uint64 {
+	if p.cache.Platform.Embedded() || path == "/" || path != dataMount && volumeOf(path).mount != path {
+		return 0
+	}
+	if inode := p.systemInode(path); inode != nil && !inode.Cryptex {
+		return inode.ObjectID
+	}
+	return 0
+}
+
 // onTheWay is a directory that is answered here without the system volume being asked whether
 // it is there (the root, the directories every release has, those on the way to a mount or to
 // the shared cache): with the owner and permissions the volume has for it, and its names there
@@ -1966,6 +1981,15 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 func (p *Process) onTheWay(path string) target {
 	f := p.systemFile(path)
 	t := target{kind: dirFD, inode: f.Inode}
+	if path == dataMount && !p.cache.Platform.Embedded() {
+		// What is there is the data volume's root, not the system volume's directory beneath
+		// it: as the release's template of it has it, with the number imageInode gives it.
+		if inode := p.systemInode(dataTemplate); inode != nil {
+			copy := *inode
+			copy.ObjectID = 0
+			t.inode = &copy
+		}
+	}
 	if path == preboot+"/Cryptexes" && t.inode == nil {
 		t.inode = p.madeUp(0o777)
 	}
@@ -5055,6 +5079,10 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			}
 		} else if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
+		} else if covered := p.coveredDirectory(child); covered != 0 {
+			// Not known, so that it is not taken as the file of that path for fsgetpath:
+			// that is the mounted volume's root.
+			ino = covered
 		} else if rootLinks[child] != "" {
 			// resolveMeta would follow /etc, /tmp and /var.
 			kind = syscall.DT_LNK

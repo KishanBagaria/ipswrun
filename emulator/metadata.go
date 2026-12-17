@@ -79,6 +79,7 @@ func (p *Process) changeableMode(path string, follow, materialize bool) (target,
 	case t.root == nil && t.kind == hostFD:
 		return t, hostFile{}, -ePERM
 	case t.root == nil:
+		// limit(unmeasured): the data volume's root (/System/Volumes/Data) is not kept on the host, and is taken to be the system volume's here; what changing it says on a Mac was not measured.
 		return t, hostFile{}, p.systemVolume()
 	}
 	var st syscall.Stat_t

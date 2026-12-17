@@ -514,8 +514,17 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return 0
 	}
 	flagged := info.flags != 0 && there == "01" // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
+	// The data volume's root is no folder of the guest's, and its token is as the folders' of the
+	// volume with the flag, but for its number: the root's own (2), and not the marked one stat
+	// says (dataRootInode), as measured (macOS 27.2) of the root however it is written and of a
+	// name in it that is not there.
+	dataRoot := p.absolute(of) == dataMount && info.ino == dataRootInode && info.flags&flagNoUnlink != 0
+	if dataRoot {
+		info.ino = rootInode
+	}
 	switch {
-	case errno != 0, described != 0, t.root == nil, flagged && (t.dataOn == 0 || p.cache.Platform.Embedded() || !noUnlinkFolder(whole, info)):
+	case errno != 0 && !dataRoot, described != 0, t.root == nil && !dataRoot,
+		flagged && (t.dataOn == 0 && !dataRoot || p.cache.Platform.Embedded() || !noUnlinkFolder(whole, info)):
 		p.note("  sandbox extension of %s: errno %d, described %d, of a root %v, flags %#x, mode %#o", path, errno, described, t.root != nil, info.flags, info.mode)
 		p.unimplemented("a sandbox extension for a file that is not the guest's own, or has flags: "+path, a)
 		return -eNOSYS

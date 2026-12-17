@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "/System/Volumes/Data: device the root's, number 2, marked; flags 0x100000, mode 40755\n  statfs: its own id, mounted on /System/Volumes/Data\n  getattrlist: object 2, file id stat's, mount status 0x1\n  listed in /System/Volumes: another number\n  ..: /System/Volumes\n/System/Volumes/Preboot: device its own, number 2; flags 0, mode 40755\n  statfs: its own id, mounted on /System/Volumes/Preboot\n  getattrlist: object 2, file id stat's, mount status 0x1\n  listed in /System/Volumes: another number\n  ..: /System/Volumes\nthe root by its number: /System/Volumes/Data\ntoken of /System/Volumes/Data: there 01, number 0000000000000002, class 02, path /system/volumes/data\ntoken of /System/Volumes/Data/: there 01, number 0000000000000002, class 02, path /system/volumes/data\ntoken of /System/Volumes/Data/dataroot-not-there: there 00, number 0000000000000002, class 01, path /system/volumes/data/dataroot-not-there\nrename into /usr: Cross-device link\nlink into /usr: Operation not permitted\n",
+  "version": "27.2.1"
+}
