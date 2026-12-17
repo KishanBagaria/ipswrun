@@ -4256,6 +4256,11 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	if s.state.Magic != snapshotMagic {
 		return nil, errors.New("invalid snapshot")
 	}
+	if cfg.Identity != nil {
+		if err := s.takesIdentity(); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.Cache != nil && s.state.CacheUUID != ([16]byte{}) && cfg.Cache.UUID != s.state.CacheUUID {
 		return nil, fmt.Errorf("snapshot cache UUID %x does not match open cache %x", s.state.CacheUUID, cfg.Cache.UUID)
 	}

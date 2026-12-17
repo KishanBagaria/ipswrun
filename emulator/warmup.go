@@ -14,6 +14,21 @@ import (
 
 var errRestoreDiskSnapshot = errors.New("snapshots do not preserve the restore disk attachment")
 
+// errSnapshotBootedWithoutIdentity is a snapshot whose kernel brought IOKit up (canBootIOKit)
+// with no identity, given one now: the boot loader puts a device's identity in the tree it hands
+// the kernel, and the platform expert and the drivers that started read it there at boot (the
+// device's serial numbers, its UUID, made of the ECID), so one given after is not one any of them
+// has, and AppleMobileFileIntegrity panics without it as it starts.
+var errSnapshotBootedWithoutIdentity = errors.New("the snapshot's kernel was brought up without an identity, which its drivers read at boot: save the snapshot with --identity, or run it without")
+
+// takesIdentity says whether the snapshot can be given an identity it was saved without.
+func (s *Snapshot) takesIdentity() error {
+	if s.state.Identity == nil && s.state.Kext != nil && s.state.Kext.IOKitBoots {
+		return errSnapshotBootedWithoutIdentity
+	}
+	return nil
+}
+
 // WarmOptions configures what WarmBuild boots and exercises before capturing a Snapshot.
 type WarmOptions struct {
 	// Kexts preloads kernel extensions into kextHost before snapshotting (supported: "iosurface", "fairplay").
@@ -242,6 +257,9 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 	}
 	var identity *Identity
 	if run.Identity && snap.state.Identity == nil {
+		if err := snap.takesIdentity(); err != nil {
+			return nil, pb.cache, err
+		}
 		identity, err = resolveRunIdentity(run, image.Device(), "")
 		if err != nil {
 			return nil, pb.cache, err

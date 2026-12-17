@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -1356,6 +1357,25 @@ func TestSnapshotRejectsUntypedUlock(t *testing.T) {
 	snap.state.Procs = []snapProcess{{PID: 42, Threads: []snapThread{{UlockAddr: 0x4000}}}}
 	if _, err := snap.Instantiate(SnapshotRunConfig{}); err == nil || !strings.Contains(err.Error(), "missing ulock operation at 0x4000") {
 		t.Fatalf("legacy ulock waiter: %v", err)
+	}
+}
+
+// A snapshot whose kernel brought IOKit up without an identity is not given one: its drivers read
+// the device's tree at boot. One whose kernel did not, or that has one, is not refused for it.
+func TestSnapshotRefusesIdentityAfterIOKitBoot(t *testing.T) {
+	var snap Snapshot
+	snap.state.Magic = snapshotMagic
+	snap.state.Kext = &kextHostSnap{IOKitBoots: true}
+	if _, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Identity: &Identity{}}}); !errors.Is(err, errSnapshotBootedWithoutIdentity) {
+		t.Fatalf("identity given to a snapshot booted without one: %v", err)
+	}
+	snap.state.Identity = &Identity{}
+	if err := snap.takesIdentity(); err != nil {
+		t.Fatalf("snapshot saved with an identity: %v", err)
+	}
+	snap.state.Identity, snap.state.Kext.IOKitBoots = nil, false
+	if err := snap.takesIdentity(); err != nil {
+		t.Fatalf("snapshot whose kernel did not bring IOKit up: %v", err)
 	}
 }
 
