@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 45 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 802 sites across 133 files |
-| Structured `// limit(...)` annotations | 334 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 805 sites across 133 files |
+| Structured `// limit(...)` annotations | 339 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -139,7 +139,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
-| [`emulator/metadata.go`](emulator/metadata.go) | 9 | unimplemented |
+| [`emulator/metadata.go`](emulator/metadata.go) | 12 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
@@ -1272,7 +1272,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/metadata.go</code> (9)</summary>
+<summary><code>emulator/metadata.go</code> (12)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1283,6 +1283,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.chmodExtended` | `unimplemented` | root giving a file to the user or group that is all ones |
 | `Process.metadataAt` | `unimplemented` | changing a standard descriptor symlink itself |
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
+| `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name by someone other than root: not measured |
+| `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name of %d bytes: what APFS takes was not measured |
+| `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name on an iPhone: not measured |
 | `Process.setattrlist` | `unimplemented` | setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x) |
 | `Process.setattrlist` | `unimplemented` | setattrlist of when a file was made, which this host's file system does not keep |
 
@@ -2208,6 +2211,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | launchd also gives the logged-in user's context a right to send to the exception port of its domain ("exception"), which launchctl sets on the program it starts; launchd keeps no such port here, and the program has none. |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
 | `divergence` | [`emulator/mach.go`](emulator/mach.go) | host_get_clock_service gives the one clock port for SYSTEM_CLOCK and CALENDAR_CLOCK, and clock_get_time on it says the time of day, where a SYSTEM_CLOCK says the time since boot |
+| `divergence` | [`emulator/metadata.go`](emulator/metadata.go) | a volume's new name is kept by the machine for the rest of the run, and not on the volume: a later boot of the same data volume, or a snapshot, has the old one; renaming a Mac's system volume renames only it, where a Mac may rename its data volume with it (not measured) |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
@@ -2252,6 +2256,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads, zero here, was not found in the host, which keeps what it was given at its start and takes no write, nor read of a virtual Mac |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a path whose letters differ in case from the file's own name, on a volume that does not mind case, is taken as written as its own name |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of removing a file is denied of what is restricted or not to be removed and allowed of the rest, as measured of root and a user unconfined on macOS 27.2 with the system's integrity protection on |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
@@ -2281,6 +2287,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
+| `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that renaming a volume tells a watcher of the files' changes nothing is from the kernel's source, and was not measured of APFS |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
@@ -2350,6 +2357,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/messages.go`](emulator/messages.go) | XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | Guest root bypasses owner write permission on directories as in XNU. |
+| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common attributes, and a name longer than APFS takes, whose answer was not measured |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS. |

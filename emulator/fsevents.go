@@ -664,6 +664,12 @@ func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 	const made, written, read, finder, owner, group, mode, flags, security = 0x200, 0x400, 0x1000, 0x4000, 0x8000, 0x10000, 0x20000, 0x40000, 0x400000
 	list := p.read(a[1], 24)
 	common := le.Uint32(list[4:])
+	if common == 0 && le.Uint32(list[8:]) != 0 {
+		// A volume's name alone is the volume's to keep, and nothing is told of it: the kernel's
+		// source sets no file's attributes for it (setattrlist_internal).
+		// limit(unmeasured): that renaming a volume tells a watcher of the files' changes nothing is from the kernel's source, and was not measured of APFS
+		return func(int64) {}
+	}
 	if common == 0 || common&^(made|written|read|finder|owner|group|mode|flags|security) != 0 || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
 		return func(r int64) {
 			if r >= 0 {

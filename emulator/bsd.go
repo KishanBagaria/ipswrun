@@ -2870,6 +2870,43 @@ var (
 	sandboxNotOperations = []string{"no-such-operation", "opendirectory-user-read", "opendirectory-group-modify", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
 )
 
+// A path's sandbox check says how the path is taken in its flags, as libsandbox gives them: not
+// following a final link (SANDBOX_CHECK_NOFOLLOW) and only as the file's own name
+// (SANDBOX_CHECK_CANONICAL), as measured of the flags sandbox_check_by_audit_token passes.
+const (
+	sandboxCanonical = 2
+	sandboxNoFollow  = 8
+	sfRestricted     = 0x80000  // SF_RESTRICTED
+	sfNoUnlink       = 0x100000 // SF_NOUNLINK
+)
+
+// canonicalPath is whether path is written as the file's own name: from the root, with no
+// empty, . or .. part, and no link on the way to it (nor at its end, if it is followed): as
+// measured of / and /Volumes written so and with a trailing /, through .., and through /tmp.
+// limit(unmeasured): a path whose letters differ in case from the file's own name, on a volume that does not mind case, is taken as written as its own name
+func (p *Process) canonicalPath(path string, follow bool) bool {
+	if path == "/" {
+		return true
+	}
+	if !strings.HasPrefix(path, "/") {
+		return false
+	}
+	parts := strings.Split(path[1:], "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+		if i == len(parts)-1 && !follow {
+			break
+		}
+		_, info, errno := p.describePath("lstat", "/"+strings.Join(parts[:i+1], "/"), false)
+		if errno != 0 || info.mode&syscall.S_IFMT == syscall.S_IFLNK {
+			return false
+		}
+	}
+	return true
+}
+
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
 // process: allowed, with a result of 0, for the filter types the
 // guests use (none, 5, 6, 0x13, 0x1c, 0x22, 0x32, 0x41). A path (type 1) that is not there has a result of 2,
@@ -2891,7 +2928,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		if op != 0 && p.isMapped(op) {
 			what = p.cstr(op)
 		}
-		p.note("  sandbox check of pid %d: %s, filter type %#x, argument %s", pid, what, kind, p.sandboxArgument(kind, arg))
+		p.note("  sandbox check of pid %d: %s, filter type %#x, argument %s, flags %#x", pid, what, kind, p.sandboxArgument(kind, arg), flags)
 	}
 	// sandbox_check_by_reference sets bit 31 in flags (0xc0000000) and passes the handle at offset 48.
 	if flags&0x80000000 != 0 {
@@ -2933,11 +2970,19 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		return -eBADF
 	case kind <= 1 && forbidden:
 	case kind == 1:
-		if p.doAccess(p.cstr(arg)) != 0 {
+		// A path is followed to what it names, unless the check says not to follow a final
+		// link (sandboxNoFollow), and with sandboxCanonical it must be written as the file's own
+		// name is, or the check is denied.
+		path := p.cstr(arg)
+		_, info, errno := p.describePath("stat", path, flags&sandboxNoFollow == 0)
+		switch {
+		case errno != 0:
 			result = 2
-		} else if op != 0 && slices.Contains(sandboxNotOperations, name) {
+		case op != 0 && slices.Contains(sandboxNotOperations, name):
 			return -eINVAL
-		} else if name == "file-write-data" {
+		case flags&sandboxCanonical != 0 && !p.canonicalPath(path, flags&sandboxNoFollow == 0):
+			result = 1
+		case name == "file-write-data" && info.flags&sfRestricted != 0:
 			// The system's integrity protection is the Sandbox's too, and of every process,
 			// confined or not: writing what a file that is restricted (SF_RESTRICTED) holds is
 			// denied, which is how a path is found to be one of the system's own
@@ -2947,10 +2992,15 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			// /System/Library/Extensions), the nine without allowed (/, /Library, /private/tmp,
 			// /System/Library/Extensions itself).
 			// limit(unmeasured): a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed
-			const restricted = 0x80000 // SF_RESTRICTED
-			if _, info, errno := p.describePath("stat", p.cstr(arg), true); errno == 0 && info.flags&restricted != 0 {
-				result = 1
-			}
+			result = 1
+		case name == "file-write-unlink" && info.flags&(sfRestricted|sfNoUnlink) != 0:
+			// Removing a file that is restricted or not to be removed (SF_NOUNLINK, as / and
+			// /Library are) is denied too, which diskarbitrationd asks of the link it makes to
+			// the root volume in /Volumes before it renames the volume. As measured by root
+			// and a user on macOS 27.2 of twelve paths, each followed and not, written as the
+			// file's own name is or not (tests/kernel/system/sbunlink.c).
+			// limit(unmeasured): a sandbox check of removing a file is denied of what is restricted or not to be removed and allowed of the rest, as measured of root and a user unconfined on macOS 27.2 with the system's integrity protection on
+			result = 1
 		}
 	case kind == 0 && op != 0:
 		// An operation by its name, of anything: no process here is confined, and a Mac's kernel

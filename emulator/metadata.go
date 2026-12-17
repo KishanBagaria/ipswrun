@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -1001,6 +1002,62 @@ func sysFutimes(p *Process, a []uint64) int64 {
 	return hostCall(syscall.Futimes(f.host, []syscall.Timeval{syscall.NsecToTimeval(atime.UnixNano()), syscall.NsecToTimeval(mtime.UnixNano())}))
 }
 
+// setVolumeName is setattrlist of a volume's name (ATTR_VOL_INFO and ATTR_VOL_NAME) by a path to
+// anything on it: the name is a reference to the string, which must be inside the buffer with
+// room after it and is taken up to its last byte, which is made its end (the kernel's source,
+// setattrlist_internal). The volume is then called so, by its name and by its root's, for the
+// rest of the run, and the file systems' watchers hear it changed (VQ_UPDATE, with no data).
+// As measured on macOS 27.2 of an APFS disk image's volume, by root and by its owner: any path
+// on the volume renames it, an empty name is EINVAL, and VQ_UPDATE comes, which notifyd makes
+// com.apple.system.kernel.mountupdate. That a read-only system volume may be renamed is from
+// the source (vfs_setattr). A name with no ATTR_VOL_INFO is not looked at (the source).
+// limit(unmeasured): a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common attributes, and a name longer than APFS takes, whose answer was not measured
+// limit(divergence): a volume's new name is kept by the machine for the rest of the run, and not on the volume: a later boot of the same data volume, or a snapshot, has the old one; renaming a Mac's system volume renames only it, where a Mac may rename its data volume with it (not measured)
+func (p *Process) setVolumeName(path string, follow bool, volume uint32, values []byte) int64 {
+	t, _, errno := p.describePath("setattrlist", path, follow)
+	if errno != 0 {
+		return errno
+	}
+	if volume&attrVolInfo == 0 {
+		return 0
+	}
+	size := uint64(len(values))
+	if size < 8 {
+		return -eINVAL
+	}
+	offset, length := int64(int32(le.Uint32(values))), uint64(le.Uint32(values[4:]))
+	if offset < 0 || length == 0 || length > size || size-length < uint64(offset) || int64(size)-offset-int64(length) <= 0 {
+		return -eINVAL
+	}
+	name := values[offset : offset+int64(length)]
+	name[len(name)-1] = 0
+	if end := bytes.IndexByte(name, 0); end >= 0 {
+		name = name[:end]
+	}
+	if len(name) == 0 {
+		return -eINVAL
+	}
+	if p.cache.Platform.Embedded() {
+		p.unimplemented("setattrlist of a volume's name on an iPhone: not measured", nil)
+		return -eNOSYS
+	}
+	if p.uid != 0 {
+		p.unimplemented("setattrlist of a volume's name by someone other than root: not measured", nil)
+		return -eNOSYS
+	}
+	if len(name) > 255 {
+		p.unimplemented(fmt.Sprintf("setattrlist of a volume's name of %d bytes: what APFS takes was not measured", len(name)), nil)
+		return -eNOSYS
+	}
+	v := p.volumeAt(t.path)
+	if p.m.volumeNames == nil {
+		p.m.volumeNames = map[string]string{}
+	}
+	p.m.volumeNames[v.mount] = string(name)
+	p.m.filesystemEvent(vqUpdate)
+	return 0
+}
+
 // setattrlist sets the common attributes a file's dates, owner and mode are, in the order of
 // their bits. Any other attribute stops the run as unimplemented: the emulator has nowhere to
 // keep it.
@@ -1037,6 +1094,9 @@ func (p *Process) setattrlist(path string, list, buf, size uint64, follow bool, 
 		return -eNOMEM
 	}
 	values := p.read(buf, size)
+	if volume != 0 && common == 0 {
+		return p.setVolumeName(path, follow, volume, values)
+	}
 	if common&^attrSetSupports != 0 || volume != 0 || dir != 0 || file != 0 || fork != 0 {
 		p.unimplemented(fmt.Sprintf("setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x)", common&^attrSetSupports, volume, dir, file, fork), a)
 		return -eNOSYS
@@ -1235,6 +1295,10 @@ func sysSetattrlistat(p *Process, a []uint64) int64 {
 }
 
 func sysFsetattrlist(p *Process, a []uint64) int64 {
+	// A volume's attributes are the volume's to set, whatever the file is (see setVolumeName).
+	if f := p.fds[a[0]]; f != nil && !isNoFileFD(f) && f.base().path != "" && p.isMapped(a[1]+8) && le.Uint32(p.read(a[1]+8, 4)) != 0 {
+		return p.setattrlist(f.base().path, a[1], a[2], a[3], a[4]&optNoFollow == 0, a)
+	}
 	f, _, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno

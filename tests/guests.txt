@@ -408,6 +408,7 @@ jobenvironment	tests/kernel/system	macos,ios	--root --on-demand com.apple.DumpPa
 jobvalues	tests/kernel/system	macos,ios
 userbootstrap	tests/kernel/system	macos
 usercontext	tests/kernel/system	macos
+sbunlink	tests/kernel/system	macos
 statusports	tests/kernel/system	macos,ios
 pathstate	tests/kernel/system	macos	--root --on-demand com.vix.cron
 coalitioninfo	tests/kernel/system	macos
@@ -562,6 +563,7 @@ auditidentity	tests/kernel/system	macos
 nstatquery	tests/kernel/sockets	macos,ios
 psetpriv	tests/kernel/mach	macos,ios
 dirbirth	tests/kernel/files	macos,ios
+volrename	tests/kernel/files	macos	--root
 dirstats	tests/kernel/files	macos,ios
 nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 nstatowner	tests/kernel/sockets	macos,ios	--root -- --isolated-guest

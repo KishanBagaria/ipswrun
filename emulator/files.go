@@ -5761,6 +5761,22 @@ func (p *Process) volumeAt(path string) volume {
 // mountedVolume applies only the machine's own attachment. The global
 // volume templates are shared by runs of different releases.
 func (p *Process) mountedVolume(v volume) volume {
+	v = p.attachedVolume(v)
+	if name, renamed := p.machineVolumeName(v.mount); renamed {
+		v.name = name
+	}
+	return v
+}
+
+func (p *Process) machineVolumeName(mount string) (string, bool) {
+	if p.m == nil {
+		return "", false
+	}
+	name, ok := p.m.volumeNames[mount]
+	return name, ok
+}
+
+func (p *Process) attachedVolume(v volume) volume {
 	if p.m == nil || p.m.restoreRoot == nil {
 		return v
 	}

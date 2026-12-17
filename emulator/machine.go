@@ -29,6 +29,8 @@ type Machine struct {
 	// The Preboot and Data volumes added to the restore disk (addRestoreVolumes), bound with the
 	// root; nil when none were.
 	restorePreboot, restoreData *volume
+	// The names volumes were given (setattrlist), by where they are mounted.
+	volumeNames map[string]string
 
 	procs []*Process
 	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
