@@ -53,7 +53,7 @@ func dtNameMatches(node *ioEntry, name string) bool {
 		if !ok {
 			continue
 		}
-		for _, have := range strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00") {
+		for _, have := range dtStrings(raw) {
 			if prefix, wild := strings.CutSuffix(name, "*"); wild {
 				if strings.HasPrefix(have, prefix) {
 					return true
@@ -64,6 +64,11 @@ func dtNameMatches(node *ioEntry, name string) bool {
 		}
 	}
 	return false
+}
+
+// dtStrings is a device tree property's list of strings, each ended by a zero.
+func dtStrings(raw []byte) []string {
+	return strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 }
 
 // dtPersonalities are the kernelcache's personalities that name a node of the device tree, with

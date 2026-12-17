@@ -457,11 +457,27 @@ func (m *Machine) holdForBoot(p *Process) {
 	if len(m.booting) == 0 {
 		return
 	}
+	p.hold()
+	m.bootHeld = append(m.bootHeld, p)
+}
+
+// hold has the process's threads wait until release.
+func (p *Process) hold() {
 	for _, t := range p.threads {
 		t.suspendCount++
 	}
 	p.quiet = false
-	m.bootHeld = append(m.bootHeld, p)
+}
+
+// release lets the threads hold made wait go on.
+func (p *Process) release() {
+	for _, t := range p.threads {
+		if t.suspendCount > 0 {
+			t.suspendCount--
+		}
+		p.syncThread(t)
+	}
+	p.quiet = false
 }
 
 // booted lets the run's programs go on once each job a Mac starts at boot waits for messages:
@@ -491,13 +507,7 @@ func (m *Machine) booted() {
 	}
 	m.booting = nil
 	for _, p := range m.bootHeld {
-		for _, t := range p.threads {
-			if t.suspendCount > 0 {
-				t.suspendCount--
-			}
-			p.syncThread(t)
-		}
-		p.quiet = false
+		p.release()
 	}
 	m.bootHeld = nil
 }

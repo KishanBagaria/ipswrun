@@ -54,10 +54,7 @@ func (m *Machine) LogIn(g Guest) error {
 	}
 	m.login, m.loginVerb = p, g.Args[0]
 	m.holdForBoot(p)
-	for _, t := range main.threads {
-		t.suspendCount++
-		main.quiet = false
-	}
+	main.hold()
 	return nil
 }
 
@@ -69,12 +66,6 @@ func (m *Machine) loggedIn(p *Process, how string) {
 		stopf("the user's login (%s %s) exited %s: the user is not logged in", loginProgram, m.loginVerb, how)
 	}
 	main := m.procs[0]
-	for _, t := range main.threads {
-		if t.suspendCount > 0 {
-			t.suspendCount--
-			main.quiet = false
-		}
-		main.syncThread(t)
-	}
+	main.release()
 	main.note("  the user has logged in (%s)", loginProgram)
 }

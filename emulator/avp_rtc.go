@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // The machine's clocks of the day: the virtual platform's own (avp,rtc), which
@@ -157,7 +156,7 @@ func (k *kextHost) attachRTCs() {
 func dtCompatible(e *ioEntry, c string) []*ioEntry {
 	var found []*ioEntry
 	for _, child := range e.children {
-		if raw, ok := property(child.loaded, "compatible"); ok && slices.Contains(strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00"), c) {
+		if raw, ok := property(child.loaded, "compatible"); ok && slices.Contains(dtStrings(raw), c) {
 			found = append(found, child)
 		}
 		found = append(found, dtCompatible(child, c)...)
