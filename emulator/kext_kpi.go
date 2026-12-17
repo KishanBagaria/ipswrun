@@ -3862,12 +3862,13 @@ func kpiCopyPortNameForObjectInTask(k *kextHost) {
 // IKOT_IOKIT_IDENT port, which no request is made of): the same port for the object each time,
 // which holds a reference to it until the last right to it goes.
 func (k *kextHost) identSendRight(proc *Process, obj uint64) uint32 {
-	q := k.objPorts[obj]
+	o := &kextObjPort{k: k, objAddr: obj, ident: true}
+	q := k.objPorts[o.key()]
 	if q == nil || q.dead {
 		// Retain the OSObject on behalf of the Mach port right.
 		k.retainOSObject(obj)
-		q = &port{m: k.m, object: &kextObjPort{k: k, objAddr: obj, ident: true}}
-		k.objPorts[obj] = q
+		q = &port{m: k.m, object: o}
+		k.objPorts[o.key()] = q
 	}
 	return proc.sendRight(q)
 }

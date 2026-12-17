@@ -155,7 +155,7 @@ func (k *kextHost) endQuietWaits(now time.Time) (next time.Time) {
 // count with the kind of the ident ports between them (IOMachPort::noMoreSenders(port,
 // IKOT_IOKIT_IDENT, mscount)), iokit/Kernel/IOUserClient.cpp.
 func (k *kextHost) checkInTokenCancel(kern *macho.File) uint64 {
-	meta := k.symByName["__ZN24IOUserServerCheckInToken10gMetaClassE"]
+	meta := k.metaClassNamed("IOUserServerCheckInToken")
 	_, ident := k.makeSendRight()
 	if meta == 0 || ident == 0 {
 		return 0
@@ -168,32 +168,42 @@ func (k *kextHost) checkInTokenCancel(kern *macho.File) uint64 {
 	return 0
 }
 
-// callAfterIdentCast is, for iokit_ident_no_senders, the first call fn makes after it makes the
-// address of meta, where fn's first call is given its own second argument as the third and ident
-// as the second (mov x2, x1; mov w1, #ident); 0 for any other function.
+// callAfterIdentCast is, for iokit_ident_no_senders, the first call fn makes, after its first and
+// after it makes the address of meta, of anything but the cast itself (OSMetaClassBase::
+// safeMetaCast, where OSDynamicCast is not inlined), where fn's first call is given its own second
+// argument as the third and ident as the second (mov x2, x1 or w2, w1; mov w1, #ident); 0 for
+// any other function, and for any call past the end of fn (the next function's pacibsp).
 func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint64 {
 	const most = 64
 	fn = k.afterBTI(fn)
-	sawIdent, sawCount, sawMeta := false, false, false
+	cast := k.symByName["__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass"]
+	sawIdent, sawCount, sawMeta, sawFirst := false, false, false, false
 	for i := range most {
 		pc := fn + uint64(i*4)
+		if k.mapped[pc/pageSize] == 0 {
+			return 0
+		}
 		w := k.origWord(pc)
 		switch {
+		case i > 0 && w == 0xD503237F: // pacibsp: the next function
+			return 0
 		case w == 0x52800001|ident<<5: // mov w1, #ident
 			sawIdent = true
-		case w == 0xAA0103E2 && !sawIdent: // mov x2, x1
+		case w&0x7FFFFFFF == 0x2A0103E2 && !sawIdent: // mov x2, x1 or mov w2, w1
 			sawCount = true
 		}
-		if rd, page, ok := decodeADRP(pc, w); ok {
+		if rd, page, ok := decodeADRP(pc, w); ok && i+1 < most && k.mapped[(pc+4)/pageSize] != 0 {
 			if _, rn, off, ok := decodeADDImm(k.origWord(pc + 4)); ok && rn == rd && page+off == meta {
 				sawMeta = true
 			}
 		}
 		if isBL, _, dst := decodeBranch(pc, w); isBL {
-			if !sawIdent || !sawCount {
+			switch {
+			case !sawFirst && (!sawIdent || !sawCount):
 				return 0
-			}
-			if sawMeta {
+			case !sawFirst:
+				sawFirst = true
+			case sawMeta && dst != cast:
 				return dst
 			}
 		}

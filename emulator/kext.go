@@ -131,7 +131,7 @@ type kextHost struct {
 	sharedMaps map[*sharedMemory]*kextSharedMap
 
 	// Mach port <-> OSObject* bridge for IOSurfaceCreateMachPort / IOSurfaceLookupFromMachPort.
-	objPorts map[uint64]*port // OSObject* -> port (with object: *kextObjPort)
+	objPorts map[uint64]*port // OSObject* -> port (with object: *kextObjPort); its ident port at OSObject*|1 (kextObjPort.key)
 
 	// Registered IOService* instances captured by IOService::registerService.
 	services     map[string]uint64 // class name -> IOService* (e.g. "IOSurfaceRoot")
@@ -379,6 +379,16 @@ type kextObjPort struct {
 	ident   bool // an ident port (IKOT_IOKIT_IDENT), as copyPortNameForObjectInTask and iokit_make_send_right make
 }
 
+// key is where objPorts has the port: an object's ident port is not its object port, as the
+// kernel's are not (IKOT_IOKIT_IDENT and IKOT_IOKIT_OBJECT), and is kept apart from it at the
+// object's address with its low bit set, which no object's has.
+func (o *kextObjPort) key() uint64 {
+	if o.ident {
+		return o.objAddr | 1
+	}
+	return o.objAddr
+}
+
 func (o *kextObjPort) request(*Process, uint32, []byte) (migReply, bool) {
 	return migReply{}, false
 }
@@ -387,7 +397,7 @@ func (o *kextObjPort) released() {
 	// Release the kext OSObject reference once the last send right disappears, after what the
 	// kernel does when an ident port has no more senders (iokit_ident_no_senders).
 	if o.k != nil && o.k.uc != nil && o.objAddr != 0 {
-		delete(o.k.objPorts, o.objAddr)
+		delete(o.k.objPorts, o.key())
 		if o.ident {
 			o.k.identNoSenders(o.objAddr)
 		}
