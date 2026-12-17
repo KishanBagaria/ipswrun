@@ -287,7 +287,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	if routine == routineLookUp || routine == routineLookUpLegacy {
 		user = m.userDomain(p, request)
 		if macUserLookup {
-			if err := m.userDomainError(request); err != 0 {
+			if err := m.userDomainError(p, request); err != 0 {
 				p.answerLaunchd(msg, routine, request, reply.set("error", err), true)
 				return true
 			}

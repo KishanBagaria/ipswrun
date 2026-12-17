@@ -13,8 +13,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 810 sites across 134 files |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 812 sites across 134 files |
 | Structured `// limit(...)` annotations | 344 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -93,7 +93,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
-| [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
+| [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
@@ -125,7 +125,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 50 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
-| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 3 | unimplemented |
+| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 4 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
@@ -617,11 +617,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/fsevents.go</code> (12)</summary>
+<summary><code>emulator/fsevents.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.changing` | `unimplemented` | a file open to be written to mapped shared while the files' changes are watched (/dev/fsevents) |
+| `Process.cloned` | `unimplemented` | a copy that shares its content of what is not a file, or of a file not told by its name, while the files' changes are watched (/dev/fsevents): not measured:… |
 | `Process.fseventsClone` | `unimplemented` | a watcher of the files' changes (/dev/fsevents) after a file open to be written to was mapped shared, whose unmapping a Mac tells of |
 | `Process.fseventsRead` | `unimplemented` | a read of the files' changes that is not to wait, with none to read |
 | `Process.opening` | `unimplemented` | a file emptied by an open that is only to read, while the files' changes are watched (/dev/fsevents) |
@@ -1117,10 +1118,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchddomain.go</code> (3)</summary>
+<summary><code>emulator/launchddomain.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Machine.userDomainError` | `unimplemented` | launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here |
 | `Process.lookupUserBootstrap` | `unimplemented` | launchd per-user lookup in an unmeasured domain |
 | `Process.userContext` | `unimplemented` | launchd 835 (a user's context) of uid %d, who is not logged in: a new audit session on a Mac, not measured |
 | `Process.userContext` | `unimplemented` | launchd 835 (a user's context) with %v: only a uid in the system's domain, on a Mac, was measured |
@@ -2146,7 +2148,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
-| `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the domain is only remembered: the agents of its session are not loaded for |
+| `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the domain is only remembered: the agents of its session are not loaded for that user, as launchd loads them, and what is asked of it after stops the run. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
@@ -2606,7 +2608,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | keeps says whether a process that is becoming another program keeps a descriptor of a file: its own locks on the file then stay, whatever else of it is closed for the new program, by the kernel's source (not measured). |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | A signature that does not parse or is longer than 40 MB, one by a team and the signature of what is not a regular file stop, not measured. |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | linking is link and linkat, a second name given a file: the new name is told as a file made (0), with the mark of a file that has several names, and then the directory the file was in as changed (2), as measured as root in a virtual… |
-| [`emulator/fsevents.go`](emulator/fsevents.go) | unmeasuredChanges are calls that change a file in ways that were not measured, or that were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy that shares its content, a rename that says how, attributes set… |
+| [`emulator/fsevents.go`](emulator/fsevents.go) | unmeasuredChanges are calls that change a file in ways that were not measured, or that were and are not built yet: a name for a file (link, which a Mac tells oddly of), a rename that says how, attributes set together, a file written… |
 | [`emulator/gated.go`](emulator/gated.go) | Flags above 4 were not measured and stop. |
 | [`emulator/hostinput.go`](emulator/hostinput.go) | what was not measured |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | As measured: a family other than 0 leaves out the addresses of the other families, and one that no address has leaves the interface alone; an interface there is not is nothing, in no bytes; the third number is not looked at; with no room… |

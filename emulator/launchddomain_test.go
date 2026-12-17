@@ -158,3 +158,23 @@ func TestUserSession(t *testing.T) {
 		t.Errorf("not root: %v", r)
 	}
 }
+
+func TestUserSessionShapes(t *testing.T) {
+	p := newProcess(t)
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
+	p.uid = 0
+	props := func() *xpcDictionary {
+		return (&xpcDictionary{}).set("handle", uint64(262)).set("type", uint64(2)).set("session", "Background")
+	}
+	for name, req := range map[string]*xpcDictionary{
+		"no properties":       (&xpcDictionary{}).set("handle", uint64(0)).set("flags", uint64(0)).set("type", uint64(1)).set("other", uint64(0)),
+		"no flags":            (&xpcDictionary{}).set("handle", uint64(0)).set("other", uint64(0)).set("type", uint64(1)).set("properties", props()),
+		"a user past 32 bits": (&xpcDictionary{}).set("handle", uint64(0)).set("flags", uint64(0)).set("type", uint64(1)).set("properties", props().set("handle", uint64(1<<32+262))),
+	} {
+		if p.m.userSession(p, req, &xpcDictionary{}) {
+			t.Errorf("%s: answered", name)
+		}
+	}
+}

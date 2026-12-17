@@ -60,10 +60,14 @@ func (p *Process) bootstrapDomain(name uint32) (uid uint32, system, known bool) 
 // macOS resolves an explicit user domain before dispatch. The login and
 // root domains exist independently of whether anyone requested their ports.
 // An absent domain returns a bare error, unlike a denied service lookup.
-func (m *Machine) userDomainError(request *xpcDictionary) int64 {
+func (m *Machine) userDomainError(p *Process, request *xpcDictionary) int64 {
 	handle, ok := request.values["handle"].(uint64)
 	if !ok {
 		return eINVAL
+	}
+	if handle <= 1<<32-1 && m.userSessions[uint32(handle)] && m.userBootstraps[uint32(handle)] == nil {
+		p.unimplemented(fmt.Sprintf("launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here", handle), nil)
+		return eNOSYS
 	}
 	if handle != 0 && handle != uint64(m.user.uid) && (handle > 1<<32-1 || m.userBootstraps[uint32(handle)] == nil) {
 		return ePERM
@@ -87,7 +91,7 @@ func (p *Process) lookupUserBootstrap(request, reply *xpcDictionary) (bare bool)
 		reply.set("error", int64(eINVAL))
 		return true
 	case kind == 2 && !p.cache.Platform.Embedded():
-		if err := p.m.userDomainError(request); err != 0 {
+		if err := p.m.userDomainError(p, request); err != 0 {
 			reply.set("error", err)
 			return true
 		}
@@ -248,16 +252,24 @@ func (p *Process) userContext(request, reply *xpcDictionary) bool {
 // answer); asked again, or of a user with a domain, in that session or another, 37 (EALREADY);
 // asked by another user, 1 (EPERM). Neither answer says whose request it was.
 //
-// limit(diverge): the domain is only remembered: the agents of its session are not loaded for
-// that user, as launchd loads them.
+// limit(diverge): the domain is only remembered: the agents of its session are not loaded for that user, as launchd loads them, and what is asked of it after stops the run.
 func (m *Machine) userSession(p *Process, request, reply *xpcDictionary) bool {
 	props, ok := request.values["properties"].(*xpcDictionary)
-	session, named := props.values["session"].(string)
-	if !ok || len(request.keys) != 4 || request.uint("type") != 1 || request.uint("handle") != 0 || request.uint("flags") != 0 ||
-		len(props.keys) != 3 || props.uint("type") != 2 || !named || session == "" || p.cache == nil || p.cache.Platform.Embedded() {
+	if !ok || props == nil {
 		return false
 	}
-	uid := uint32(props.uint("handle"))
+	session, named := props.values["session"].(string)
+	kind, typed := request.values["type"].(uint64)
+	handle, handled := request.values["handle"].(uint64)
+	flags, flagged := request.values["flags"].(uint64)
+	userKind, userTyped := props.values["type"].(uint64)
+	user, given := props.values["handle"].(uint64)
+	if len(request.keys) != 4 || !typed || kind != 1 || !handled || handle != 0 || !flagged || flags != 0 ||
+		len(props.keys) != 3 || !userTyped || userKind != 2 || !given || user > 1<<32-1 || !named || session == "" ||
+		p.cache == nil || p.cache.Platform.Embedded() {
+		return false
+	}
+	uid := uint32(user)
 	switch {
 	case p.uid != 0:
 		reply.set("error", int64(ePERM))
