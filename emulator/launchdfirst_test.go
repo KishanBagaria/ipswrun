@@ -221,5 +221,25 @@ func TestStartLoadedToo(t *testing.T) {
 		if loads["test.first"] != 1 || loads["test.later"] != 1 || len(m.deferred) != 2 {
 			t.Errorf("loads %v, deferred %d", loads, len(m.deferred))
 		}
+		// A job one of whose services a live guest of the snapshot provides in the job's own
+		// domain is left to it; the same name in the other domain, or of a guest that has
+		// exited, does not stop it.
+		guest := &Process{}
+		m.services["test.taken.xpc"] = &service{provider: guest}
+		m.userServices = map[string]*service{"test.agent.xpc": {provider: guest}, "test.gone.xpc": {provider: &Process{exited: true}}}
+		taken, agent, other, gone := job("test.taken"), job("test.agent"), job("test.other"), job("test.gone")
+		taken.Services = []string{"test.taken.other", "test.taken.xpc"}
+		agent.Services, agent.Agent = []string{"test.agent.xpc"}, true
+		other.Services, other.Agent = []string{"test.taken.xpc"}, true
+		gone.Services, gone.Agent = []string{"test.gone.xpc"}, true
+		if err := m.startLoadedToo(list(taken, agent, other, gone)); err != nil {
+			t.Fatal(err)
+		}
+		if loads["test.taken"] != 0 || loads["test.agent"] != 0 || loads["test.other"] != 1 || loads["test.gone"] != 1 {
+			t.Errorf("provided by a guest: loads %v", loads)
+		}
+		if s := m.services["test.taken.xpc"]; s.provider != guest {
+			t.Errorf("the guest's service was taken")
+		}
 	})
 }

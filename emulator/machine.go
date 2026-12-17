@@ -372,13 +372,35 @@ func (m *Machine) startLoaded() {
 
 // startLoadedToo has launchd start the jobs listed as it loads them, if it has started those it
 // started as it loaded the rest: of a machine restored with an identity it was saved without,
-// those that start because it has one.
+// those that start because it has one. A job one of whose services a guest of the snapshot
+// already provides in its domain is left to that guest.
 func (m *Machine) startLoadedToo(list func() ([]LoadedJob, error)) (err error) {
 	defer guard(&err)
 	if m.loadedStarted {
-		m.load(list)
+		m.load(func() ([]LoadedJob, error) {
+			jobs, err := list()
+			return slices.DeleteFunc(slices.Clone(jobs), m.servicesProvided), err
+		})
 	}
 	return nil
+}
+
+// servicesProvided is whether a live process provides one of the job's services in its domain.
+func (m *Machine) servicesProvided(job LoadedJob) bool {
+	return slices.ContainsFunc(job.Services, func(name string) bool { return m.liveProvider(name, job.Agent) != nil })
+}
+
+// liveProvider is the process that provides the service in the system's domain, or the user's,
+// if it has not exited.
+func (m *Machine) liveProvider(name string, user bool) *Process {
+	s := m.services[name]
+	if user {
+		s = m.userServices[name]
+	}
+	if s == nil || s.provider == nil || s.provider.exited {
+		return nil
+	}
+	return s.provider
 }
 
 // load has launchd load the jobs listed that start as they are loaded.

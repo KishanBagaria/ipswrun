@@ -41,12 +41,8 @@ func (m *Machine) warmService(name string, g *Guest) (err error) {
 	defer guard(&err)
 	user := g.Job != nil && g.Job.Agent
 	for _, provided := range g.Services {
-		at := m.services[provided]
-		if user {
-			at = m.userServices[provided]
-		}
-		if at != nil && at.provider != nil && !at.provider.exited {
-			return fmt.Errorf("service %s already provided by %s", provided, at.provider.exePath)
+		if at := m.liveProvider(provided, user); at != nil {
+			return fmt.Errorf("service %s already provided by %s", provided, at.exePath)
 		}
 	}
 	m.demand(nil, name, g, user)
