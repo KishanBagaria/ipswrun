@@ -273,6 +273,15 @@ func TestAdminAndNFSSyscalls(t *testing.T) {
 			if !ok || len(reply.memory) < 1 || string(reply.memory[0].data) != "<dict ID=\"0\"></dict>\x00" {
 				t.Errorf("kextRequest(%q) = (ok=%v, mem=%+v)", xmlReq, ok, reply.memory)
 			}
+			// What the kernel logged: an empty array with no log flags, and with some (kernelmanagerd's
+			// 0xff2) the two arrays it gathered into, as measured on macOS 27.2.
+			for flags, want := range map[uint32]string{0: `<array ID="0"></array>`, 0xff2: `<array ID="0"><array ID="1"></array><array ID="2"></array></array>`} {
+				le.PutUint32(body[52:56], flags)
+				reply, ok := p.kextRequest(body)
+				if !ok || len(reply.memory) != 2 || string(reply.memory[1].data) != want+"\x00" {
+					t.Errorf("kextRequest(%q) with log flags %#x = (ok=%v, mem=%+v), want log %s", xmlReq, flags, ok, reply.memory, want)
+				}
+			}
 		}
 	})
 }

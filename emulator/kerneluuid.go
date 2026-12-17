@@ -220,6 +220,20 @@ func (m *Machine) kernelLogStrings() ([]byte, bool) {
 	return m.logStrings, m.logStringsErr == nil
 }
 
+// kextRequestLog is what kext_request hands back of the kernel's log for a request with these
+// user_log_flags: with none, an empty array, as no array was made to gather into; with some,
+// the array of the two it gathered the messages' flags and the messages into
+// (OSKext::setUserSpaceLogFilter and clearUserSpaceLogFilter, libkern/c++/OSKext.cpp), which
+// here are empty, as the kernel logs nothing. As measured as root on macOS 27.2 of a query of
+// the Auxiliary collection with flags 0 and 0xff2 (kernelmanagerd's, which ends itself if
+// the array has not the two).
+func kextRequestLog(flags uint32) string {
+	if flags == 0 {
+		return `<array ID="0"></array>`
+	}
+	return `<array ID="0"><array ID="1"></array><array ID="2"></array></array>`
+}
+
 // kextRequest is kext_request of the host's port, which a user may ask too: a question written
 // as a property list, answered with one, with what the kernel logged meanwhile (nothing) and
 // how it went. OSBundleAllPrelinked includes inactive bundles. The loaded-only
@@ -324,7 +338,7 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 		p.note("  kext_request not answered: %q", question)
 		return migReply{}, false
 	}
-	said, logged := []byte(answer+"\x00"), []byte("<array ID=\"0\"></array>\x00")
+	said, logged := []byte(answer+"\x00"), []byte(kextRequestLog(le.Uint32(body[52:]))+"\x00")
 	reply := migReply{complex: true, memory: []outOfLine{{at: 24 + 4, data: said}, {at: 24 + 4 + 16, data: logged}}}
 	reply.body = append(le32(2), memoryDescriptor(len(said))...)
 	reply.body = append(reply.body, memoryDescriptor(len(logged))...)
