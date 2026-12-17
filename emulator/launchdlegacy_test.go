@@ -472,3 +472,28 @@ func TestLegacyTimerBounds(t *testing.T) {
 		}
 	}
 }
+
+// A daemon, and a child it forks, starting or stopping by label what is no job in the system's
+// domain are answered no such process; a daemon of the build's is not answered.
+func TestLegacyControlSystemNoJob(t *testing.T) {
+	p := newProcess(t)
+	m := p.m
+	p.uid, m.user.uid, p.initialDomain = 0, 501, bootstrapSystem
+	m.cfg.JobByLabel = func(label string) (*Job, bool, error) {
+		if label == "com.apple.lockd" {
+			return &Job{plist: &launchdJob{raw: map[string]any{"Label": label}}}, false, nil
+		}
+		return nil, false, nil
+	}
+	req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
+	for _, action := range []string{"StartJob", "StopJob"} {
+		reply := &xpcDictionary{}
+		if g, known := m.legacyControl(p, req, action, "com.apple.statd", reply); !known || g != nil || reply.values["response"] != uint64(eSRCH) {
+			t.Errorf("%s of no job: %v, %t, %v", action, g, known, reply)
+		}
+		reply = &xpcDictionary{}
+		if _, known := m.legacyControl(p, req, action, "com.apple.lockd", reply); known {
+			t.Errorf("%s of a daemon of the build was answered %v", action, reply)
+		}
+	}
+}

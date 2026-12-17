@@ -350,9 +350,13 @@ func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
 // On macOS 27.2.1 a StartJob during the throttle interval queued one
 // launch, even when repeated. StopJob cancelled that request (89),
 // but a job with OnDemand=false still restarted on its own.
+// The system's domain, where rpc.lockd submits com.apple.statd and starts it again as it
+// ends, answered a daemon (a job submitted as root, in a macOS 27.2 virtual machine) and a child
+// it forked as a user's does: a job it submitted that ended started (0), within its throttle
+// interval once and later (0, 0), that start cancelled (89), and a label that is no job's 3.
 func (m *Machine) legacyControl(p *Process, request *xpcDictionary, action, label string, reply *xpcDictionary) (*Guest, bool) {
 	user, known := m.legacyDomain(p, request)
-	if !known || !user || label == "" || strings.IndexByte(label, 0) >= 0 {
+	if !known || label == "" || strings.IndexByte(label, 0) >= 0 {
 		return nil, false
 	}
 	status := func(code uint64) (*Guest, bool) {
