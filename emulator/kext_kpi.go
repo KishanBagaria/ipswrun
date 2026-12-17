@@ -1117,9 +1117,9 @@ func (k *kextHost) initMIG(kern *macho.File) {
 	names := k.functionsNaming(kern, "mig_table_max_displ = %d mach_kobj_count = %d\n", 1)
 	base := k.toEL0(sec.Addr)
 	for off := uint64(0); off+24 <= sec.Size; off += 24 {
-		// The entry is of mig_init itself, at its bti c: the function before it may end
-		// right there and have an entry too.
-		if fn := k.u64(base + off + 8); slices.Contains(names, fn) {
+		// The entry is of mig_init itself, at its bti c where it has one, which its name is
+		// found after: the function before it may end right there and have an entry too.
+		if fn := k.u64(base + off + 8); slices.Contains(names, k.afterBTI(fn)) {
 			k.call(fn, k.u64(base+off+16))
 			return
 		}
