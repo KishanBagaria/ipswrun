@@ -12,12 +12,15 @@
 #                by survey runs. A queued message does not establish provider startup.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
 #                arguments in a fresh writable directory under `--missing` and rank missing calls.
-#                Compare with a macOS VM using tests/survey/native.pl and tests/survey/score.py.
+#                Each is started by the release's perl, as tests/survey/native.pl starts it on a
+#                Mac, so that its parent is no more launchd than there. Compare with a macOS VM
+#                using native.pl and tests/survey/score.py, with --network as the VM has one.
 #
 # Options:
 #   --device=PROD   Target device (default: Macmini9,1)
 #   --identity      Give the machine an identity and its device's kernel extensions
 #                   (VirtualMac2,1 is then as the VM of native.pl)
+#   --network       Let the guests reach the network beyond the machine (ipswrun --network)
 #   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn
 #   --runner=PATH   Reuse a prebuilt ipswrun (already signed on macOS), relative to repo root or absolute
 #   --offline       Use only pages already in IPSWRUN_CACHE (defaults to the matrix cache)
@@ -33,7 +36,7 @@ mode=$1
 shift
 
 device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-timeout= limit=0 native= executable= offline= identity=
+timeout= limit=0 native= executable= offline= identity= network=
 while [ $# -gt 1 ]; do
 	case $1 in
 	--device=*) device=${1#--device=} ;;
@@ -46,6 +49,7 @@ while [ $# -gt 1 ]; do
 	--limit=*) limit=${1#--limit=} ;;
 	--offline) offline=1 ;;
 	--identity) identity=1 ;;
+	--network) network=1 ;;
 	--native) native=1 ;;
 	-h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -79,6 +83,7 @@ ipsw_flags=(--cache "$cache" --timeout "$timeout")
 [ -z "$offline" ] || ipsw_flags+=(--offline)
 [ -z "$device" ] || ipsw_flags+=(--device "$device")
 [ -z "$identity" ] || ipsw_flags+=(--identity)
+[ -z "$network" ] || ipsw_flags+=(--network)
 [ -z "$backend" ] || ipsw_flags+=(--backend "$backend")
 
 summarize_missing() {
@@ -109,6 +114,9 @@ summarize_missing() {
 	}
 	' "$@" 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2
 }
+
+# How binaries are started: by a parent that waits for them, as on a Mac (native.pl).
+parent='my $c = fork // die "fork: $!"; if (!$c) { exec { $ARGV[0] } @ARGV; exit 127 } waitpid($c, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)'
 
 case $mode in
 frameworks)
@@ -146,8 +154,9 @@ daemons|binaries)
 			name=$(basename "$col1")
 			log="$results/logs/${idx}_${name}.log"
 			# A program like yes writes without end: cap the log and record how the run ended.
+			# perl forks it and exits as it did, a signal as a shell says it (128 + N).
 			(set +e
-				"$executable" "${ipsw_flags[@]}" --missing --cwd '~/tmp' "$release" "system:$col1" < /dev/null 2>&1 | perl tests/survey/cap.pl > "$log"
+				"$executable" "${ipsw_flags[@]}" --missing --cwd '~/tmp' "$release" system:/usr/bin/perl -e "$parent" "$col1" < /dev/null 2>&1 | perl tests/survey/cap.pl > "$log"
 				status=("${PIPESTATUS[@]}")
 				[ "${status[1]}" -eq 0 ] || exit 1
 				printf '\nsurvey-exit: %s\n' "${status[0]}" >> "$log") &
