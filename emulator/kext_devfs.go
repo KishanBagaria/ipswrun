@@ -1,5 +1,7 @@
 package emulator
 
+import "slices"
+
 // The kernel's device nodes. A driver makes the nodes of its devices in the kernel's own devfs
 // (devfs_make_node, which the kernel's own code runs here): a name, the device's number, block
 // or character, and an owner, a group and permissions, as IOMediaBSDClient makes a disk's
@@ -81,12 +83,7 @@ func kpiDevfsMadeNode(k *kextHost) {
 // kpiDevfsRemove is devfs_remove(handle): the kernel's own removes the node.
 func kpiDevfsRemove(k *kextHost) {
 	handle := k.x(0)
-	for i, n := range k.devfsNodes {
-		if n.Handle == handle {
-			k.devfsNodes = append(k.devfsNodes[:i:i], k.devfsNodes[i+1:]...)
-			break
-		}
-	}
+	k.devfsNodes = slices.DeleteFunc(k.devfsNodes, func(n *devfsNode) bool { return n.Handle == handle })
 	k.passThrough = true
 }
 

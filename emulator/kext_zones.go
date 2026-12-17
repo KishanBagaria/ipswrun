@@ -78,7 +78,12 @@ func (k *kextHost) findROZones() *kextROZones {
 		case w&0xFFC0001F == 0x7100001F && ro.metaAt != 0: // cmp w, #zone
 			ro.threadZID = uint16(w >> 10 & 0xFFF)
 		}
-		if rd < 31 {
+		m := addressWrites(w)
+		forget(&at, m, 0)
+		if w&0xFFFFFFE0 != 0xD538D080 && m>>tpidr&1 != 0 {
+			tpidr = 32 // the thread is no longer in it
+		}
+		if made != 0 && rd < 31 {
 			at[rd] = made
 		}
 		if ro.threadZID != 0 {

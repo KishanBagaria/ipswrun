@@ -199,3 +199,114 @@ func TestStrippedLabelEntitlementsUnfound(t *testing.T) {
 		t.Errorf("got %v, want a stop", caught)
 	}
 }
+
+// Which general registers an instruction writes, of each kind of instruction the code scanners
+// read past: encodings as llvm-mc makes them.
+func TestGPRWrites(t *testing.T) {
+	const call = 1<<19 - 1 | 1<<30
+	for _, c := range []struct {
+		w    uint32
+		asm  string
+		want uint32
+	}{
+		{0x90000008, "adrp x8, 0", 1 << 8},
+		{0x91004109, "add x9, x8, #16", 1 << 9},
+		{0x910043FF, "add sp, sp, #16", 0},
+		{0x528000A3, "movz w3, #5", 1 << 3},
+		{0xD34210A4, "ubfx x4, x5, #2, #3", 1 << 4},
+		{0x94000000, "bl 0", call},
+		{0xD63F00E0, "blr x7", call},
+		{0xD73F08E8, "blraa x7, x8", call},
+		{0xD63F08FF, "blraaz x7", call},
+		{0xD61F00E0, "br x7", 0},
+		{0xD65F03C0, "ret", 0},
+		{0x54000000, "b.eq 0", 0},
+		{0xB4000003, "cbz x3, 0", 0},
+		{0xD4001001, "svc #0x80", 0},
+		{0xD538D085, "mrs x5, tpidr_el1", 1 << 5},
+		{0xD51BD045, "msr tpidr_el0, x5", 0},
+		{0xD5287506, "sysl x6, #0, c7, c5, #0", 1 << 6},
+		{0xD5033FDF, "isb", 0},
+		{0x8B030041, "add x1, x2, x3", 1 << 1},
+		{0xEB02003F, "cmp x1, x2", 0},
+		{0xFA420020, "ccmp x1, x2, #0, eq", 0},
+		{0x9A820029, "csel x9, x1, x2, eq", 1 << 9},
+		{0x9B051883, "madd x3, x4, x5, x6", 1 << 3},
+		{0x9E660027, "fmov x7, d1", 1 << 7},
+		{0x9E6700E1, "fmov d1, x7", 0},
+		{0x1E380008, "fcvtzs w8, s0", 1 << 8},
+		{0x0E0C3C09, "umov w9, v0.s[1]", 1 << 9},
+		{0x4E040C40, "dup v0.4s, w2", 0},
+		{0x1E622820, "fadd d0, d1, d2", 0},
+		{0xF9400909, "ldr x9, [x8, #16]", 1 << 9},
+		{0xB9401109, "ldr w9, [x8, #16]", 1 << 9},
+		{0xF9000909, "str x9, [x8, #16]", 0},
+		{0x39000109, "strb w9, [x8]", 0},
+		{0xB9800109, "ldrsw x9, [x8]", 1 << 9},
+		{0xF8410D09, "ldr x9, [x8, #16]!", 1<<8 | 1<<9},
+		{0xF8410509, "ldr x9, [x8], #16", 1<<8 | 1<<9},
+		{0xF81F0D09, "str x9, [x8, #-16]!", 1 << 8},
+		{0xF85F8109, "ldur x9, [x8, #-8]", 1 << 9},
+		{0xF8400909, "ldtr x9, [x8]", 1 << 9},
+		{0xF86A6909, "ldr x9, [x8, x10]", 1 << 9},
+		{0xF82A7909, "str x9, [x8, x10, lsl #3]", 0},
+		{0xF9800100, "prfm pldl1keep, [x8]", 0},
+		{0xF8801100, "prfum pldl1keep, [x8, #1]", 0},
+		{0x58000209, "ldr x9, #64", 1 << 9},
+		{0x18000209, "ldr w9, #64", 1 << 9},
+		{0x98000209, "ldrsw x9, #64", 1 << 9},
+		{0xD8000200, "prfm pldl1keep, #64", 0},
+		{0x9C000200, "ldr q0, #64", 0},
+		{0xFD400100, "ldr d0, [x8]", 0},
+		{0x3C810D00, "str q0, [x8, #16]!", 1 << 8},
+		{0xA9412909, "ldp x9, x10, [x8, #16]", 1<<9 | 1<<10},
+		{0xA8C12909, "ldp x9, x10, [x8], #16", 1<<8 | 1<<9 | 1<<10},
+		{0xA9BF7BFD, "stp x29, x30, [sp, #-16]!", 0},
+		{0xA9002909, "stp x9, x10, [x8]", 0},
+		{0x69402909, "ldpsw x9, x10, [x8]", 1<<9 | 1<<10},
+		{0xAD400500, "ldp q0, q1, [x8]", 0},
+		{0xC85FFD09, "ldaxr x9, [x8]", 1 << 9},
+		{0xC87F2909, "ldxp x9, x10, [x8]", 1<<9 | 1<<10},
+		{0xC80B7D09, "stxr w11, x9, [x8]", 1 << 11},
+		{0xC82BA909, "stlxp w11, x9, x10, [x8]", 1 << 11},
+		{0xC8DFFD09, "ldar x9, [x8]", 1 << 9},
+		{0xC89FFD09, "stlr x9, [x8]", 0},
+		{0xC8AB7D09, "cas x11, x9, [x8]", 1 << 11},
+		{0x482A7D0C, "casp x10, x11, x12, x13, [x8]", 1<<10 | 1<<11},
+		{0xF82B0109, "ldadd x11, x9, [x8]", 1 << 9},
+		{0xF82B011F, "stadd x11, [x8]", 0},
+		{0xF82B8109, "swp x11, x9, [x8]", 1 << 9},
+		{0xF8BFC109, "ldapr x9, [x8]", 1 << 9},
+		{0xF8202509, "ldraa x9, [x8, #16]", 1 << 9},
+		{0xF8A02D09, "ldrab x9, [x8, #16]!", 1<<8 | 1<<9},
+		{0xD95F8109, "ldapur x9, [x8, #-8]", 1 << 9},
+		{0xD91F8109, "stlur x9, [x8, #-8]", 0},
+		{0x4CDF7900, "ld1 {v0.4s}, [x8], #16", 1 << 8},
+		{0x4C407900, "ld1 {v0.4s}, [x8]", 0},
+		{0x0D9F9100, "st1 {v0.s}[1], [x8], #4", 1 << 8},
+		{0x9E58F001, "fcvtzs x1, d0, #4", 1 << 1},
+		{0x1E19E001, "fcvtzu w1, s0, #8", 1 << 1},
+		{0x9E42F020, "scvtf d0, x1, #4", 0},
+		{0xBA018421, "rmif x1, #3, #1", 0},
+		{0x3A00082D, "setf8 w1", 0},
+		{0x3A0049AD, "setf16 w13", 0},
+		{0xD503233F, "paciasp", 1 << 30},
+		{0xD50323FF, "autibsp", 1 << 30},
+		{0xD503231F, "paciaz", 1 << 30},
+		{0xD50320FF, "xpaclri", 1 << 30},
+		{0xD503211F, "pacia1716", 1 << 17},
+		{0xD50321DF, "autib1716", 1 << 17},
+		{0xD503245F, "bti c", 0},
+		{0x04A00000, "an SVE instruction", 1<<31 - 1},
+	} {
+		if got := gprWrites(c.w); got != c.want {
+			t.Errorf("%s (%#08x): writes %#x, want %#x", c.asm, c.w, got, c.want)
+		}
+	}
+	// Signing, authenticating or stripping a pointer writes it, and leaves the address it is.
+	for _, w := range []uint32{0xDAC10230 /* pacia x16, x17 */, 0xD503233F /* paciasp */, 0xD503211F /* pacia1716 */} {
+		if gprWrites(w) == 0 || addressWrites(w) != 0 {
+			t.Errorf("%#08x: writes %#x, changes the address in %#x", w, gprWrites(w), addressWrites(w))
+		}
+	}
+}

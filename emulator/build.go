@@ -577,7 +577,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		var named []PathJob
 		for _, job := range all {
 			if !slices.ContainsFunc(append([]string{job.Label}, job.services...), func(name string) bool {
-				return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+				return matchesAny(run.OnDemand, name)
 			}) {
 				continue
 			}
@@ -604,7 +604,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		all, err := socketed()
 		var jobs []SocketJob
 		for _, job := range all {
-			if slices.ContainsFunc(selected, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+			if matchesAny(selected, job.Label) {
 				jobs = append(jobs, job)
 			}
 		}
@@ -618,7 +618,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		all, err := matched()
 		var named []MatchJob
 		for _, job := range all {
-			if slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+			if matchesAny(run.OnDemand, job.Label) {
 				named = append(named, job)
 			}
 		}
@@ -640,7 +640,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			return nil, false, err
 		}
 		if !slices.ContainsFunc(append([]string{label}, g.Services...), func(name string) bool {
-			return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+			return matchesAny(patterns, name)
 		}) {
 			return nil, true, nil
 		}
@@ -841,7 +841,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		MatchJobs:       pb.matchJobs,
 		allAtLoad:       pb.allAtLoad,
 		AtLoad:          pb.atLoad,
-		LoginWindow:     slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, "com.apple.loginwindow"); return ok }),
+		LoginWindow:     matchesAny(run.OnDemand, "com.apple.loginwindow"),
 		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
 		ServiceOwner:    pb.serviceOwner,
@@ -1884,7 +1884,7 @@ func atBoot(list func() ([]LoadedJob, error), names []string) func() ([]LoadedJo
 // service first for callers that supply only a Mach service loader.
 func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
 	matches := func(name string) bool {
-		return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+		return matchesAny(patterns, name)
 	}
 	var named []LoadedJob
 	for _, job := range all {
@@ -2922,4 +2922,9 @@ func writtenPlist(data []byte) []byte {
 		}
 	}
 	return out
+}
+
+// matchesAny is whether one of the patterns (path.Match's) matches name.
+func matchesAny(patterns []string, name string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
 }

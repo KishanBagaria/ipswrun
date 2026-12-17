@@ -41,7 +41,7 @@ func diskNodeInfo(n *devfsNode) fileInfo {
 
 // fmask is what of an open's flags its descriptor keeps (FMASK: FREAD, FWRITE, FAPPEND,
 // FASYNC, FFSYNC, FFDSYNC, FNONBLOCK and FEXEC), which its ioctls are given.
-const fmask = 0x1 | 0x2 | 0x8 | 0x40 | 0x80 | 0x400000 | 0x4 | 0x40000000
+const fmask = 0x1 | 0x2 | fileSettable | 0x40000000
 
 // diskFD is a descriptor of a disk's node.
 type diskFD struct {
@@ -82,7 +82,7 @@ func (p *Process) openDisk(path string, flags uint64) (int64, bool) {
 	case flags&oDirectory != 0:
 		return -eNOTDIR, true
 	}
-	want := map[uint64]uint16{0: 4, 1: 2, 2: 6}[flags&3]
+	want := [...]uint16{4, 2, 6}[flags&3]
 	if !p.permits(diskNodeInfo(n), want) {
 		return -eACCES, true
 	}
@@ -187,13 +187,13 @@ func (f *diskFD) readAt(p *Process, off, n uint64) ([]byte, int64) {
 	}
 	n = min(n, 1<<30)
 	k := p.m.kext
-	const uioSysspace, uioRead, ioNdelay, fnonblock = 2, 0, 0x10, 0x4
+	const uioSysspace, uioRead, ioNdelay = 2, 0, 0x10
 	uioCreate, uioAddiov, uioResid, uioFree := k.symByName["_uio_create"], k.symByName["_uio_addiov"], k.symByName["_uio_resid"], k.symByName["_uio_free"]
 	if uioCreate == 0 || uioAddiov == 0 || uioResid == 0 || uioFree == 0 {
 		stopKind(StopUnimplemented, "kext host: the kernel's uio_create, uio_addiov, uio_resid or uio_free is not among its symbols")
 	}
 	ioflag := uint64(0)
-	if f.fflag()&fnonblock != 0 {
+	if f.fflag()&flagNonblock != 0 {
 		ioflag |= ioNdelay
 	}
 	defer k.callingAs(p)()
@@ -218,15 +218,7 @@ func (f *diskFD) readAt(p *Process, off, n uint64) ([]byte, int64) {
 
 func (f *diskFD) pread(p *Process, off, n uint64) ([]byte, int64) { return f.readAt(p, off, n) }
 
-func (f *diskFD) read(p *Process, a []uint64) int64 {
-	data, errno := f.readAt(p, uint64(f.pos), a[2])
-	if errno != 0 {
-		return errno
-	}
-	p.write(a[1], data)
-	f.pos += int64(len(data))
-	return int64(len(data))
-}
+func (f *diskFD) read(p *Process, a []uint64) int64 { return readAtPos(f, p, a) }
 
 // lseek of a device's node moves its position as of a file of no size (VNOP_GETATTR of a
 // device has none).

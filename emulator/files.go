@@ -2038,10 +2038,11 @@ func statBuf(i fileInfo, owner user) []byte {
 	le.PutUint32(b[112:], volumeBlockSize)
 	if kind := i.mode & syscall.S_IFMT; i.dev == devfsID && (kind == syscall.S_IFCHR || kind == syscall.S_IFBLK) {
 		le.PutUint32(b[24:], i.rdev)
-		le.PutUint32(b[112:], 65536) // devfs_getattr: MAXPHYSIO
+		size := uint32(65536) // devfs_getattr: MAXPHYSIO
 		if kind == syscall.S_IFBLK {
-			le.PutUint32(b[112:], 2048) // BLKDEV_IOSIZE
+			size = 2048 // BLKDEV_IOSIZE
 		}
+		le.PutUint32(b[112:], size)
 	}
 	le.PutUint32(b[116:], i.flags)
 	return b

@@ -1283,12 +1283,16 @@ func (k *kextHost) objectClassName(obj uint64) string {
 
 // locationInPlane is is_io_registry_entry_get_location_in_plane: the entry's own location
 // (IORegistryEntry::getLocation) in the plane named, or in none for no name, or
-// kIOReturnNotFound where it has none.
-func (s kextService) locationInPlane(p *Process, planeName string) migReply {
+// kIOReturnNotFound where it has none. Of an entry that is no kext's, or of a kernel whose
+// getPlane or getLocation is not among its symbols, it is not answered.
+func (s kextService) locationInPlane(p *Process, planeName string) (migReply, bool) {
+	if s.k == nil || s.obj == 0 {
+		return migReply{}, false
+	}
 	getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
 	getLocation := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry11getLocationEPK15IORegistryPlane")
 	if getPlane == 0 || getLocation == 0 {
-		stopKind(StopUnimplemented, "kext host: IORegistryEntry::getPlane or getLocation, of which the kernel answers the location of %s, is not among its symbols", s.class)
+		return migReply{}, false
 	}
 	defer s.k.callingAs(p)()
 	plane := uint64(0)
@@ -1299,13 +1303,12 @@ func (s kextService) locationInPlane(p *Process, planeName string) migReply {
 	}
 	at := s.k.call(getLocation, s.obj, plane)
 	if at == 0 {
-		return migCode(ioReturnNotFound)
+		return migCode(ioReturnNotFound), true
 	}
-	return migName(s.k.cstr(at))
+	return migName(s.k.cstr(at)), true
 }
 
 // objectEntryName returns the IORegistryEntry name of a live IOService/IORegistryEntry*, or "".
-
 func (k *kextHost) objectEntryName(obj uint64) string {
 	if k == nil || obj == 0 {
 		return ""
@@ -2730,12 +2733,14 @@ func kpiMDWithOptions(k *kextHost) {
 	const typeMask, typeVirtual, typeUIO, typeVirtual64 = 0xF0, 0x10, 0x50, 0x60
 	buffers, count, offset, task, options, mapper := k.x(0), k.x(1)&0xFFFFFFFF, k.x(2)&0xFFFFFFFF, k.x(3), uint32(k.x(4)), k.x(5)
 	kind := options & typeMask
-	if (kind != typeVirtual && kind != typeVirtual64 && kind != typeUIO) || count != 1 || offset != 0 || mapper != 0 || task == 0 {
+	if (kind != typeVirtual && kind != typeVirtual64 && kind != typeUIO) || count != 1 || offset != 0 || mapper != 0 || task == 0 || buffers == 0 {
 		k.passThrough = true
 		return
 	}
-	addr, length := k.u64(buffers), k.u64(buffers+8)
-	if kind == typeUIO {
+	var addr, length uint64
+	if kind != typeUIO {
+		addr, length = k.u64(buffers), k.u64(buffers+8)
+	} else {
 		iovcnt, getiov := k.symByName["_uio_iovcnt"], k.symByName["_uio_getiov"]
 		if iovcnt == 0 || getiov == 0 || k.call(iovcnt, buffers)&0xFFFFFFFF != 1 {
 			k.passThrough = true
@@ -3861,13 +3866,13 @@ func kpiCopyPortNameForObjectInTask(k *kextHost) {
 // IKOT_IOKIT_IDENT port, which no request is made of): the same port for the object each time,
 // which holds a reference to it until the last right to it goes.
 func (k *kextHost) identSendRight(proc *Process, obj uint64) uint32 {
-	o := &kextObjPort{k: k, objAddr: obj, ident: true}
-	q := k.objPorts[o.key()]
+	key := (&kextObjPort{objAddr: obj, ident: true}).key()
+	q := k.objPorts[key]
 	if q == nil || q.dead {
 		// Retain the OSObject on behalf of the Mach port right.
 		k.retainOSObject(obj)
-		q = &port{m: k.m, object: o}
-		k.objPorts[o.key()] = q
+		q = &port{m: k.m, object: &kextObjPort{k: k, objAddr: obj, ident: true}}
+		k.objPorts[key] = q
 	}
 	return proc.sendRight(q)
 }
@@ -4507,7 +4512,7 @@ func (k *kextHost) nextTimer() (next time.Time) {
 		next = earlier(next, tc.due)
 	}
 	for _, t := range k.kernelThreads {
-		if t.sleeping {
+		if t.sleeping || t.asserted != 0 {
 			next = earlier(next, t.deadline)
 		}
 	}
@@ -4519,7 +4524,7 @@ func (k *kextHost) nextTimer() (next time.Time) {
 
 // runTimers runs the thread calls whose time has come, the earliest first, and says when the
 // next is due.
-func (k *kextHost) runTimers(now time.Time) (next time.Time) {
+func (k *kextHost) runTimers(now time.Time) time.Time {
 	for {
 		var first uint64
 		for addr, tc := range k.threadCalls {
@@ -4540,28 +4545,28 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 		k.call(tc.fn, tc.param0, tc.param1)
 		k.caller = prev
 	}
-	for _, tc := range k.threadCalls {
-		next = earlier(next, tc.due)
-	}
-	next = earlier(next, k.endTimedWaits(now))
+	k.endTimedWaits(now)
 	if k.callDepth == 0 {
-		// The threads whose waits ended run, and a service they leave quiet answers its waiters
-		// before those whose time is up now are told it is; as any call into the kernel, on one
-		// processor at a time.
-		unlock := k.m.mcEnterKext()
-		prev := k.caller
-		k.caller = nil
-		for {
-			for k.runPending() {
-			}
-			if !k.answerQuietWaits() {
-				break
-			}
-		}
-		k.caller = prev
-		unlock()
+		k.runWoken()
 	}
-	return earlier(next, k.endQuietWaits(now))
+	k.endQuietWaits(now)
+	// Read after what ran, which may have set timers of its own and ended waits.
+	return k.nextTimer()
+}
+
+// runWoken runs the threads whose waits ended, and a service they leave quiet answers its
+// waiters before those whose time is up now are told it is; as any call into the kernel, on one
+// processor at a time, which a stop lets go of.
+func (k *kextHost) runWoken() {
+	defer k.m.mcEnterKext()()
+	defer k.callingAs(nil)()
+	for {
+		for k.runPending() {
+		}
+		if !k.answerQuietWaits() {
+			return
+		}
+	}
 }
 
 // kpiWorkLoopEventSource is IOWorkLoop::addEventSource and removeEventSource. A command gate's
@@ -5114,7 +5119,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		return s.locationInPlane(p, plane), true
+		return s.locationInPlane(p, plane)
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id

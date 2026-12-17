@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 816 sites across 136 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 815 sites across 136 files |
 | Structured `// limit(...)` annotations | 350 |
 | Source-comment epistemic caveats | 176 (76 source-only, 11 sip-off, 20 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -112,7 +112,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 40 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -856,7 +856,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (40)</summary>
+<summary><code>emulator/kext_kpi.go</code> (39)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -870,7 +870,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.restoreKeys` | `stopKind` | kext host: AppleKeyStore's set_env, by which a restore has the keystore make the machine's keys, is not among the kernel's |
 | `kextHost.runGated` | `stopKind` | kext host: IOWorkLoop's closeGate and openGate were not found in a kernel without names |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
-| `kextService.locationInPlane` | `stopKind` | kext host: IORegistryEntry::getPlane or getLocation, of which the kernel answers the location of %s, is not among its symbols |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash: %s's code directory hash %q |
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |

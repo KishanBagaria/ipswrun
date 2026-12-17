@@ -128,14 +128,12 @@ func (k *kextHost) busyState(obj uint64) (uint32, bool) {
 	return uint32(k.call(busy, obj)), true
 }
 
-// endQuietWaits answers kIOReturnTimeout to the waits whose time is up at now, and says when
-// the next one's is.
-func (k *kextHost) endQuietWaits(now time.Time) (next time.Time) {
+// endQuietWaits answers kIOReturnTimeout to the waits whose time is up at now.
+func (k *kextHost) endQuietWaits(now time.Time) {
 	var kept, ended []quietWait
 	for _, w := range k.quietWaits {
 		if w.deadline.IsZero() || now.Before(w.deadline) {
 			kept = append(kept, w)
-			next = earlier(next, w.deadline)
 		} else {
 			ended = append(ended, w)
 		}
@@ -145,7 +143,6 @@ func (k *kextHost) endQuietWaits(now time.Time) (next time.Time) {
 		w.answer(migCode(ioReturnTimeout))
 		k.releaseOSObject(w.obj)
 	}
-	return next
 }
 
 // checkInTokenCancel is where IOUserServerCheckInToken::cancel is, which has no name the kernel
@@ -170,14 +167,16 @@ func (k *kextHost) checkInTokenCancel(kern *macho.File) uint64 {
 
 // callAfterIdentCast is, for iokit_ident_no_senders, the first call fn makes, after its first and
 // after it makes the address of meta, of anything but the cast itself (OSMetaClassBase::
-// safeMetaCast, where OSDynamicCast is not inlined), where fn's first call is given its own second
+// safeMetaCast, where OSDynamicCast is not inlined, which is given meta as its second argument
+// and is known so on a kernel without its name, and by its name alone on one with it), where fn's first call is given its own second
 // argument as the third and ident as the second (mov x2, x1 or w2, w1; mov w1, #ident); 0 for
 // any other function, and for any call past the end of fn (the next function's pacibsp).
 func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint64 {
 	const most = 64
 	fn = k.afterBTI(fn)
 	cast := k.symByName["__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass"]
-	sawIdent, sawCount, sawMeta, sawFirst := false, false, false, false
+	sawIdent, sawCount, sawMeta, sawFirst, metaArg := false, false, false, false, false
+	var metaAt uint64 // the add that puts meta in x1
 	for i := range most {
 		pc := fn + uint64(i*4)
 		if k.mapped[pc/pageSize] == 0 {
@@ -193,8 +192,11 @@ func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint
 			sawCount = true
 		}
 		if rd, page, ok := decodeADRP(pc, w); ok && i+1 < most && k.mapped[(pc+4)/pageSize] != 0 {
-			if _, rn, off, ok := decodeADDImm(k.origWord(pc + 4)); ok && rn == rd && page+off == meta {
+			if to, rn, off, ok := decodeADDImm(k.origWord(pc + 4)); ok && rn == rd && page+off == meta {
 				sawMeta = true
+				if to == 1 {
+					metaAt = pc + 4
+				}
 			}
 		}
 		if isBL, _, dst := decodeBranch(pc, w); isBL {
@@ -203,10 +205,11 @@ func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint
 				return 0
 			case !sawFirst:
 				sawFirst = true
-			case sawMeta && dst != cast:
+			case sawMeta && dst != cast && (cast != 0 || !metaArg):
 				return dst
 			}
 		}
+		metaArg = pc == metaAt || metaArg && addressWrites(w)&(1<<1) == 0
 	}
 	return 0
 }

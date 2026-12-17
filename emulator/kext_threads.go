@@ -469,9 +469,9 @@ func kpiAssertWaitDeadline(k *kextHost) {
 	}
 }
 
-// endTimedWaits wakes the kernel threads whose wait's end has come, with THREAD_TIMED_OUT, and
-// says when the next ends. A thread that did not block on what it asserted has no end to come.
-func (k *kextHost) endTimedWaits(now time.Time) (next time.Time) {
+// endTimedWaits wakes the kernel threads whose wait's end has come, with THREAD_TIMED_OUT. A
+// thread that did not block on what it asserted has no end to come.
+func (k *kextHost) endTimedWaits(now time.Time) {
 	const timedOut = 1
 	for _, t := range k.kernelThreads {
 		switch {
@@ -480,11 +480,8 @@ func (k *kextHost) endTimedWaits(now time.Time) (next time.Time) {
 			t.deadline = time.Time{}
 		case t.sleeping && !t.deadline.After(now):
 			k.wakeKernelThread(t, t.event, timedOut)
-		default:
-			next = earlier(next, t.deadline)
 		}
 	}
-	return next
 }
 
 func (k *kextHost) dropInPlace(w *kextInPlaceWait) {
@@ -570,18 +567,31 @@ func (k *kextHost) findRecountOffset() uint64 {
 		if fn == 0 {
 			return 0
 		}
-		thread := uint32(32)
+		// What it goes on to is its first call, or the function it ends in (a tail call), and
+		// nothing past its end.
+		thread, next := uint32(32), uint64(0)
+	scan:
 		for i := range 64 {
-			w := k.origWord(fn + uint64(i*4))
-			if w&0xFFFFFFE0 == 0xD538D080 { // mrs xn, tpidr_el1
+			pc := fn + uint64(i*4)
+			w := k.origWord(pc)
+			target := uint64(int64(pc) + int64(int32(w&0x03FFFFFF)<<6>>6)*4)
+			switch {
+			case w&0xFFFFFFE0 == 0xD538D080: // mrs xn, tpidr_el1
 				thread = w & 0x1F
-			} else if w&0xFFC003E0 == 0xF9400000|thread<<5 { // ldr xt, [xn, #off]
+			case w&0xFFC003E0 == 0xF9400000|thread<<5: // ldr xt, [xn, #off]
 				return uint64(w>>10&0xFFF) * 8
-			} else if isReturnInsn(w) {
-				break
+			case w>>26 == 0x25 && next == 0: // bl
+				next = target
+			case w>>26 == 0x05 && (target < fn || target >= fn+64*4): // b, out of it
+				if next == 0 {
+					next = target
+				}
+				break scan
+			case isReturnInsn(w):
+				break scan
 			}
 		}
-		fn = k.firstBL(fn, 64)
+		fn = next
 	}
 	return 0
 }

@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"fmt"
+	"math/bits"
 	"os"
 	"slices"
 	"strings"
@@ -408,12 +409,10 @@ func (s *strippedIdx) scanBundleText(b *strippedBundle) {
 			if str := readStr(addr); str != "" {
 				b.strXrefs[str] = append(b.strXrefs[str], pc)
 			}
-		} else if isBL, isB, dst := decodeBranch(pc, w); isBL {
-			resolved := resolveTarget(dst)
-			b.callers[resolved] = append(b.callers[resolved], pc)
-		} else if isB {
-			imm := int32(w&0x03ffffff) << 6 >> 6
-			if imm > 1024 || imm < -1024 {
+		} else {
+			forget(&regs, addressWrites(w), 0)
+			isBL, isB, dst := decodeBranch(pc, w)
+			if imm := int32(w&0x03ffffff) << 6 >> 6; isBL || isB && (imm > 1024 || imm < -1024) {
 				resolved := resolveTarget(dst)
 				b.callers[resolved] = append(b.callers[resolved], pc)
 			}
@@ -461,6 +460,135 @@ func decodeBranch(pc uint64, w uint32) (isBL, isB bool, dst uint64) {
 		return false, true, uint64(int64(pc) + int64(imm)*4)
 	}
 	return false, false, 0
+}
+
+// gprWrites is the general registers, x0 to x30 as bits, that an A64 instruction may leave
+// changed: its destinations, a load's or store's base written back, the status of a store
+// exclusive, and for a call those its callee may change as well (x0 to x18, as the platform's
+// calls do, and x30). An encoding not told apart here is taken to change them all.
+func gprWrites(w uint32) uint32 {
+	const all = 1<<31 - 1
+	rt, rn, rt2, rs := w&31, w>>5&31, w>>10&31, w>>16&31
+	regs := func(rs ...uint32) (m uint32) {
+		for _, r := range rs {
+			m |= 1 << r
+		}
+		return m & all // 31 is the zero register or sp
+	}
+	switch {
+	case w>>26&7 == 4: // data processing, an immediate: adr, adrp, add, logical, movz, bitfield, extract
+		return regs(rt)
+	case w>>26 == 0x25, w&0xFEFF0000 == 0xD63F0000: // bl, and blr, blraa, blrab, blraaz, blrabz
+		return 1<<19 - 1 | 1<<30
+	case w>>26&7 == 5: // the rest of the branches, and the system instructions: those that read one out (mrs, sysl), and the hints that sign or authenticate x30 or x17
+		switch hint := w >> 5 & 0x7F; {
+		case w&0xFFE00000 == 0xD5200000:
+			return regs(rt)
+		case w&0xFFFFF01F != 0xD503201F: // not a hint
+		case hint == 7, hint >= 24 && hint <= 31: // xpaclri, paciaz to autibsp
+			return 1 << 30
+		case hint == 8, hint == 10, hint == 12, hint == 14: // pacia1716, pacib1716, autia1716, autib1716
+			return 1 << 17
+		}
+		return 0
+	case w>>25&7 == 5: // data processing, registers, but a conditional compare, rmif and setf, which set only the flags
+		if w&0x1FE00000 == 0x1A400000 || w&0xFFE00410 == 0xBA000400 || w&0xFFE0BC1F == 0x3A00080D {
+			return 0
+		}
+		return regs(rt)
+	case w>>25&7 == 7: // floating point and SIMD: only a conversion to an integer (fixed point too), fmov, smov and umov to a general register write one
+		if op := w >> 16 & 7; w&0x5F20FC00 == 0x1E200000 && op != 2 && op != 3 && op != 7 || w&0x5F3E0000 == 0x1E180000 || w&0xBFE0EC00 == 0x0E002C00 {
+			return regs(rt)
+		}
+		return 0
+	case w>>25&5 != 4: // not a load or store, and so none of the above: unallocated, SVE or SME
+		return all
+	}
+	simd := w>>26&1 == 1
+	switch {
+	case w&0x3F000000 == 0x08000000: // exclusive, ordered, compare and swap
+		o2, load, o1 := w>>23&1, w>>22&1, w>>21&1
+		switch {
+		case o2 == 0 && o1 == 1 && w>>31 == 0: // casp
+			return regs(rs, rs|1)
+		case o2 == 1 && o1 == 1: // cas
+			return regs(rs)
+		case load == 1 && o2 == 0 && o1 == 1: // ldxp, ldaxp
+			return regs(rt, rt2)
+		case load == 1: // ldxr, ldar
+			return regs(rt)
+		case o2 == 0: // stxr, stxp: the status
+			return regs(rs)
+		}
+		return 0 // stlr
+	case w&0x3B000000 == 0x18000000: // a literal: ldr, ldrsw, but not prfm or into a SIMD register
+		if !simd && w>>30 != 3 {
+			return regs(rt)
+		}
+		return 0
+	case w&0x3F200C00 == 0x19000000: // ldapur, stlur
+		if w>>22&3 != 0 {
+			return regs(rt)
+		}
+		return 0
+	case w&0x38000000 == 0x28000000: // a pair, its base written back before or after
+		var m uint32
+		if w>>22&1 == 1 && !simd {
+			m = regs(rt, rt2)
+		}
+		if w>>23&1 == 1 {
+			m |= regs(rn)
+		}
+		return m
+	case w&0x38000000 == 0x38000000: // one register
+		size, opc := w>>30, w>>22&3
+		load := !simd && opc != 0 && !(size == 3 && opc == 2) // not a store or a prefetch
+		var m uint32
+		switch {
+		case w>>24&1 == 1: // an unsigned offset
+		case w>>21&1 == 0: // a 9-bit offset, its base written back before or after (bit 10)
+			if w>>10&1 == 1 {
+				m = regs(rn)
+			}
+		case w>>10&3 == 2: // a register offset
+		case w>>10&3 == 0: // an atomic: ldadd, swp, ldapr (st* are of the zero register)
+			load = !simd
+		default: // ldraa, ldrab, the base written back by bit 11
+			load = !simd
+			if w>>11&1 == 1 {
+				m = regs(rn)
+			}
+		}
+		if load {
+			m |= regs(rt)
+		}
+		return m
+	case simd && w&0x38000000 == 0x08000000: // SIMD structures, the base written back after
+		if w>>23&1 == 1 {
+			return regs(rn)
+		}
+		return 0
+	}
+	return all
+}
+
+// addressWrites is the registers whose address an instruction changes: those it writes, but for
+// signing a pointer, authenticating it or stripping its signature (pacda, autia, xpaci and the
+// rest of data processing's one-source pointer authentication, and the hints paciasp,
+// autia1716, xpaclri and their kin), which leave the address it is.
+func addressWrites(w uint32) uint32 {
+	if w&0xFFFF0000 == 0xDAC10000 || w&0xFFFFF01F == 0xD503201F {
+		return 0
+	}
+	return gprWrites(w)
+}
+
+// forget sets what a scanner that follows addresses knows of each register of m (as
+// addressWrites has an instruction's) to none.
+func forget[T any](regs *[32]T, m uint32, none T) {
+	for ; m != 0; m &= m - 1 {
+		regs[bits.TrailingZeros32(m)] = none
+	}
 }
 
 func isPrologueStart(w uint32) bool {
@@ -733,42 +861,37 @@ func (s *strippedIdx) argsAtCalls(fn uint64, atCall func(from *[32]int) string) 
 		}
 		w := s.u32(pc)
 		rd := int(w & 0x1F)
+		set, arg, page := true, argUnknown, uint64(0) // what rd holds after w, if w sets it as followed here
 		switch {
 		case w == 0xD65F03C0 || w == 0xD65F0FFF: // ret, retab
 			return ""
 		case w&0xFFE0FFE0 == 0xAA0003E0: // mov xd, xm
-			from[rd] = from[(w>>16)&0x1F]
-			continue
+			arg = from[(w>>16)&0x1F]
 		case w&0xFFFFFFE0 == 0xD2800000: // mov xd, #0
-			from[rd] = argZero
-			continue
+			arg = argZero
 		case w&0x9F000000 == 0x90000000:
-			_, page, _ := decodeADRP(pc, w)
-			adrp[rd] = page
+			_, page, _ = decodeADRP(pc, w)
 		case w&0xFF800000 == 0x91000000:
 			_, rn, imm, _ := decodeADDImm(w)
-			adrp[rd] = adrp[rn] + imm
+			page = adrp[rn] + imm
 		case w&0xFFC00000 == 0xF9400000:
 			_, rn, off, _ := decodeLDRU64(w)
 			if kernelTask != 0 && adrp[rn] != 0 && adrp[rn]+off == kernelTask {
-				from[rd], adrp[rd] = argKernelTask, 0
-				continue
+				arg = argKernelTask
 			}
-			adrp[rd] = 0
 		case w&0xFFFFF800 == 0xD73F0800, w&0xFFFFF81F == 0xD63F081F, w&0xFFFFFC1F == 0xD63F0000, w&0xFC000000 == 0x94000000:
 			if what := atCall(&from); what != "" {
 				return what
 			}
-			for r := 0; r <= 18; r++ {
-				from[r], adrp[r] = argUnknown, 0
-			}
-			continue
+			set = false
+		default:
+			set = false
 		}
-		switch {
-		case (w>>26)&7 == 4, (w>>25)&7 == 5:
-			from[rd] = argUnknown
-		case (w>>25)&5 == 4 && w&(1<<22) != 0:
-			from[rd], from[(w>>10)&0x1F] = argUnknown, argUnknown
+		m := addressWrites(w)
+		forget(&from, m, argUnknown)
+		forget(&adrp, m, 0)
+		if set {
+			from[rd], adrp[rd] = arg, page
 		}
 	}
 	return ""
@@ -818,19 +941,19 @@ func (s *strippedIdx) decodeBundleClasses(b *strippedBundle, ctorCounts map[uint
 				break
 			}
 			rd := w & 0x1F
+			var val uint64 // what rd holds after w, as followed here
 			switch {
 			case w&0x9F000000 == 0x90000000:
-				_, regs[rd], _ = decodeADRP(pc, w)
+				_, val, _ = decodeADRP(pc, w)
 			case w&0xFF800000 == 0x91000000:
 				_, rn, imm, _ := decodeADDImm(w)
-				regs[rd] = regs[rn] + imm
+				val = regs[rn] + imm
 			case w&0xFFE0FFE0 == 0xAA0003E0:
-				regs[rd] = regs[(w>>16)&0x1F]
+				val = regs[(w>>16)&0x1F]
 			case w&0xFFC00000 == 0xF9400000:
 				_, rn, off, _ := decodeLDRU64(w)
-				addr := regs[rn] + off
-				if s.mapped8(addr) {
-					regs[rd] = k.u64(addr)
+				if addr := regs[rn] + off; s.mapped8(addr) {
+					val = k.u64(addr)
 				}
 			case w>>26 == 0x25: // BL OSMetaClass ctor
 				_, _, rawDst := decodeBranch(pc, w)
@@ -860,15 +983,16 @@ func (s *strippedIdx) decodeBundleClasses(b *strippedBundle, ctorCounts map[uint
 						}
 					}
 				}
-				for r := range 8 {
-					regs[r] = 0
-				}
 			case w&0xFFC00000 == 0xF9000000: // STR Xt, [Xn, #imm]
 				if lastClass != nil && lastClass.metaVT == 0 {
 					if s.inConst(regs[rd]) && regs[rd] >= 16 {
 						lastClass.metaVT = regs[rd] - 16
 					}
 				}
+			}
+			forget(&regs, addressWrites(w), 0)
+			if val != 0 {
+				regs[rd] = val
 			}
 		}
 	}
@@ -1275,33 +1399,31 @@ func (s *strippedIdx) patchKallocSites(b *strippedBundle) {
 		w := le.Uint32(code[off:])
 		pc := b.textStart + off
 		rd := w & 0x1F
+		set, val, imm := true, uint64(0), false // what rd holds after w, if w sets it as followed here
 		switch {
 		case w == 0xD503237F || w == 0xD65F03C0 || w == 0xD65F0FFF:
 			regs = [32]uint64{}
 			immX1 = [32]bool{}
+			set = false
 		case w&0x9F000000 == 0x90000000:
-			_, regs[rd], _ = decodeADRP(pc, w)
-			immX1[rd] = false
+			_, val, _ = decodeADRP(pc, w)
 		case w&0xFF800000 == 0x91000000:
-			_, rn, imm, _ := decodeADDImm(w)
-			regs[rd] = regs[rn] + imm
-			immX1[rd] = false
+			_, rn, add, _ := decodeADDImm(w)
+			val = regs[rn] + add
 		case w&0x7F800000 == 0x52800000: // MOVZ
-			regs[rd] = uint64((w >> 5) & 0xFFFF)
-			immX1[rd] = true
+			val, imm = uint64((w>>5)&0xFFFF), true
 		case w&0x7F800000 == 0x72800000: // MOVK (preserve immX1)
+			val, imm = regs[rd], immX1[rd]
 		case w&0x7F8003E0 == 0x320003E0: // ORR Wd/Xd, WZR/XZR, #imm
-			immX1[rd] = true
+			imm = true
 		case w&0xFFE0FFE0 == 0xAA0003E0, w&0xFFE0FFE0 == 0x2A0003E0: // MOV Xd, Xm / MOV Wd, Wm
-			rm := (w >> 16) & 0x1F
-			if rm == 31 {
-				regs[rd] = 0
-				immX1[rd] = true
+			if rm := (w >> 16) & 0x1F; rm == 31 {
+				imm = true
 			} else {
-				regs[rd] = regs[rm]
-				immX1[rd] = immX1[rm]
+				val, imm = regs[rm], immX1[rm]
 			}
 		case w>>26 == 0x25: // BL
+			set = false
 			_, _, rawDst := decodeBranch(pc, w)
 			dst := s.followStub(rawDst)
 			if s.inKernelText(dst) {
@@ -1327,15 +1449,14 @@ func (s *strippedIdx) patchKallocSites(b *strippedBundle) {
 					}
 				}
 			}
-			for r := range 8 {
-				regs[r] = 0
-				immX1[r] = false
-			}
 		default:
-			if w&0x3B000000 == 0x39000000 || w&0x3B200000 == 0x38400000 {
-				regs[rd] = 0
-				immX1[rd] = false
-			}
+			set = false
+		}
+		m := addressWrites(w)
+		forget(&regs, m, 0)
+		forget(&immX1, m, false)
+		if set {
+			regs[rd], immX1[rd] = val, imm
 		}
 	}
 
