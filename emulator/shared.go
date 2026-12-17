@@ -203,14 +203,7 @@ func (p *Process) share(addr, size uint64) *span {
 				if err := p.uc.memReadInto(a, dst); err != nil {
 					stopf("share %#x: %v", a, err)
 				}
-				p.uc.memUnmap(a, pageSize)
-				if src := p.mapped[a/pageSize]; src == privateFilePage || src == reusablePage {
-					p.ledgerFor(src).Debit += pageSize
-					p.internalPages.add()
-					p.footprint.credit(pageSize)
-					p.mapped[a/pageSize] = anonymousPage
-				}
-				p.uc.memMapHost(a, s.data, offBase+(a-r.start), pageSize, r.prot())
+				p.rehome(a, s, offBase+(a-r.start), r.prot())
 			} else if r.kind == fileRegion {
 				if o := r.off + (a - r.start); r.file != nil {
 					copy(dst, read[a])
@@ -226,6 +219,24 @@ func (p *Process) share(addr, size uint64) *span {
 	}
 	p.uc.forgetTranslations()
 	return &span{s, 0, size, maxProt}
+}
+
+// rehome makes the process's page at a, which is here, the memory's page at off, which holds
+// what it does. It stays the process's to account for: a clean page of a file's is then its own,
+// and one it made reusable is reusable for every mapping of the memory (as measured on macOS
+// 27.2.1: tests/kernel/system/reuseshared.c).
+func (p *Process) rehome(a uint64, s *sharedMemory, off uint64, prot uint32) {
+	p.uc.memUnmap(a, pageSize)
+	switch p.mapped[a/pageSize] {
+	case privateFilePage:
+		p.ledgerFor(privateFilePage).Debit += pageSize
+		p.internalPages.add()
+		p.footprint.credit(pageSize)
+		p.mapped[a/pageSize] = anonymousPage
+	case reusablePage:
+		s.markReusable(off / pageSize)
+	}
+	p.uc.memMapHost(a, s.data, off, pageSize, prot)
 }
 
 // shmFile is an open POSIX shared-memory descriptor created by shm_open.

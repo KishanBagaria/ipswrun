@@ -43,7 +43,8 @@ func sysMinherit(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// shareRegion makes a region of the process's own one memory of the machine's, with what it holds.
+// shareRegion makes a region of the process's own one memory of the machine's, with what it holds
+// and the pages it has here.
 func (p *Process) shareRegion(r *region) int64 {
 	size := r.end - r.start
 	held := p.read(r.start, size)
@@ -54,8 +55,7 @@ func (p *Process) shareRegion(r *region) int64 {
 	copy(s.data, held)
 	for at := r.start; at < r.end; at += pageSize {
 		if p.isMapped(at) {
-			p.uc.memUnmap(at, pageSize)
-			p.removePage(at/pageSize)
+			p.rehome(at, s, at-r.start, r.prot())
 		}
 	}
 	p.uc.forgetTranslations()

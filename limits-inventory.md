@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 785 sites across 131 files |
-| Structured `// limit(...)` annotations | 321 |
+| Structured `// limit(...)` annotations | 322 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -2318,6 +2318,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the kernel of a device whose NVRAM is not known is told it is as a Mac15,9's, which it does not start without; a guest is not. |
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the sizes of the two kinds of variables in a Mac's flash NVRAM are another project's reading of it. |
 | `unmeasured` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | a shared page that no mapping has resident is not marked, though XNU marks it if the shared object still holds it. |
+| `unmeasured` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | measured of an IOSurface's memory only, not of other IOKit memory descriptors. |
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |

@@ -145,9 +145,8 @@ func anonymousAt(r *region, addr uint64) bool {
 }
 
 // mincorePageWise is a process asking mincore for the first time: from then on its memory of no
-// file comes in a page at a time, so a page of it that is here is one that was touched. Of what
-// came in beside a page touched before, a page that holds anything but zeros was written; one
-// of zeros is let go, to come back when it is touched, and until then is not known to have been.
+// file comes in a page at a time, so a page of it that is here is one that was touched. What
+// came in beside a page touched before is let go if it holds only zeros (see letGoBeside).
 func (p *Process) mincorePageWise() {
 	if p.pageWise {
 		return
@@ -156,27 +155,35 @@ func (p *Process) mincorePageWise() {
 	gone := false
 	for page := range p.along {
 		at := page * pageSize
-		r := p.findRegion(at)
-		if r == nil || !p.isMapped(at) {
+		if r := p.findRegion(at); r == nil || !p.isMapped(at) {
 			delete(p.along, page)
-			continue
+		} else if anonymousAt(r, at) {
+			gone = p.letGoBeside(page) || gone
 		}
-		if !anonymousAt(r, at) {
-			continue
-		}
-		held, err := p.uc.memRead(at, pageSize)
-		if err != nil {
-			stopf("mincore: reading the page at %#x: %v", at, err)
-		}
-		if !bytes.Equal(held, zeroPage[:]) {
-			delete(p.along, page)
-			continue
-		}
-		p.uc.memUnmap(at, pageSize)
-		p.removePage(page)
-		gone = true
 	}
 	if gone {
 		p.uc.forgetTranslations()
 	}
+}
+
+// letGoBeside lets the page of memory of no file go if it came in beside a page touched and holds
+// only zeros, to come back when it is touched: until then it is not known to have been (it stays
+// beside). One that holds anything else was written, so touched. It reports whether the page
+// went; the caller forgets the translations.
+func (p *Process) letGoBeside(page uint64) bool {
+	at := page * pageSize
+	if _, beside := p.along[page]; !beside || !p.isMapped(at) {
+		return false
+	}
+	held, err := p.uc.memRead(at, pageSize)
+	if err != nil {
+		stopf("reading the page at %#x: %v", at, err)
+	}
+	if !bytes.Equal(held, zeroPage[:]) {
+		delete(p.along, page)
+		return false
+	}
+	p.uc.memUnmap(at, pageSize)
+	p.removePage(page)
+	return true
 }

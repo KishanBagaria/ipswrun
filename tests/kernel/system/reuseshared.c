@@ -1,14 +1,19 @@
 // MADV_FREE_REUSABLE and MADV_FREE_REUSE of anonymous memory that mappings share: a memory
-// entry's, vm_remap's or VM_INHERIT_SHARE's. The pages are the shared object's, so each
-// mapping that has them, in this process or another, moves them between the internal and
-// reusable ledgers, and one that touches them later counts them reusable. And a private file
-// mapping, which is advised without effect.
+// entry's, vm_remap's, VM_INHERIT_SHARE's or, on a Mac, System V's. The pages are the shared
+// object's, so each mapping that has them, in this process or another, moves them between the
+// internal and reusable ledgers, and one that touches them later counts them reusable, even when
+// they were made reusable before they were shared. And a private file mapping and an IOSurface's
+// memory, which are advised without effect.
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOSurface/IOSurfaceRef.h>
+#include <TargetConditionals.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,13 +48,30 @@ static char *contents(char *out, volatile char *p) {
 	out[N] = 0;
 	return out;
 }
-static volatile char *heap(int t) {
+static volatile char *untouched(int t) {
 	vm_address_t a = 0;
 	if (vm_allocate(mach_task_self(), &a, N * pg, VM_FLAGS_ANYWHERE | VM_MAKE_TAG(t))) exit(91);
-	volatile char *p = (volatile char *)a;
+	return (volatile char *)a;
+}
+static volatile char *heap(int t) {
+	volatile char *p = untouched(t);
 	for (int i = 0; i < N; i++) p[i * pg] = i + 1;
 	return p;
 }
+#define STEP(what, code) \
+	do { \
+		char d_[128]; \
+		struct snap s0_ = snap(); \
+		code; \
+		printf("  %s: %s\n", what, delta(d_, s0_, snap())); \
+	} while (0)
+// reusable says what a step did to the reusable ledger alone.
+#define REUSABLE(what, code) \
+	do { \
+		struct snap s0_ = snap(); \
+		code; \
+		printf("  %s: reusable %+lld\n", what, (snap().reusable - s0_.reusable) / (int64_t)pg); \
+	} while (0)
 static mach_port_t entry(volatile char *p) {
 	memory_object_size_t size = N * pg;
 	mach_port_t port;
@@ -78,6 +100,24 @@ int main(void) {
 	pg = getpagesize();
 	char d[128];
 	printf("page %zu\n", pg);
+	{
+		// Only the pages touched are made reusable, and a mapping that touches one of them later
+		// counts that page alone.
+		volatile char *a = untouched(2), *b;
+		a[0] = 1;
+		b = mapped(entry(a));
+		printf("memory entry, one page touched\n");
+		REUSABLE("reusable", madvise((void *)a, N * pg, MADV_FREE_REUSABLE));
+		REUSABLE("its first page touched again", (void)b[0]);
+		REUSABLE("its second page touched", (void)b[pg]);
+		REUSABLE("reuse", madvise((void *)a, N * pg, MADV_FREE_REUSE));
+	}
+	{
+		// Untouched memory of the process's own, which has nothing to make reusable.
+		volatile char *a = untouched(2);
+		printf("untouched\n");
+		REUSABLE("reusable", madvise((void *)a, N * pg, MADV_FREE_REUSABLE));
+	}
 	for (int t = 2; t <= 3; t++) {
 		volatile char *a = heap(t);
 		mach_port_t port = entry(a);
@@ -160,6 +200,85 @@ int main(void) {
 		}
 		close(down[1]);
 		waitpid(child, NULL, 0);
+	}
+	{
+		// Pages made reusable before they are shared stay so, and a mapping that touches them
+		// counts them reusable.
+		volatile char *a = heap(2), *b;
+		printf("memory entry of reusable memory\n");
+		advise("reusable", a, NULL, MADV_FREE_REUSABLE);
+		STEP("mapped", b = mapped(entry(a)));
+		STEP("touched", for (int i = 0; i < N; i++) (void)b[i * pg]);
+		advise("reuse", a, b, MADV_FREE_REUSE);
+	}
+	{
+		volatile char *a = heap(0);
+		printf("VM_INHERIT_SHARE of reusable memory\n");
+		advise("reusable", a, NULL, MADV_FREE_REUSABLE);
+		STEP("shared", minherit((void *)a, N * pg, VM_INHERIT_SHARE));
+		int up[2];
+		if (pipe(up)) return 11;
+		pid_t child = fork();
+		if (child < 0) return 12;
+		if (child == 0) {
+			char line[256], d[128];
+			struct snap s0 = snap();
+			for (int i = 0; i < N; i++) (void)a[i * pg];
+			struct snap s1 = snap();
+			int n = snprintf(line, sizeof line, "  child touched: %s\n", delta(d, s0, s1));
+			_exit(write(up[1], line, n) != n);
+		}
+		close(up[1]);
+		char line[256];
+		int n = read(up[0], line, sizeof line - 1);
+		line[n > 0 ? n : 0] = 0;
+		fputs(line, stdout);
+		waitpid(child, NULL, 0);
+		STEP("touched", for (int i = 0; i < N; i++) (void)a[i * pg]);
+		advise("reuse", a, NULL, MADV_FREE_REUSE);
+	}
+#if TARGET_OS_OSX
+	{
+		int id = shmget(IPC_PRIVATE, N * pg, IPC_CREAT | 0600);
+		volatile char *a = shmat(id, NULL, 0), *b = shmat(id, NULL, 0), *c;
+		if (id < 0 || a == (void *)-1 || b == (void *)-1) return 13;
+		printf("System V shared memory, attached twice\n");
+		STEP("touched", for (int i = 0; i < N; i++) a[i * pg] = i + 1);
+		STEP("touched again", for (int i = 0; i < N; i++) (void)b[i * pg]);
+		advise("reusable", a, b, MADV_FREE_REUSABLE);
+		advise("reuse", a, b, MADV_FREE_REUSE);
+		advise("reusable", a, b, MADV_FREE_REUSABLE);
+		if ((c = shmat(id, NULL, 0)) == (void *)-1) return 14;
+		STEP("attached a third time and touched", for (int i = 0; i < N; i++) (void)c[i * pg]);
+		advise("reuse", a, b, MADV_FREE_REUSE);
+		shmctl(id, IPC_RMID, NULL);
+		shmdt((void *)a), shmdt((void *)b), shmdt((void *)c);
+	}
+#endif
+	{
+		int32_t width = 256, height = N * pg / (256 * 4), bytes = 4, format = 'BGRA';
+		CFMutableDictionaryRef props = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		CFStringRef keys[] = {kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat};
+		int32_t values[] = {width, height, bytes, format};
+		for (int i = 0; i < 4; i++) {
+			CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &values[i]);
+			CFDictionarySetValue(props, keys[i], n);
+			CFRelease(n);
+		}
+		IOSurfaceRef surface = IOSurfaceCreate(props);
+		if (!surface || IOSurfaceLock(surface, 0, NULL)) return 15;
+		volatile char *a = IOSurfaceGetBaseAddress(surface);
+		for (int i = 0; i < N; i++) a[i * pg] = i + 1;
+		printf("IOSurface, touched\n");
+		for (int i = 0; i < 2; i++) {
+			char d[128], ca[N + 1];
+			struct snap s0 = snap();
+			int r = madvise((void *)a, N * pg, i ? MADV_FREE_REUSE : MADV_FREE_REUSABLE);
+			printf("  %s %d: %s; %s\n", i ? "reuse" : "reusable", r, delta(d, s0, snap()), contents(ca, a));
+		}
+		IOSurfaceUnlock(surface, 0, NULL);
+		CFRelease(surface);
+		CFRelease(props);
 	}
 	{
 		char path[1024];

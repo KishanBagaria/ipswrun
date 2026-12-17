@@ -100,6 +100,12 @@ func (p *Process) writeFilePage(page uint64) bool {
 	return true
 }
 
+// sharedAnonymous says whether r maps memory of no file that mappings share and that is no
+// one's but theirs: a memory entry's, mach_vm_remap's, VM_INHERIT_SHARE's or System V's.
+func (r *region) sharedAnonymous() bool {
+	return r.kind == sharedRegion && !r.ioKit && r.shared.references == nil && r.shared.owner == nil
+}
+
 // XNU vm_map_{reusable_pages,reuse_pages,can_reuse} checks for holes
 // before processing individual entries. pmap moves the charge without
 // removing the mapping. Even writing the page leaves it reusable.
@@ -146,7 +152,11 @@ func (p *Process) adviseReuse(a []uint64) int64 {
 				// A private mapping of a file is its own object over the file's, which
 				// vm_map_reusable_pages leaves alone: success and no page changes, read or
 				// written (measured on macOS 27.2.1).
-			case r.kind == sharedRegion && r.shared.references == nil && r.shared.owner == nil:
+			case r.ioKit:
+				// An IOKit mapping is left alone too: vm_map_reusable_pages skips an entry billed
+				// as IOKit's, and an IOSurface's pages, touched, stayed internal on macOS 27.2.1.
+				// limit(unmeasured): measured of an IOSurface's memory only, not of other IOKit memory descriptors.
+			case r.sharedAnonymous():
 				if !p.reuseShared(r, at, next, advice == mark) {
 					p.unimplemented("madvise reuse of shared memory that one of its mappings has wired: "+r.name, a)
 					return -eNOSYS
@@ -232,21 +242,38 @@ func (p *Process) reuseShared(r *region, start, end uint64, mark bool) bool {
 			}
 		}
 	}
+	gone := map[*Process]bool{}
 	for o := lo / pageSize; o < hi/pageSize; o++ {
 		moved := false
 		for _, m := range all {
 			if at := m.qr.start + o*pageSize - m.qr.off; o*pageSize >= m.qr.off && at < m.qr.end {
+				// What came in beside a page touched is let go first, so that only the pages
+				// touched are marked, as for memory of the process's own (see mincorePageWise).
+				if mark && m.q.letGoBeside(at/pageSize) {
+					gone[m.q] = true
+					continue
+				}
 				moved = m.q.moveReusable(at/pageSize, mark) || moved
 			}
 		}
 		switch {
 		case !mark:
 			delete(s.reusable, o)
-		case moved && s.reusable == nil:
-			s.reusable = map[uint64]bool{o: true}
 		case moved:
-			s.reusable[o] = true
+			s.markReusable(o)
 		}
 	}
+	for q := range gone {
+		q.uc.forgetTranslations()
+	}
 	return true
+}
+
+// markReusable says that the memory's page, by its offset in pages, is reusable for each mapping
+// of it, so that one that touches it later counts it so.
+func (s *sharedMemory) markReusable(page uint64) {
+	if s.reusable == nil {
+		s.reusable = map[uint64]bool{}
+	}
+	s.reusable[page] = true
 }

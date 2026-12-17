@@ -9,6 +9,7 @@ $(BIN)/appservice $(BIN)/appdefault: appservice.h
 $(BIN)/fontdiscovery: LIBS = -framework CoreText
 $(BIN)/dasession: LIBS = -framework DiskArbitration -framework CoreFoundation
 $(BIN)/dynamicstore: LIBS = -framework SystemConfiguration -framework CoreFoundation
+$(BIN)/reuseshared: LIBS = -framework IOSurface -framework CoreFoundation
 
 $(BIN)/bastion $(BIN)/nobastion: LIBS = -lsandbox
 
