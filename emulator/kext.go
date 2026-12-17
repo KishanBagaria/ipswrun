@@ -243,10 +243,9 @@ type kextHost struct {
 	sp                uint64
 	taskROBuf         uint64
 	fakeKext          uint64
-	handleRequestFn   uint64      // the kernel's OSKext::handleRequest, once found (handleKextRequest)
-	tokenCancelFn     uint64      // the kernel's IOUserServerCheckInToken::cancel, once found (checkInTokenCancel)
-	quietWaits        []quietWait // programs' waits for services to be quiet (answerQuietWaits)
-	answeringQuiet    bool
+	handleRequestFn   uint64         // the kernel's OSKext::handleRequest, once found (handleKextRequest)
+	tokenCancelFn     uint64         // the kernel's IOUserServerCheckInToken::cancel, once found (checkInTokenCancel)
+	quietWaits        []quietWait    // programs' waits for services to be quiet (answerQuietWaits)
 	auditHits         map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
 	keysPending       bool           // the EAN was formatted, and the keystore is to make the machine's keys (restoreKeys)
 	unanswered        []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)

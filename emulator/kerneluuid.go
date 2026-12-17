@@ -245,7 +245,7 @@ func (p *Process) kextRequest(body []byte, privileged bool) (migReply, bool) {
 	}
 	raw := p.read(le.Uint64(body[28:]), uint64(le.Uint32(body[40:])))
 	question := strings.TrimRight(string(raw), "\x00")
-	if k, ok := p.kernelHandlesKextRequest(question); ok {
+	if k := p.kernelHandlesKextRequest(question); k != nil {
 		result, said, logged := k.handleKextRequest(p, privileged, le.Uint32(body[52:]), raw)
 		p.note("  kext_request %s answered by the kernel: %#x", kextPredicate(question), result)
 		return kextRequestReply(said, logged, result), true

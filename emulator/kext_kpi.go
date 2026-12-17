@@ -4852,11 +4852,10 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			}
 			return migReply{}, false
 		}
-		busy := s.k.virtualMethod(s.obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
-		if busy == 0 {
+		state, found := s.k.busyState(s.obj)
+		if !found {
 			return migReply{}, false
 		}
-		state := uint32(s.k.call(busy, s.obj)) // getBusyState is a UInt32
 		switch {
 		case state == 0:
 			return migCode(0), true

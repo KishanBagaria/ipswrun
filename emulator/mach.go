@@ -512,8 +512,8 @@ func (p *Process) send(m message) int64 {
 		}
 		if reply.later != nil {
 			// A request with no port to answer on is never answered, and nothing waits.
-			if c := p.takeIn(m.local, m.bits>>8&0x1F); c.port != nil {
-				reply.later(func(r migReply) { answerRight(c, m.id+100, r, 0) })
+			if c, id := p.takeIn(m.local, m.bits>>8&0x1F), m.id+100; c.port != nil {
+				reply.later(func(r migReply) { answerRight(c, id, r, 0) })
 			}
 		} else {
 			p.answer(m, m.id+100, reply, 0)

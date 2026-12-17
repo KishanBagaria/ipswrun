@@ -39,14 +39,14 @@ func kextPredicate(question string) string {
 	return predicate
 }
 
-// kernelHandlesKextRequest is the kext host whose kernel answers a question, if it does: one of
+// kernelHandlesKextRequest is the kext host whose kernel answers a question, or nil: one of
 // kernelPredicates, on a machine whose IOKit the kernel brings up.
-func (p *Process) kernelHandlesKextRequest(question string) (*kextHost, bool) {
+func (p *Process) kernelHandlesKextRequest(question string) *kextHost {
 	k := p.m.kext
 	if k == nil || !k.bootsIOKit() || !slices.Contains(kernelPredicates, kextPredicate(question)) {
-		return nil, false
+		return nil
 	}
-	return k, true
+	return k
 }
 
 // handleKextRequest is the kernel's OSKext::handleRequest of a question (with its nul), as its
@@ -95,26 +95,33 @@ type quietWait struct {
 // answerQuietWaits answers the waits of programs for services that have since become quiet,
 // as the kernel wakes them when a service's busy count drops to nothing (IOService::adjustBusy),
 // and says whether it answered any: it is looked at each time the kernel's code has run, in the
-// turn in the kexts that code had.
+// turn in the kexts that code had (so the code it runs, at a depth, does not look again).
 func (k *kextHost) answerQuietWaits() bool {
-	if len(k.quietWaits) == 0 || k.answeringQuiet {
+	if len(k.quietWaits) == 0 {
 		return false
 	}
-	k.answeringQuiet = true
 	k.callDepth++
-	defer func() { k.answeringQuiet = false; k.callDepth-- }()
+	defer func() { k.callDepth-- }()
 	waits := k.quietWaits
 	k.quietWaits = nil
-	for i, w := range waits {
-		busy := k.virtualMethod(w.obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
-		if uint32(k.call(busy, w.obj)) != 0 {
-			k.quietWaits = append(k.quietWaits, waits[i])
+	for _, w := range waits {
+		if state, _ := k.busyState(w.obj); state != 0 {
+			k.quietWaits = append(k.quietWaits, w)
 			continue
 		}
 		w.answer(migCode(0))
 		k.releaseOSObject(w.obj)
 	}
 	return len(k.quietWaits) < len(waits)
+}
+
+// busyState is the service's IOService::getBusyState, a UInt32, and whether the method was found.
+func (k *kextHost) busyState(obj uint64) (uint32, bool) {
+	busy := k.virtualMethod(obj, "__ZTV9IOService", "__ZN9IOService12getBusyStateEv")
+	if busy == 0 {
+		return 0, false
+	}
+	return uint32(k.call(busy, obj)), true
 }
 
 // endQuietWaits answers kIOReturnTimeout to the waits whose time is up at now, and says when
@@ -172,18 +179,18 @@ func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint
 			sawIdent = true
 		case w == 0xAA0103E2 && !sawIdent: // mov x2, x1
 			sawCount = true
-		case w&0x9F000000 == 0x90000000 && i+1 < most: // adrp, add
-			page := uint64(int64(pc&^0xFFF) + int64((w>>29&3)|(w>>5&0x7FFFF)<<2)<<43>>31)
-			add := k.origWord(pc + 4)
-			if add&0xFFC00000 == 0x91000000 && add>>5&0x1F == w&0x1F && page+uint64(add>>10&0xFFF) == meta {
+		}
+		if rd, page, ok := decodeADRP(pc, w); ok {
+			if _, rn, off, ok := decodeADDImm(k.origWord(pc + 4)); ok && rn == rd && page+off == meta {
 				sawMeta = true
 			}
-		case w>>26 == 0x25: // bl
+		}
+		if isBL, _, dst := decodeBranch(pc, w); isBL {
 			if !sawIdent || !sawCount {
 				return 0
 			}
 			if sawMeta {
-				return uint64(int64(pc) + int64(int32(w<<6)>>4))
+				return dst
 			}
 		}
 	}
@@ -195,7 +202,7 @@ func (k *kextHost) callAfterIdentCast(fn uint64, ident uint32, meta uint64) uint
 // which wakes the kernel's wait for the dext to check in, as it does when kernelmanagerd lets go
 // of the token it was handed for a launch.
 func (k *kextHost) identNoSenders(obj uint64) {
-	if k.objectClassName(obj) != "IOUserServerCheckInToken" {
+	if !k.isSubclassOf(obj, "IOUserServerCheckInToken") {
 		return
 	}
 	cancel := k.tokenCancelFn
