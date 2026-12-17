@@ -4761,8 +4761,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		conforms := class == s.class || class == "IOService" || class == "IORegistryEntry" || class == "OSObject" ||
-			(s.k != nil && s.k.isSubclassOf(s.obj, class))
+		conforms := class == s.class || findsEveryService(class) || (s.k != nil && s.k.isSubclassOf(s.obj, class))
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2826: // io_registry_entry_get_path
 		// Where the entry is in a plane, as the kernel's own registry says it

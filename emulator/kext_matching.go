@@ -181,20 +181,22 @@ func devicesModelled(model string) bool {
 	return ok
 }
 
-// everyService says whether a search for class finds every service: IOService and the classes
-// above it, which every service is a kind of (IOService's match of IOProviderClass is a metaCast).
-func everyService(class string) bool {
+// findsEveryService says whether a search for class finds every service: IOService and the
+// classes above it, which every service is a kind of (IOService's match of IOProviderClass is a
+// metaCast). They are named rather than read from the kernelcache, as a search is answered before
+// the kext host is up.
+func findsEveryService(class string) bool {
 	return class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
 }
 
 // startDeviceDrivers catalogues, once for each class, the drivers of the device tree's devices
 // that are a kind of class, and the drivers of the nodes above each. A search of every service
-// (everyService) starts none: a real Mac has started them all as it booted, and here that would
-// start the drivers of every device the tree has, most of which (its real-time clocks, buttons,
-// serial port and panic device) are not modelled.
+// (findsEveryService) starts none: a real Mac has started them all as it booted, and here that
+// would start the drivers of every device the tree has, most of which (its real-time clocks,
+// buttons, serial port and panic device) are not modelled.
 // limit(diverge): a search of every service (IOProviderClass IOService, as WindowServer's for HIDServiceSupport) starts no device's driver and finds only the drivers started so far, where a real Mac has started every device's driver at boot
 func (k *kextHost) startDeviceDrivers(class string) {
-	if class == "" || everyService(class) || k.lookedFor[class] || !k.bootsIOKit() || !k.m.modelsDevices() {
+	if class == "" || findsEveryService(class) || k.lookedFor[class] || !k.bootsIOKit() || !k.m.modelsDevices() {
 		return
 	}
 	k.lookedFor[class] = true

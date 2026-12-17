@@ -324,13 +324,13 @@ func kpiIOSleep(k *kextHost) {
 	// limit(diverge): IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources.
 	caller := k.caller
 	k.caller = nil
+	defer func() { k.caller = caller }()
 	k.runThreadCalls()
 	if !k.parks() {
 		k.runKernelThreads()
 	} else if len(k.runnableThreads) > 0 {
 		k.blockKernelThread(0, 0)
 	}
-	k.caller = caller
 }
 
 func (k *kextHost) blockKernelThread(cont, param uint64) {

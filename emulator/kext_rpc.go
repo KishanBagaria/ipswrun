@@ -565,11 +565,8 @@ func kpiMachMsgSendFromKernelProper(k *kextHost) {
 }
 
 // sendAlways is MACH_SEND_ALWAYS, the kernel's own option to queue a message past the port's
-// limit, up to the most any queue holds (MACH_PORT_QLIMIT_KERNEL): ipc_mqueue_send.
-const (
-	sendAlways   = 0x10000
-	qlimitKernel = 65534
-)
+// limit, up to the most any queue holds (queueLimitKernel): ipc_mqueue_send.
+const sendAlways = 0x10000
 
 // kpiKernelMachMsgSendWithBuilderOptions is kernel_mach_msg_send_with_builder_internal(
 // desc_count, payload_size, option, timeout, message_moved, builder), which
@@ -605,9 +602,6 @@ func (k *kextHost) sendFromKernel(msg, size, option uint64, timeout uint32) {
 	const (
 		sendInvalidData = 0x10000002
 		sendInvalidDest = 0x10000003
-		sendTimedOut    = 0x10000004
-		sendNoBuffer    = 0x1000000d
-		sendTimeout     = 0x10 // MACH_SEND_TIMEOUT
 	)
 	if msg == 0 || size < 32 || size > 1<<20 {
 		k.setX(0, sendInvalidData)
@@ -626,12 +620,12 @@ func (k *kextHost) sendFromKernel(msg, size, option uint64, timeout uint32) {
 	// As ipc_mqueue_send has it: past the limit only with MACH_SEND_ALWAYS, and never past the
 	// most a queue holds; a send that would wait for room times out at once if asked to, and
 	// waits otherwise.
-	if n := uint32(len(q.queue)); n >= q.queueLimit() && (option&sendAlways == 0 || n >= qlimitKernel) {
+	if n := uint32(len(q.queue)); n >= queueLimitKernel || n >= q.queueLimit() && option&sendAlways == 0 {
 		switch {
-		case option&sendTimeout != 0 && timeout == 0:
+		case option&machSendTimeout != 0 && timeout == 0:
 			k.setX(0, sendTimedOut)
 			return
-		case n >= qlimitKernel:
+		case n >= queueLimitKernel:
 			k.setX(0, sendNoBuffer)
 			return
 		}

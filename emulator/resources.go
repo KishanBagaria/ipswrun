@@ -51,7 +51,7 @@ func (o ioResources) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		conforms := class == resourcesClass || class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
+		conforms := class == resourcesClass || findsEveryService(class)
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2888: // io_registry_entry_get_properties_bin_buf
 		buf, room := r.u64(), r.u64()
@@ -258,10 +258,10 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 
 // startDeviceDriversOf starts, the first time a program looks for a class, the drivers of the
 // device tree's devices that are a kind of it, as a kext's looking for one does (see
-// startDeviceDrivers; a search of every service starts none): where the kernel's own IOKit has booted, and the kext host is up or the
-// kernelcache has such a driver.
+// startDeviceDrivers; a search of every service starts none): where the kernel's own IOKit has
+// booted, and the kext host is up or the kernelcache has such a driver.
 func (m *Machine) startDeviceDriversOf(p *Process, class string) {
-	if class == "" || everyService(class) || m.cfg.OS["model"] == "" || m.device() == nil {
+	if class == "" || findsEveryService(class) || m.cfg.OS["model"] == "" || m.device() == nil {
 		return
 	}
 	if _, boots := avpUtilStorageAt[m.cfg.OS["model"]]; !boots {

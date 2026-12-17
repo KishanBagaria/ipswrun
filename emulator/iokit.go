@@ -528,7 +528,7 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		conforms := class == o.driver.Class() || class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
+		conforms := class == o.driver.Class() || findsEveryService(class)
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(o.driver.Class()), true

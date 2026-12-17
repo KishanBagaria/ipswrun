@@ -21,7 +21,7 @@ func TestKextSendPastQueueLimit(t *testing.T) {
 		if r := send(0); r != 0 || len(q.queue) != 1 {
 			t.Fatalf("first send: %#x, %d queued", r, len(q.queue))
 		}
-		if r := send(0x10); r != 0x10000004 || len(q.queue) != 1 {
+		if r := send(machSendTimeout); r != sendTimedOut || len(q.queue) != 1 {
 			t.Fatalf("send with a timeout of 0 to a full queue: %#x, %d queued", r, len(q.queue))
 		}
 		k.setX(0, msg)
@@ -30,8 +30,8 @@ func TestKextSendPastQueueLimit(t *testing.T) {
 		if k.x(0) != 0 || len(q.queue) != 2 {
 			t.Fatalf("the kernel's own send to a full queue: %#x, %d queued", k.x(0), len(q.queue))
 		}
-		q.queue = make([]machMessage, qlimitKernel)
-		if r := send(sendAlways); r != 0x1000000d || len(q.queue) != qlimitKernel {
+		q.queue = make([]machMessage, queueLimitKernel)
+		if r := send(sendAlways); r != sendNoBuffer || len(q.queue) != queueLimitKernel {
 			t.Fatalf("a send past the most a queue holds: %#x, %d queued", r, len(q.queue))
 		}
 	})
