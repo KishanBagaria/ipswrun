@@ -671,18 +671,25 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		var exit vmExit
 		var runErr error
 		ran := false
-		if !c.kicked.Load() && !m.mcTimedOut.Load() {
-			exit, runErr = c.be.run(true)
-			vm.exits.Add(1)
-			ran = true
-		}
-
 		var cap vmCapturedExit
-		if ran {
+		unlockedAt := m.clock.now()
+		for {
+			ran = false
+			if !c.kicked.Load() && !m.mcTimedOut.Load() {
+				exit, runErr = c.be.run(true)
+				vm.exits.Add(1)
+				ran = true
+			}
+			if !ran {
+				c.needFlush = c.needFlush || needFlush
+				c.needICache = c.needICache || needICache
+				break
+			}
 			cap = c.captureExit(ctx, exit, needFlush, needICache, quantumMicros != 0)
-		} else {
-			c.needFlush = c.needFlush || needFlush
-			c.needICache = c.needICache || needICache
+			if runErr != nil || !m.mcAnswerClock(c, e, ctx, cap, unlockedAt) {
+				break
+			}
+			needFlush, needICache = c.enter(ctx, uint32(cpuID))
 		}
 
 		// Deadlock-free BKL re-acquisition: if contended or sync requested, sync registers to RAM
@@ -808,4 +815,34 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 
 		p.account(t, false)
 	}
+}
+
+// mcAnswerClock answers a thread's read of the clock, the fast traps -3 and -4
+// (mach_absolute_time and mach_continuous_time, one clock as no time is spent asleep), without
+// the machine's lock: the clock is read under its own, and nothing else is looked at, as xnu's
+// sleh.c returns from these two straight to the thread. Whatever is to reach the thread (a
+// signal, a stop, a timer, another vCPU waiting for this one) kicks its vCPU, and a vCPU that
+// was kicked, or whose quantum is over, takes the way through the lock as any other exit does.
+// False if the exit is not one to answer so.
+func (m *Machine) mcAnswerClock(c *vmVCPU, e *vmEngine, ctx *vmContext, cap vmCapturedExit, unlockedAt time.Time) bool {
+	if !cap.vectorTrap || cap.esr>>26 != 0x15 || cap.deadlineExpired || ctx.st.pstate&0xF != 0 || c.kicked.Load() || c.wantSync.Load() {
+		return false
+	}
+	// A space whose mappings changed is entered through the kernel's flush, as the way
+	// through the lock enters it.
+	if c.needFlush || c.needICache || e.tlbGen.Load() != c.seenTLBGen[e.id] || e.icacheGen.Load() != c.seenICacheGen[e.id] {
+		return false
+	}
+	if n := uint32(ctx.st.reg(regX0+16, ctx.get)); n != 0xFFFFFFFD && n != 0xFFFFFFFC {
+		return false
+	}
+	// A thread that reads the clock while it waits for another (a spin) still comes to the
+	// lock once a quantum, where a thread waiting for a processor takes its turn.
+	now := m.clock.now()
+	if now.Sub(unlockedAt) >= vmQuantumMicros*time.Microsecond {
+		return false
+	}
+	vm.traps.Add(1)
+	ctx.st.setReg(regX0, durationTicks(now.Sub(m.clock.boot)), ctx.set)
+	return true
 }
