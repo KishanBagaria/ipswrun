@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 815 sites across 136 files |
-| Structured `// limit(...)` annotations | 355 |
+| Structured `// limit(...)` annotations | 356 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2309,6 +2309,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | a bundle of the system's that says JoinExistingSession is left out; recoveryOS's lockout service, the one there is (false), was seen in the system domain but not run |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a newly installed Mac's Preboot and Data volumes are taken to be made by the release's own newfs_apfs, named with its apfs.fs SourceVersion as newfs_apfs of macOS 27.3 names itself; an installed virtual Mac's were not read. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |

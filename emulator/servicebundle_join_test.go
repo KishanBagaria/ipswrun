@@ -10,7 +10,7 @@ func TestServiceBundleJoinsSession(t *testing.T) {
 			"_infoPlist": map[string]any{"CFBundleIdentifier": name, "XPCService": map[string]any{"ServiceType": kind, "JoinExistingSession": join}}}
 	}
 	tree := map[string]any{"/F.framework/F": map[string]any{"_serviceBundles": []any{
-		bundle("test.joins", "Application", true), bundle("test.says-no", "Application", false), bundle("test.invalid", "Application", "false"), bundle("test.everyones", "User", true)}}}
+		bundle("test.joins", "Application", true), bundle("test.says-no", "Application", false), bundle("test.invalid", "Application", "false"), bundle("test.everyones", "User", true), bundle("test.systems", "System", false)}}}
 	daemons, agents, apps := map[string]*launchdJob{}, map[string]*launchdJob{}, map[string]map[string]*launchdJob{}
 	serviceBundles(tree, daemons, agents, apps)
 	of := apps["/F.framework/F"]
@@ -20,7 +20,10 @@ func TestServiceBundleJoinsSession(t *testing.T) {
 	if job := of["test.says-no"]; job == nil || job.joins {
 		t.Errorf("explicit private session: %+v", job)
 	}
-	if of["test.invalid"] != nil || agents["test.everyones"] != nil || len(daemons) != 0 {
+	if job := agents["test.everyones"]; job == nil || job.joins || job.application {
+		t.Errorf("a user's bundle that joins: %+v", job)
+	}
+	if of["test.invalid"] != nil || len(daemons) != 0 {
 		t.Errorf("bundles not measured are offered: %v %v %v", of, agents, daemons)
 	}
 }

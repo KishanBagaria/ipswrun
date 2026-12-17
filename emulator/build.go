@@ -1566,7 +1566,7 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJo
 // from the bundle of launchd's own plists, where each framework lists its service bundles.
 // Left out, what they come to not being known: a bundle that says more of its service than
 // its type, how its main thread runs and its environment (whom it lets connect, the account
-// it runs as, a session to join, or of one that is everyone's a sandbox profile); one named as another bundle or as a
+// it runs as, of one of the system's a session to join, or of one that is everyone's a sandbox profile); one named as another bundle or as a
 // service a plist already provides; and the bundles that are an application's own, which
 // only that application's processes find.
 //
@@ -1627,14 +1627,21 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					known = known && ok && application
 					job.instances = several
 				case "JoinExistingSession":
-					// The service's process is in its client's audit session, where without
-					// it launchd makes it one of its own, of no user (measured natively,
-					// macOS 27.2, of two service bundles of one app that differ in this alone:
-					// the one's getaudit_addr said the app's session, user and flags, the
-					// other's a new session, the user -1 and no flags).
+					// Of an application's own bundle: the service's process is in its client's
+					// audit session, where without it launchd makes it one of its own, of no
+					// user (measured natively, macOS 27.2, of two service bundles of one app
+					// that differ in this alone: the one's getaudit_addr said the app's
+					// session, user and flags, the other's a new session, the user -1 and no
+					// flags). Of a user's, it changes nothing launchd says of the job: as
+					// launchctl prints the four that join (CursorUIViewService, CampoRemoteService,
+					// ShortcutsViewService, RemoteGenerationViewService) and DistributionHelper,
+					// which says false, they are of user/<uid> and its session, with the
+					// environment and spawn type of one that does not say (geod, ColorSampler),
+					// in a virtual machine, macOS 27.2.
+					// limit(unmeasured): a bundle of the system's that says JoinExistingSession is left out; recoveryOS's lockout service, the one there is (false), was seen in the system domain but not run
 					join, ok := v.(bool)
-					known = known && application && ok
-					job.joins = join
+					known = known && ok && kind != "System"
+					job.joins = join && application
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}

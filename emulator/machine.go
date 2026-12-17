@@ -823,8 +823,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	// A job is the kind of process its plist says. A program run by hand is of its terminal's
 	// kind, an app's, as measured in a terminal of a Mac's (over ssh it is none, sshd being
 	// none). A framework's service bundle's process that is a job of the system's or a user's
-	// is adaptive: launchd says so of each such a Mac runs (routine 712's process-type 1536,
-	// macOS 27.2: see serviceBundleAttrs).
+	// is adaptive, or an app if its main thread runs an application's loop: launchd says so of
+	// each such a Mac runs (routine 712's process-type, 1536 or 256, macOS 27.2: see
+	// serviceBundleAttrs).
 	switch {
 	case g.Job == nil:
 		p.kind = 0x100
@@ -834,6 +835,8 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.kind = 0x100 // an app a manager of processes had launchd start: spawn type app, as launchctl says of System Settings opened from the Dock (macOS 27.2, a virtual Mac)
 	case g.Job.plist != nil && g.Job.plist.application:
 		p.kind = 0x100 // an app, as launchctl says of nsattributedstringagent (spawn type 1) in a virtual machine (macOS 27.2)
+	case g.Job.plist != nil && g.Job.plist.xpcService && g.Job.plist.service["RunLoopType"] == "_NSApplicationMain":
+		p.kind = 0x100 // a service bundle whose main thread runs an application's loop is an app, as launchctl says of ColorSampler and CursorUIViewService (spawn type 1, macOS 27.2, see serviceBundleAttrs)
 	case g.Job.plist != nil && g.Job.plist.xpcService:
 		p.kind = 0x600
 	case g.Job.plist == nil:

@@ -64,6 +64,9 @@ windowmanager.server
 WindowManager.agent
 appkit.restoration_storage
 tsm.uiserver
+# The text cursor's input view, a remote view the field being typed into makes: without it, a
+# remote view's text field (the save panel's) takes no keys but key equivalents.
+TextInputUI.xpc.CursorUIViewService
 ViewBridgeAuxiliary
 hiservices-xpcservice
 controlcenter
