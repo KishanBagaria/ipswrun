@@ -2144,3 +2144,12 @@ func TestKextServiceWaitQuiet(t *testing.T) {
 		}
 	})
 }
+
+// An interrupt the host raises is taken by the kexts on the backend they run on: on Unicorn,
+// which has no virtual CPU to hand the work to, it is done where it is raised.
+func TestKextHostRaisedUnicorn(t *testing.T) {
+	_, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	k := newTestKextHost(t, p)
+	p.m.kext = k
+	onMain(k.hostRaised)
+}

@@ -202,11 +202,21 @@ func (k *kextHost) gfxInterrupt(line int) {
 
 // hostRaised has the kexts take an interrupt a device raised for something that came from
 // beyond the machine, and do what follows from it: no guest's call into the kexts is there to
-// do it, as there is for one a device raises in answering a kext.
+// do it, as there is for one a device raises in answering a kext. What the kexts do then is
+// done on a virtual CPU, where their registers are: from a goroutine that is none (the
+// coordinator, with the host's events), it is handed to one once, and not again at every
+// register the host reads or writes of a kext thread it puts to sleep or wakes.
 func (k *kextHost) hostRaised() {
 	if k.callDepth == 0 && !k.m.kextBusy {
 		unlock := k.m.mcEnterKext()
-		for k.runPending() {
+		run := func() {
+			for k.runPending() {
+			}
+		}
+		if k.uc.nativeMMU() {
+			vmDo(run)
+		} else {
+			run()
 		}
 		unlock()
 	}
