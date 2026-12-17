@@ -660,8 +660,8 @@ func TestLoginGivesTheUsersDomainTheLoginWindowsAuditSession(t *testing.T) {
 	})
 }
 
-// launchd says of a framework's service bundle's process what it was measured to say of
-// ViewBridgeAuxiliary's (routine 712, macOS 27.2): see serviceBundleAttrs.
+// launchd says of a service bundle's process what it was measured to say of ViewBridgeAuxiliary's
+// and of an application's own (routine 712, macOS 27.2): see serviceBundleAttrs.
 func TestServiceBundleAttrs(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
@@ -688,11 +688,70 @@ func TestServiceBundleAttrs(t *testing.T) {
 		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs.valueOrNil("version") != "371.8" {
 			t.Errorf("version = %v, want the bundle's", attrs.valueOrNil("version"))
 		}
-		job.application = true
-		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs != nil {
-			t.Errorf("an application's own service bundle is said, unmeasured")
+		job.service = map[string]any{"RunLoopType": "_NSApplicationMain"}
+		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs.valueOrNil("process-type") != uint64(256) {
+			t.Errorf("process-type = %v of an application's run loop, want 256", attrs.valueOrNil("process-type"))
 		}
+		// An application's own, started for Finder, whose plist says its identifier.
+		job.application, job.service = true, map[string]any{"ServiceType": "Application"}
+		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs != nil {
+			t.Errorf("an application's own service bundle started for no application is said, unmeasured")
+		}
+		finder := &Process{pid: 361, plist: &Job{plist: &launchdJob{Label: "com.apple.Finder", raw: map[string]any{"CFBundleIdentifier": "com.apple.finder"}}}}
+		p.appClient = finder
+		attrs, why = p.m.serviceBundleAttrs(job, p)
+		if attrs == nil {
+			t.Fatalf("no attributes of an application's own: %s", why)
+		}
+		if n := len(attrs.keys); n != 17 {
+			t.Errorf("%d keys, want the 17 measured: %v", n, attrs.keys)
+		}
+		if attrs.valueOrNil("XPCExtensionHostPID") != int64(361) || attrs.valueOrNil("XPCExtensionHostBundleIdentifier") != "com.apple.finder" || attrs.valueOrNil("process-type") != uint64(1536) {
+			t.Errorf("host %v %v, process-type %v, want Finder's and 1536", attrs.valueOrNil("XPCExtensionHostPID"), attrs.valueOrNil("XPCExtensionHostBundleIdentifier"), attrs.valueOrNil("process-type"))
+		}
+		finder.plist.plist.raw = map[string]any{} // the Dock's says none
+		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs.valueOrNil("XPCExtensionHostBundleIdentifier") != nil {
+			t.Errorf("a host whose job says no identifier is given one")
+		}
+		// An instance, of a bundle that tells RunningBoard not to freeze it: as of Metal's compiler
+		// service's, no version but the instance, and an endpoint that needs no activation.
+		job.service["_AdditionalProperties"] = map[string]any{"RunningBoard": map[string]any{"DisableFreezing": true}}
+		p.appInstance = " 07136f6cb0134956851abd0c9a1fe47c"
+		attrs, why = p.m.serviceBundleAttrs(job, p)
+		if attrs == nil {
+			t.Fatalf("no attributes of an instance: %s", why)
+		}
+		endpoints, _ := attrs.valueOrNil("XPCServiceEndpoints").([]any)
+		endpoint, _ := endpoints[0].(*xpcDictionary)
+		more, _ := attrs.valueOrNil("additional-properties").(*xpcDictionary)
+		if attrs.valueOrNil("version") != nil || attrs.valueOrNil("instance") != (xpcUUIDValue{0x07, 0x13, 0x6f, 0x6c, 0xb0, 0x13, 0x49, 0x56, 0x85, 0x1a, 0xbd, 0x0c, 0x9a, 0x1f, 0xe4, 0x7c}) ||
+			endpoint.valueOrNil("XPCServiceEndpointNeedsActivation") != false || more == nil || len(attrs.keys) != 17 { // 18 with the host's identifier
+			t.Errorf("an instance: %v", attrs)
+		}
+		p.appClient, p.appInstance = nil, ""
 	})
+}
+
+// A job's bundle identifier, as launchd says it of a coalition's leader (routine 829) and of an
+// application's service bundle's host (712), measured natively (macOS 27.2) of each kind.
+func TestJobBundleID(t *testing.T) {
+	submitted := (&xpcDictionary{}).set("CFBundleIdentifier", "com.apple.systempreferences")
+	for _, c := range []struct {
+		job  *launchdJob
+		want string
+	}{
+		{&launchdJob{Label: "com.apple.Finder", raw: map[string]any{"CFBundleIdentifier": "com.apple.finder"}}, "com.apple.finder"},
+		{&launchdJob{Label: "com.apple.Dock.agent", raw: map[string]any{}}, ""},
+		{&launchdJob{Label: "com.apple.ViewBridgeAuxiliary", xpcService: true}, "com.apple.ViewBridgeAuxiliary"},
+		{&launchdJob{Label: "application.com.apple.systempreferences.1.2", submitted: submitted}, "com.apple.systempreferences"},
+	} {
+		if got := jobBundleID(&Process{plist: &Job{plist: c.job}}); got != c.want {
+			t.Errorf("%s: %q, want %q", c.job.Label, got, c.want)
+		}
+	}
+	if got := jobBundleID(&Process{}); got != "" {
+		t.Errorf("a process of no job: %q", got)
+	}
 }
 
 // An XML property list with a control character in its text is read as Apple's parser reads

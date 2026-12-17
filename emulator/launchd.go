@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -1338,9 +1339,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// not 0 it is EINVAL (22); asked of a domain other than the system's (type 7, and type 2
 		// with the user) 125; of the kernel's own coalition (1) and of one there is not ESRCH
 		// (3); and of a job's, of either kind, the pid launchd started for it, the coalition, the
-		// job's label and, where the job's plist has a CFBundleIdentifier, that (Finder's has
-		// one; the Dock's and the notification agent's, apps too, have none and none is said).
-		// The answer has that and nothing else.
+		// job's label and, where the job says a bundle's identifier, that (see jobBundleID:
+		// Finder's plist has one, the Dock's and the notification agent's, apps too, have none
+		// and none is said; a service bundle's process that leads its coalition, as
+		// ViewBridgeAuxiliary's does, says its own, and an app opened from the Dock what its
+		// manager gave of it). An application's own service bundle's process is in its
+		// application's coalition, which that leads. The answer has that and nothing else.
 		bare = true
 		kind, typed := request.values["type"].(uint64)
 		cid, ok := request.values["cid"].(uint64)
@@ -1362,12 +1366,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 					break
 				}
 			}
-			if leader == nil || leader.exited || leader.plist == nil || leader.plist.plist == nil || leader.plist.plist.xpcService {
+			if leader == nil || leader.exited || leader.plist == nil || leader.plist.plist == nil || leader.plist.plist.application {
 				p.unimplemented(fmt.Sprintf("launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured", cid), nil)
 				return false
 			}
 			reply.set("leader-pid", int64(leader.pid)).set("cid", cid).set("name", leader.plist.Label)
-			if id, has := leader.plist.plist.raw["CFBundleIdentifier"].(string); has {
+			if id := jobBundleID(leader); id != "" {
 				reply.set("bundle_identifier", id)
 			}
 		}
@@ -2446,33 +2450,98 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 	return attrs.set("XPCServiceEndpoints", endpoints), ""
 }
 
-// serviceBundleAttrs is jobAttrs of the process of a framework's service bundle that is a job
-// of the system's or of a user's (the type System or User: see serviceBundles), as measured
-// natively (macOS 27.2) of ViewBridgeAuxiliary, a user's and root's, and of the others such a
-// Mac runs: named and identified as its bundle is, its path the bundle's, an XPC bundle and no
-// extension, service type 5, adaptive (1536), with transactions, never run at load or kept
-// alive, its one endpoint the service named as it is, and its bundle's version, which is 1.0.0
-// of a bundle that says none.
+// serviceBundleAttrs is jobAttrs of the process of a service bundle, as measured natively
+// (macOS 27.2) of ViewBridgeAuxiliary, a user's and root's, and of the others such a Mac runs:
+// named and identified as its bundle is, its path the bundle's, an XPC bundle and no extension,
+// service type 5, with transactions, never run at load or kept alive, its one endpoint the
+// service named as it is, and its bundle's version, which is 1.0.0 of a bundle that says none.
+// It is an app (256) where the bundle says its run loop is an application's
+// (_NSApplicationMain), as of Dock's, Quick Look's, CursorUIViewService's and Campo's
+// services, and adaptive (1536) otherwise. Of a bundle that is an application's own (type
+// Application) the process of the application it was started for is said too, as its host
+// (XPCExtensionHostPID), and so is that process's bundle's identifier where its job has one:
+// as measured of Finder's and CursorUIViewService's, which have, and of the Dock's,
+// NotificationCenter's and TextInputMenuAgent's, whose plists say none, and of TextEdit's, which
+// its manager gave launchd whole; and what RunningBoard is told of it, as its bundle says that.
+// Of such a bundle's process that is an instance its client named (xpc_connection_set_instance)
+// the instance is said in place of the version, and its endpoint needs no activation.
 //
-// limit(unmeasured): launchd is said to hold a framework's service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two)
+// limit(unmeasured): launchd is said to hold a service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two)
+// limit(unmeasured): what launchd says of an instance of an application's own service bundle was measured of Metal's compiler service's alone, and is said so of every bundle's
 func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDictionary, string) {
 	bundle, _, found := strings.Cut(job.Program, "/Contents/MacOS/")
-	if job.application || !found {
-		return nil, "an application's own service bundle, or one whose program is not in its bundle: not measured"
+	host := target.appClient
+	switch {
+	case !found:
+		return nil, "a service bundle whose program is not in its bundle: not measured"
+	case job.application && host == nil:
+		return nil, "an application's own service bundle started for no application: not measured"
+	}
+	var instance []byte
+	if job.application && target.appInstance != "" {
+		var err error
+		if instance, err = hex.DecodeString(strings.TrimPrefix(target.appInstance, " ")); err != nil || len(instance) != 16 {
+			return nil, "an instance named by other than a UUID"
+		}
 	}
 	version := job.bundleVersion
 	if version == "" {
 		version = "1.0.0"
 	}
+	kind := uint64(1536)
+	if job.service["RunLoopType"] == "_NSApplicationMain" {
+		kind = 256
+	}
 	s := m.serviceIn(job.Label, job.agent)
+	if job.application {
+		s = host.appServices[job.Label] // in the application's own domain
+	}
 	endpoint := (&xpcDictionary{}).set("XPCServiceEndpointName", job.Label).
 		set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
-		set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
-	return (&xpcDictionary{}).set("label", job.Label).set("bundle-id", job.Label).set("path", bundle).set("program", job.Program).
+		set("XPCServiceEndpointNeedsActivation", instance == nil).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
+	attrs := (&xpcDictionary{}).set("label", job.Label).set("bundle-id", job.Label).set("path", bundle).set("program", job.Program).
 		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", true).
-		set("process-type", uint64(1536)).set("service-type", uint64(5)).set("jp-priority", int64(40)).
+		set("process-type", kind).set("service-type", uint64(5)).set("jp-priority", int64(40)).
 		set("extension", false).set("XPCExtensionXPCBundle", true).set("XPCExtensionPID", int64(target.pid)).
-		set("version", version).set("XPCServiceEndpoints", []any{endpoint}), ""
+		set("XPCServiceEndpoints", []any{endpoint})
+	if instance == nil {
+		attrs.set("version", version)
+	} else {
+		attrs.set("instance", xpcUUIDValue(instance))
+	}
+	if job.application {
+		attrs.set("XPCExtensionHostPID", int64(host.pid))
+		if id := jobBundleID(host); id != "" {
+			attrs.set("XPCExtensionHostBundleIdentifier", id)
+		}
+		if raw, said := job.service["_AdditionalProperties"]; said {
+			more, ok := plistToXPC(raw)
+			if !ok {
+				return nil, "a service bundle that tells RunningBoard what is no XPC object"
+			}
+			attrs.set("additional-properties", more)
+		}
+	}
+	return attrs, ""
+}
+
+// jobBundleID is the bundle identifier a process's job says, "" if it says none: its plist's
+// CFBundleIdentifier, what its manager gave of an app it submitted whole, or a service bundle's
+// own.
+func jobBundleID(p *Process) string {
+	if p == nil || p.plist == nil || p.plist.plist == nil {
+		return ""
+	}
+	job := p.plist.plist
+	switch {
+	case job.xpcService:
+		return job.Label
+	case job.submitted != nil:
+		id, _ := job.submitted.values["CFBundleIdentifier"].(string)
+		return id
+	}
+	id, _ := job.raw["CFBundleIdentifier"].(string)
+	return id
 }
 
 // plistAttrs is jobAttrs by the job's plist: of a job that runs, or of one that does not

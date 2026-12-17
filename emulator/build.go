@@ -2639,6 +2639,17 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				_, known = v.(bool)
 			case "CFBundleIdentifier", "_ResourceCoalition", "_BundlePath":
 				_, known = v.(string)
+			case "BinaryOrderPreference":
+				// The architectures of a universal program to start, in the order preferred
+				// (posix_spawnattr_setarchpref_np's). One whose first is any CPU type
+				// (CPU_TYPE_ANY, -1) the kernel grades as it does a spawn without one (xnu
+				// kern_exec.c, exec_fat_imgact and exec_mach_imgact), as runningboardd was seen
+				// to give it of Setup Assistant at a user's first login.
+				list, ok := v.([]any)
+				if ok && len(list) > 0 {
+					first, _ := list[0].(*xpcDictionary)
+					known = first != nil && len(first.keys) == 2 && reflect.DeepEqual(first.values["CPUType"], int64(-1)) && number(first.values["CPUSubtype"])
+				}
 			case "_AdditionalProperties":
 				_, known = v.(*xpcDictionary)
 			case "MachServices":
