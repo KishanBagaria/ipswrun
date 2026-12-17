@@ -5,9 +5,12 @@
 Endings: wait (timed out, or every thread waiting: the same ending as a native timeout),
 exit N (a signal N as 128+N, as a shell reports it), trap (a kext fault or panic, or a trap in
 the guest), abort (abort_with_payload). A run that asked for a call the emulator does not
-implement is counted as missing. constraints.txt lists the paths AMFI's launch constraints
-killed natively (see native.pl). Programs set aside on 2026-12-06 are not compared. Writes
-scored.tsv (path, ending, native ending, verdict, diagnostic) into the results directory."""
+implement is counted as missing. Traps and aborts are also counted by cause: the diagnostic
+without its addresses and, for a kext fault, where in the kernelcache it was and the first kernel
+function with a name it was reached from; for a trap, what the program said as it ended itself.
+constraints.txt lists the paths AMFI's launch constraints killed natively (see native.pl).
+Programs set aside on 2026-12-06 are not compared. Writes scored.tsv (path, ending, native
+ending, verdict, diagnostic) into the results directory."""
 import collections, os, re, sys
 
 results = sys.argv[1]
@@ -41,6 +44,30 @@ def ending(text):
     return status(text), last, missing
 
 
+def cause(text, why):
+    """What a trap or abort ended in, the same for every run that ended in it."""
+    key = re.sub(r'\+0x[0-9a-f]+|\(pid \d+\)', '', why)
+    key = re.sub(r'0x[0-9a-f]+', 'X', key)
+    if why.startswith('ipswrun: kext '):
+        # Where in the kernelcache, unslid, and the first kernel function with a name it was called from.
+        pc = re.search(r'from 0x[0-9a-f]+ \(orig (0x[0-9a-f]+)\)', why)
+        frame = re.search(r'^    #\d+: 0x[0-9a-f]+ \((?!orig )([^+)]+)', text[text.find(why):], re.M)
+        key = re.sub(r' from X \(orig X\)', '', key)
+        if pc:
+            key += f' at {pc.group(1)}'
+        if frame:
+            key += f', called from {frame.group(1)}'
+    elif why.startswith('ipswrun: a trap at'):
+        # The last thing the program said as it ended itself, if it said anything.
+        said = re.search(r'ended by signal \d+\n((?:  [^ :\n]+: .*\n)+)', text)
+        if said:
+            lines = [l.split(': ', 1)[1] for l in said.group(1).splitlines()]
+            last = [l for l in lines if not l.startswith('Abort Cause ')][-1:]
+            if last: # without the folder it was built in
+                key += ': ' + re.sub(r'0x[0-9a-f]+', 'X', re.sub(r'^/\S*/Sources/', '', last[0]))[:100]
+    return key
+
+
 def same(guest, real):
     if guest == real:
         return True
@@ -53,7 +80,7 @@ def status(text):
     return f'exit {m.group(1)}' if m else 'unknown'
 
 
-endings, diffs, rows = collections.Counter(), collections.Counter(), []
+endings, diffs, causes, rows = collections.Counter(), collections.Counter(), collections.Counter(), []
 for i, line in enumerate(open(os.path.join(results, 'binaries.tsv')), 1):
     path = line.split('\t')[0].strip()
     name = os.path.basename(path)
@@ -63,6 +90,8 @@ for i, line in enumerate(open(os.path.join(results, 'binaries.tsv')), 1):
         text = ''
     end, why, missing = ending(text)
     endings['missing' if missing and end.startswith('exit') else end.split()[0]] += 1
+    if end in ('trap', 'abort'):
+        causes[cause(text, why)] += 1
     real = native.get(path)
     if name in aside:
         verdict = 'aside'
@@ -85,6 +114,9 @@ for i, line in enumerate(open(os.path.join(results, 'binaries.tsv')), 1):
 with open(os.path.join(results, 'scored.tsv'), 'w') as out:
     out.writelines('\t'.join(r) + '\n' for r in rows)
 print('endings:', ', '.join(f'{n} {k}' for k, n in endings.most_common()))
+print('traps and aborts by cause:')
+for k, n in causes.most_common():
+    print(f'{n:5d}  {k[:200]}')
 if native:
     compared = sum(1 for r in rows if r[3] not in ('aside', 'no native run'))
     print(f'{sum(diffs.values())} of {compared} end differently:',
