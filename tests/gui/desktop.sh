@@ -15,7 +15,8 @@
 # demo, a throwaway account inside the emulated machine. A step that fails stops the script and
 # names itself and its log. The whole takes about 7 minutes, most of it the boot, which ends when
 # the desktop is pictured, at most 600 seconds of the machine's time. Needs an Apple silicon Mac
-# (the paravirtual GPU) and Go (tests/gui/menubar).
+# (the paravirtual GPU) and Go (tests/gui/menubar). DESKTOP_CPUS is the machine's processors
+# (--cpus), one if it is not set.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -64,7 +65,7 @@ run() {
 			waitpid($pid, 0);
 			exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 		' "$((timeout + 300))" "$runner" --device VirtualMac2,1 --identity --restore-disk \
-			--root --missing --backend hypervisor --cpus 1 --data "$volume" --cache "$cache" --timeout "$timeout" \
+			--root --missing --backend hypervisor --cpus "${DESKTOP_CPUS:-1}" --data "$volume" --cache "$cache" --timeout "$timeout" \
 			"$@" </dev/null 2>&1 && echo 0 >"$out/$step.status" || echo $? >"$out/$step.status"
 	} | tail -c 5000000 >"$out/$step.log"
 	local said
@@ -124,6 +125,19 @@ must 300 "${admin[@]}" $release system:/usr/sbin/sysadminctl -addUser $user -ful
 
 step=setup-done # Setup Assistant is not to run: the machine has been set up.
 must 100 $release system:/usr/bin/touch /var/db/.AppleSetupDone
+
+step=user-home
+# A new user's first login on a Mac runs Setup Assistant's panes for them (MiniBuddy) before the
+# desktop: the login's account updater runs its MiniLauncher plugin, which, for an account that
+# has not logged in before, sets MiniBuddyLaunch in the user's com.apple.loginwindow, and
+# loginwindow waits for the panes. The plugin skips them when the user's home has a .skipbuddy
+# file, which Setup Assistant itself writes (mbbackgrounduseragent, as the user) for an account it
+# sets up to skip them. So the home is made as an administrator makes it, by Apple's createhomedir
+# from the user template, and the file put in it, the user's own. Once the updater has run,
+# loginwindow notes the release in the user's loginwindow domain and does not run it again for
+# that release, so a later login on the volume (apps.sh's) goes to the desktop too.
+must 300 "${admin[@]}" $release system:/bin/sh -c "/usr/sbin/createhomedir -c -u $user &&
+	/usr/bin/install -o $user -g staff -m 0644 /dev/null /Users/$user/.skipbuddy"
 
 step=check-password # Apple's dscl takes the password.
 must 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password

@@ -42,6 +42,11 @@ ManagedClient.agent
 # The login.
 logind
 loginwindow
+# Setup Assistant at a new user's first login (MiniBuddy, which loginwindow starts and waits for
+# before the desktop): it works as the user through its trampoline and agent, and without them
+# puts up nothing, and the desktop never comes.
+mbusertrampoline
+mbuseragent
 # The user's session: Launch Services, the Dock, the menu bar, Finder, the wallpaper.
 coreservices.launchservicesd
 lsd.*
