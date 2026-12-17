@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -124,6 +125,42 @@ func TestWatchPathsEvents(t *testing.T) {
 		p.tell(fseRename, fsePart{path: "/private/etc/tmp"}, fsePart{path: "/private/etc/config"})
 		if !j.due.Equal(child.nextJobStart()) {
 			t.Errorf("rename into watched path due %v, want %v", j.due, child.nextJobStart())
+		}
+	})
+}
+
+// A path already on the data volume is told as it is, and a copy of a watched symbolic link by
+// its descriptor (fclonefileat), which was not measured, stops the run though the copy is not
+// watched.
+func TestWatchPathsDataVolumeAndClonedLink(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(home+"/watched", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x", home+"/copy"); err != nil {
+		t.Fatal(err)
+	}
+	m, p := setupTestProcessBacked(t, BackendUnicorn, home, t.TempDir(), t.TempDir())
+	onMain(func() {
+		job := PathJob{Label: "watch", User: true, WatchPaths: launchPaths([]any{"~/watched/"}),
+			Start: func() (*Guest, error) { return &Guest{}, nil }}
+		job.expandPaths(GuestHome)
+		m.cfg.PathJobs = func() ([]PathJob, error) { return []PathJob{job}, nil }
+		m.loadPathJobs()
+		for _, path := range []string{GuestHome + "/watched", dataMount + GuestHome + "/watched"} {
+			if got := p.partOf(path, fileInfo{mode: syscall.S_IFDIR}).path; got != dataMount+GuestHome+"/watched" {
+				t.Errorf("%s is told as %s", path, got)
+			}
+		}
+		p.fds[9] = &symlinkFD{fdBase: fdBase{path: GuestHome + "/watched/link"}}
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			p.write(dataAddr, append([]byte(GuestHome+"/copy"), 0))
+			changes["fclonefileat"](p, []uint64{9, 0, dataAddr, 0})(0)
+		}()
+		if s, ok := caught.(stop); !ok || s.kind != StopUnimplemented {
+			t.Errorf("a copy of a watched link by its descriptor: %v", caught)
 		}
 	})
 }

@@ -508,15 +508,21 @@ func (p *Process) partOf(path string, info fileInfo) fsePart {
 	if info.owner != nil {
 		uid = info.owner.UID
 	}
-	if v := p.volumeAt(path); v.mount != "/" {
-		path = v.mount + path
-	}
-	return fsePart{path, &fseInfo{info.dev, info.ino, mode, uid}}
+	return fsePart{p.onVolume(path), &fseInfo{info.dev, info.ino, mode, uid}}
 }
 
-// cloned tells of a copy made at to that shares its content with the file source gives, once
-// the copy is made: as measured, of a file. A directory or a symbolic link copied so, or a
-// descriptor's file not told by its name, was not, and stops the run while anything watches.
+// onVolume is a path as it is on its volume: under the volume's mount, as a Mac tells of it.
+func (p *Process) onVolume(path string) string {
+	if v := p.volumeAt(path); v.mount != "/" && !under(path, v.mount) {
+		return v.mount + path
+	}
+	return path
+}
+
+// cloned tells of a copy made at to that shares its content with the file source gives (or, if
+// it is not told of, only its name, if it has one), once the copy is made: as measured, of a file. A directory or a symbolic link copied so, or a
+// descriptor's file not told by its name, was not, and stops the run while anything watches the copy
+// or what it is of.
 func (p *Process) cloned(source func() (fsePart, bool), to string, a []uint64) {
 	made, there := p.part(to, false)
 	if !there {
@@ -524,7 +530,7 @@ func (p *Process) cloned(source func() (fsePart, bool), to string, a []uint64) {
 	}
 	from, ok := source()
 	if !ok || made.info != nil && made.info.mode&syscall.S_IFMT != syscall.S_IFREG {
-		if p.m.needsFileEvent(p.absolute(to)) {
+		if p.m.needsFileEvent(p.absolute(to)) || from.path != "" && p.m.needsFileEvent(from.path) {
 			p.unimplemented("a copy that shares its content of what is not a file, or of a file not told by its name, while the files' changes are watched (/dev/fsevents): not measured: "+made.path, a)
 		}
 		return
@@ -575,7 +581,13 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 		to := p.pathAt(a[1], a[2])
 		return func(r int64) {
 			if r == 0 {
-				p.cloned(func() (fsePart, bool) { return p.partFD(a[0]) }, to, a)
+				p.cloned(func() (fsePart, bool) {
+					part, ok := p.partFD(a[0])
+					if f := p.fds[a[0]]; !ok && f != nil {
+						part.path = f.base().path // what is not told of by its name is still watched by it
+					}
+					return part, ok
+				}, to, a)
 			}
 		}
 	},
@@ -1037,7 +1049,7 @@ func (p *Process) renaming(from, to string) func(int64) {
 		if !replaced {
 			there = fsePart{path: strings.TrimSuffix(old.path, was) + now}
 			if v := p.volumeAt(now); v.mount != "/" {
-				there.path = v.mount + now
+				there.path = p.onVolume(now)
 			}
 		}
 		p.tell(fseRename, old, there)

@@ -23,7 +23,7 @@ import (
 //	21 type Hello             the keys that type the rest of the line on a US keyboard
 //	25 screenshot after.png   what the display shows is written to the file, as a PNG
 //	30 still 5                the script waits until the display has been still for 5 seconds
-//	31 end                    the run ends, as at its timeout but with its stop said to be the script's
+//	31 end                    the run ends, as a stop condition ends it (--stop-on-*), the script named as its trigger
 //
 // "still" is for what is to be done once the machine shows something and waits, as a person
 // waits for a window to be up before they type into it: from its time on, the script waits
