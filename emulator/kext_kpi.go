@@ -882,6 +882,7 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 	k.initStartupZones(kern)
 	k.initKallocTypeViews(kern)
 	k.initStartupHashes(kern)
+	k.initMIG(kern)
 	k.initLibkernLocks()
 	if k.stripped != nil {
 		k.stripped.initMACPolicies()
@@ -1090,6 +1091,28 @@ func (k *kextHost) initLockdownMode(kern *macho.File) {
 	for off := uint64(0); off+24 <= sec.Size; off += 24 {
 		fn := k.u64(base + off + 8)
 		if slices.Contains(names, fn) || slices.Contains(names, fn+4) { // after its bti c
+			k.call(fn, k.u64(base+off+16))
+			return
+		}
+	}
+}
+
+// initMIG runs mig_init, the STARTUP function that makes the kernel's table of its own Mach
+// routines and counts them (mach_kobj_count), which mac_policy_register checks a policy's view of
+// them against: a policy registered without it panics, "invalid # of mach kobject routines from
+// xnu" (xprotectd's start loads one). It is found by what it prints (xnu
+// osfmk/kern/ipc_kobject.c).
+func (k *kextHost) initMIG(kern *macho.File) {
+	sec := kern.Section("__BOOTDATA", "__init_entry_set")
+	if sec == nil {
+		return
+	}
+	names := k.functionsNaming(kern, "mig_table_max_displ = %d mach_kobj_count = %d\n", 1)
+	base := k.toEL0(sec.Addr)
+	for off := uint64(0); off+24 <= sec.Size; off += 24 {
+		// The entry is of mig_init itself, at its bti c: the function before it may end
+		// right there and have an entry too.
+		if fn := k.u64(base + off + 8); slices.Contains(names, fn) {
 			k.call(fn, k.u64(base+off+16))
 			return
 		}

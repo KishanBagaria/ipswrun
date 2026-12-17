@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 807 sites across 134 files |
 | Structured `// limit(...)` annotations | 341 |
-| Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 174 (76 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2433,7 +2433,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (75)</summary>
+<summary>From XNU source (unmeasured) (76)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2457,6 +2457,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kevent.go`](emulator/kevent.go) | A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is given nothing that is ready: xnu's kevent_args_requesting_events, from the source and not measured of a workloop, as it is measured of a kqueue. |
 | [`emulator/kevent.go`](emulator/kevent.go) | From XNU bsd/pthread/pthread_workqueue.c (workq_kernreturn) and bsd/kern/kern_event.c (kevent_workq_internal): when a returning workqueue/workloop thread passes changes that produce error events (e.g. |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | powerPlaneRootClasses are what it is, from the kernel's source: a service, so an entry of the registry and an object. |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | initMIG runs mig_init, the STARTUP function that makes the kernel's table of its own Mach routines and counts them (mach_kobj_count), which mac_policy_register checks a policy's view of them against: a policy registered without it panics,… |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | The kexts here run on the host's threads, which the kernel's scheduler does not have and so has put in no thread group; and no performance controller registers on a virtual Mac (macOS 27.2: no kext of its 127 is one), where the kernel… |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | Taken through a set, the port goes to the back of the set's line, as for a receive: the kernel's filter receives by the same routine (from the source, filt_machportprocess; not measured of a kevent). |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | from the source (soo_kqfilter; see peerPID) |
