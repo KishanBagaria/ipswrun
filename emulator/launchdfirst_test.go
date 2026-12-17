@@ -179,3 +179,47 @@ func TestRunAtLoadAlreadyStarting(t *testing.T) {
 		}
 	})
 }
+
+func TestStartedAtLoadLeavesProvided(t *testing.T) {
+	loaded := func() ([]LoadedJob, error) {
+		return []LoadedJob{{Label: "test.bag", Services: []string{"test.bag.xpc", "test.bag.other"}}, {Label: "test.kept", Services: []string{"test.kept.xpc"}}}, nil
+	}
+	got, _ := startedAtLoad(loaded, []string{"test.bag", "test.kept"}, []string{"test.bag.other"})()
+	if len(got) != 1 || got[0].Label != "test.kept" {
+		t.Errorf("got %v, want test.kept alone: a guest provides a service of test.bag", got)
+	}
+	if got, _ := startedAtLoad(loaded, nil, nil)(); got != nil {
+		t.Errorf("nothing named: got %v", got)
+	}
+}
+
+func TestStartLoadedToo(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		loads := map[string]int{}
+		job := func(label string) LoadedJob {
+			return LoadedJob{Label: label, Start: func() (*Guest, error) {
+				loads[label]++
+				return &Guest{Job: &Job{Label: label}, Executable: "/test"}, nil
+			}}
+		}
+		list := func(jobs ...LoadedJob) func() ([]LoadedJob, error) {
+			return func() ([]LoadedJob, error) { return jobs, nil }
+		}
+		m.cfg.AtLoad = list(job("test.first"))
+		// Before launchd has loaded its jobs, those it will load are left to it.
+		if err := m.startLoadedToo(list(job("test.later"))); err != nil || len(loads) != 0 {
+			t.Fatalf("before the load: %v, loads %v", err, loads)
+		}
+		m.startLoaded()
+		// After, those started because the machine was given an identity are loaded, and one
+		// already starting is not started again.
+		if err := m.startLoadedToo(list(job("test.later"), job("test.first"))); err != nil {
+			t.Fatal(err)
+		}
+		if loads["test.first"] != 1 || loads["test.later"] != 1 || len(m.deferred) != 2 {
+			t.Errorf("loads %v, deferred %d", loads, len(m.deferred))
+		}
+	})
+}

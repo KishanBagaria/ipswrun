@@ -260,6 +260,11 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 	if err != nil {
 		return nil, pb.cache, err
 	}
+	if identity != nil { // given now: the jobs that start because it has one are started as loaded
+		if err := m.startLoadedToo(pb.identityLoad); err != nil {
+			return m, pb.cache, err
+		}
+	}
 
 	read := map[string][]byte{}
 	if !m.hasMain {

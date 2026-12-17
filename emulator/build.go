@@ -228,6 +228,7 @@ type preparedBuild struct {
 	matchJobs    func() ([]MatchJob, error)
 	allAtLoad    func() ([]LoadedJob, error)
 	atLoad       func() ([]LoadedJob, error)
+	identityLoad func() ([]LoadedJob, error) // those of atLoad started because the machine has an identity
 	pathJobs     func() ([]PathJob, error)
 	hostPort     func(uint32) (string, error)
 	serviceOwner func(string) (ServiceOwner, error)
@@ -555,16 +556,14 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	// withIdentity is whether the jobs whose own start asks the kernel for the chip's identity or
 	// for a device are started without being named.
 	withIdentity := !cache.Platform.Embedded() && run.hasIdentity(snap) && devicesModelled(image.Device())
-	atLoad := func() ([]LoadedJob, error) {
-		named := run.OnDemand
-		if withIdentity {
-			named = append(slices.Clone(named), macIdentityAtLoad...)
-		}
-		if len(named) == 0 {
-			return nil, nil
-		}
-		all, err := loaded()
-		return selectedAtLoad(all, named), err
+	provided := slices.Clone(run.Services)
+	for _, d := range run.Daemons {
+		provided = append(provided, d.Services...)
+	}
+	atLoad, identityAtLoad := startedAtLoad(loaded, run.OnDemand, provided), startedAtLoad(loaded, nil, provided)
+	if withIdentity {
+		atLoad = startedAtLoad(loaded, append(slices.Clone(run.OnDemand), macIdentityAtLoad...), provided)
+		identityAtLoad = startedAtLoad(loaded, macIdentityAtLoad, provided)
 	}
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
@@ -701,6 +700,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		matchJobs:    matchJobs,
 		allAtLoad:    loaded,
 		atLoad:       atLoad,
+		identityLoad: identityAtLoad,
 		pathJobs:     pathJobs,
 		hostPort:     hostPort,
 		serviceOwner: serviceOwner,
@@ -1850,6 +1850,21 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 	return out
 }
 
+// startedAtLoad lists the jobs of those loaded that launchd starts as it loads them: those named,
+// less any one of whose services a guest of the run provides, which takes its place.
+func startedAtLoad(loaded func() ([]LoadedJob, error), named, provided []string) func() ([]LoadedJob, error) {
+	return func() ([]LoadedJob, error) {
+		if len(named) == 0 {
+			return nil, nil
+		}
+		all, err := loaded()
+		all = slices.DeleteFunc(slices.Clone(all), func(job LoadedJob) bool {
+			return slices.ContainsFunc(job.Services, func(name string) bool { return slices.Contains(provided, name) })
+		})
+		return selectedAtLoad(all, named), err
+	}
+}
+
 // A service or the label selects the whole job once. Keep the matching
 // service first for callers that supply only a Mach service loader.
 func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
@@ -2827,16 +2842,16 @@ var macIdentityOnDemand = []string{
 	"com.apple.PowerManagement.control",
 	"com.apple.pasteboard.1",
 	"com.apple.ctkd.*",
-	"com.apple.mobile.keybagd*", // keybagd, and usermanagerd
+	"com.apple.mobile.keybagd.UserManager.xpc", // usermanagerd (keybagd is started at load)
 	"com.apple.secinitd",
 	"com.apple.trustd*",
 	"com.apple.mDNSResponder*",
 }
 
-// macIdentityAtLoad names, by their labels, those of them that launchd is to start as it loads
-// them (RunAtLoad) and not by the first message to them. keybagd takes messages before it has
-// made the queue it hands them to, so one that is there as it starts ends it by a signal; a Mac
-// has started it before anything sends it one.
+// macIdentityAtLoad names, by their labels, the jobs whose own start asks for the chip's identity
+// that launchd is to start as it loads them (RunAtLoad), and never by a message to them. keybagd
+// takes messages before it has made the queue it hands them to, so one that a client it serves
+// sent as it starts can end it by a signal; a Mac has started it at boot.
 var macIdentityAtLoad = []string{"com.apple.mobile.keybagd"}
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.

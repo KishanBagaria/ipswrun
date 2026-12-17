@@ -367,7 +367,23 @@ func (m *Machine) startLoaded() {
 		return
 	}
 	m.loadedStarted = true
-	jobs, err := away(m.clock, m.cfg.AtLoad)
+	m.load(m.cfg.AtLoad)
+}
+
+// startLoadedToo has launchd start the jobs listed as it loads them, if it has started those it
+// started as it loaded the rest: of a machine restored with an identity it was saved without,
+// those that start because it has one.
+func (m *Machine) startLoadedToo(list func() ([]LoadedJob, error)) (err error) {
+	defer guard(&err)
+	if m.loadedStarted {
+		m.load(list)
+	}
+	return nil
+}
+
+// load has launchd load the jobs listed that start as they are loaded.
+func (m *Machine) load(list func() ([]LoadedJob, error)) {
+	jobs, err := away(m.clock, list)
 	if err != nil {
 		stopf("looking for the build's jobs that start as they are loaded: %v", err)
 	}

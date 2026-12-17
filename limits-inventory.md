@@ -1191,7 +1191,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.startLoaded` | `stopKind` | launchd calendar for %s: %v |
+| `Machine.load` | `stopKind` | launchd calendar for %s: %v |
 
 </details>
 
