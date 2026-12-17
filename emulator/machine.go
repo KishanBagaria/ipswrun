@@ -411,6 +411,15 @@ func (m *Machine) liveProvider(name string, user bool) *Process {
 	return s.provider
 }
 
+// jobKeys are the keys of the jobs, in their order.
+func jobKeys(jobs []LoadedJob) []string {
+	var keys []string
+	for _, job := range jobs {
+		keys = append(keys, jobKey(job.Label, job.Agent))
+	}
+	return keys
+}
+
 // load has launchd load the jobs listed that start as they are loaded.
 func (m *Machine) load(list func() ([]LoadedJob, error)) {
 	jobs, err := away(m.clock, list)

@@ -65,14 +65,21 @@ func (m *Machine) userDomainError(p *Process, request *xpcDictionary) int64 {
 	if !ok {
 		return eINVAL
 	}
-	if handle <= 1<<32-1 && m.userSessions[uint32(handle)] && m.userBootstraps[uint32(handle)] == nil {
-		p.unimplemented(fmt.Sprintf("launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here", handle), nil)
-		return eNOSYS
+	if handle <= 1<<32-1 && m.userSessions[uint32(handle)] {
+		return m.sessionDomainAsked(p, uint32(handle))
 	}
 	if handle != 0 && handle != uint64(m.user.uid) && (handle > 1<<32-1 || m.userBootstraps[uint32(handle)] == nil) {
 		return ePERM
 	}
 	return 0
+}
+
+// sessionDomainAsked stops the run at a call in the domain of a user that root made in a
+// session (routine 839), whose agents are not loaded here, however the domain is named: by its
+// user, or by its port.
+func (m *Machine) sessionDomainAsked(p *Process, uid uint32) int64 {
+	p.unimplemented(fmt.Sprintf("launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here", uid), nil)
+	return eNOSYS
 }
 
 func (p *Process) canLookupUser(uid uint32) bool {

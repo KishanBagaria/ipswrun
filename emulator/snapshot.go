@@ -1496,6 +1496,7 @@ type snapshotMachine struct {
 	PendingMatches []string // throttled launch events, with deadlines in SocketDue
 	Overrides      launchOverrides
 	KeepAliveKeys  []string
+	AtLoginKeys    []string // the jobs launchd loads once the user has logged in at the login window
 	IntervalDue    map[string]int64
 	CalendarJobs   map[string]int64 // relative throttle delay or noSnapTime for a wall-clock schedule
 	LoadedStarted  bool
@@ -2090,6 +2091,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		PendingMatches:    slices.Sorted(maps.Keys(m.pendingMatches)),
 		Overrides:         m.overrides.clone(),
 		KeepAliveKeys:     slices.Sorted(maps.Keys(m.keepAlive)),
+		AtLoginKeys:       jobKeys(m.atLogin),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
 		TCPTried6:         m.tcpTried6,
@@ -5240,7 +5242,7 @@ func (d *snapDecoder) decode() error {
 			m.socketJobs[s] = job
 		}
 	}
-	if len(sm.KeepAliveKeys) != 0 || len(sm.IntervalDue) != 0 || len(sm.CalendarJobs) != 0 {
+	if len(sm.KeepAliveKeys) != 0 || len(sm.IntervalDue) != 0 || len(sm.CalendarJobs) != 0 || len(sm.AtLoginKeys) != 0 {
 		load := m.cfg.allAtLoad
 		if load == nil {
 			load = m.cfg.AtLoad
@@ -5253,8 +5255,10 @@ func (d *snapDecoder) decode() error {
 			return fmt.Errorf("restoring recurring jobs: %w", err)
 		}
 		m.keepAlive = make(map[string]LoadedJob)
+		byKey := make(map[string]LoadedJob, len(jobs))
 		for _, job := range jobs {
 			key := jobKey(job.Label, job.Agent)
+			byKey[key] = job
 			if pending, ok := sm.CalendarJobs[key]; ok && job.calendar != nil && job.Start != nil {
 				if err := m.addCalendarJob(job, d.absTime(pending)); err != nil {
 					return err
@@ -5277,6 +5281,13 @@ func (d *snapDecoder) decode() error {
 			if _, ok := m.keepAlive[key]; !ok {
 				return fmt.Errorf("cannot restore KeepAlive job %q", key)
 			}
+		}
+		for _, key := range sm.AtLoginKeys {
+			job, ok := byKey[key]
+			if !ok {
+				return fmt.Errorf("cannot restore job %q, held for the login", key)
+			}
+			m.atLogin = append(m.atLogin, job)
 		}
 	}
 	for key, due := range sm.SocketDue {

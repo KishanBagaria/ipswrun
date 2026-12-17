@@ -306,6 +306,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			// A lookup through the parent port still finds the caller's
 			// agent. Only an explicit system lookup (type 1) excludes it.
 			if uid, system, ok := p.bootstrapDomain(domain); ok && !system {
+				if m.userSessions[uid] {
+					p.answerLaunchd(msg, routine, request, reply.set("error", m.sessionDomainAsked(p, uid)), true)
+					return true
+				}
 				user = uid == m.user.uid
 			}
 		}

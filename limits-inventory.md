@@ -1144,7 +1144,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.userDomainError` | `unimplemented` | launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here |
+| `Machine.sessionDomainAsked` | `unimplemented` | launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here |
 | `Process.lookupUserBootstrap` | `unimplemented` | launchd per-user lookup in an unmeasured domain |
 | `Process.userContext` | `unimplemented` | launchd 835 (a user's context) of uid %d, who is not logged in: a new audit session on a Mac, not measured |
 | `Process.userContext` | `unimplemented` | launchd 835 (a user's context) with %v: only a uid in the system's domain, on a Mac, was measured |

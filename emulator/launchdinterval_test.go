@@ -89,3 +89,48 @@ func TestStartIntervalRearm(t *testing.T) {
 		}
 	})
 }
+
+// The jobs held for a login at the login window are kept in a snapshot, and are loaded once, at
+// the login.
+func TestAtLoginSnapshot(t *testing.T) {
+	m, _ := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	onMain(func() {
+		job := LoadedJob{Label: "test.aqua", Agent: true, Aqua: true, StartInterval: time.Minute, waitForDemand: true}
+		job.Start = func() (*Guest, error) {
+			t.Error("a job held for the login started")
+			return nil, nil
+		}
+		m.cfg.LoginWindow = true
+		m.cfg.AtLoad = func() ([]LoadedJob, error) { return []LoadedJob{job}, nil }
+		m.startLoaded()
+		if len(m.atLogin) != 1 || len(m.intervalJobs) != 0 {
+			t.Errorf("before the login: %d held, %d timers", len(m.atLogin), len(m.intervalJobs))
+			return
+		}
+		snap, err := m.Snapshot()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer snap.Close()
+		config := Config{Backend: BackendUnicorn, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, LoginWindow: true}
+		config.allAtLoad = func() ([]LoadedJob, error) { return nil, nil }
+		if r, err := snap.Instantiate(SnapshotRunConfig{Config: config}); err == nil {
+			r.Close()
+			t.Error("restored without the job held for the login")
+		}
+		config.allAtLoad = func() ([]LoadedJob, error) { return []LoadedJob{job}, nil }
+		r, err := snap.Instantiate(SnapshotRunConfig{Config: config})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.Close()
+		for range 2 {
+			r.loggedInAt(r.Main())
+			if len(r.atLogin) != 0 || len(r.intervalJobs) != 1 {
+				t.Errorf("after the login: %d held, %d timers", len(r.atLogin), len(r.intervalJobs))
+			}
+		}
+	})
+}

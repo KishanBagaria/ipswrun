@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,6 +154,16 @@ func TestUserSession(t *testing.T) {
 		if r := ask(again.uid, again.session); r.values["error"] != int64(eALREADY) {
 			t.Errorf("%v: %v", again, r)
 		}
+	}
+	// A lookup in the domain made stops the run, whether or not its port was asked for.
+	m.userBootstrap(262)
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		m.userDomainError(p, (&xpcDictionary{}).set("handle", uint64(262)))
+	}()
+	if caught == nil || !strings.Contains(fmt.Sprint(caught), "routine 839") {
+		t.Errorf("a lookup in the domain made: %v", caught)
 	}
 	p.uid = 501
 	if r := ask(263, "Background"); r.values["error"] != int64(ePERM) {
