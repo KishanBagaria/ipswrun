@@ -77,10 +77,30 @@ stopped() {
 	grep -a -E '^ipswrun: ' "$out/$step.log" | grep -a -v -E 'not implemented, and answered|refused launchd|exited with status|ended by signal|every call made|--screenshot:' | tail -1
 }
 
-# ok <status>: the step's run ended with the guest's exit, not a stop or a signal.
-ok() {
-	[ "$1" != 70 ] || fail "ipswrun stopped: $(stopped) (see $out/$step.log)"
-	[ "$1" -lt 128 ] || fail "ended by signal $(($1 - 128)) (see $out/$step.log)"
+# guest <timeout> [flags...] <guest...>: a run that ends with the guest's exit, not a stop or a
+# signal; its status is the guest's.
+guest() {
+	local status=0
+	run "$@" || status=$?
+	[ $status != 70 ] || fail "ipswrun stopped: $(stopped) (see $out/$step.log)"
+	[ $status -lt 128 ] || fail "ended by signal $((status - 128)) (see $out/$step.log)"
+	return $status
+}
+
+# must <timeout> [flags...] <guest...>: a run whose guest exits 0.
+must() {
+	local status=0
+	guest "$@" || status=$?
+	[ $status = 0 ] || fail "the guest exited $status (see $out/$step.log)"
+}
+
+# boot <timeout> [flags...] <guest...>: a run that goes on to its timeout.
+boot() {
+	run "$@" || true
+	case $(stopped) in
+	"ipswrun: timed out"*) ;;
+	*) fail "the run did not go on to its timeout: $(stopped) (see $out/$step.log)" ;;
+	esac
 }
 
 # The services the login and the desktop need, a --on-demand for each.
@@ -97,17 +117,12 @@ done
 users=$volume/volume/private/var/db/dslocal/nodes/Default/users
 
 step=add-user # Apple's sysadminctl makes the user's record in the local directory.
-status=0
-run 300 "${admin[@]}" $release system:/usr/sbin/sysadminctl -addUser $user -fullName "Demo User" \
-	-password $password -home /Users/$user || status=$?
-ok $status
+guest 300 "${admin[@]}" $release system:/usr/sbin/sysadminctl -addUser $user -fullName "Demo User" \
+	-password $password -home /Users/$user || true
 [ -f "$users/$user.plist" ] || fail "no record $users/$user.plist"
 
 step=setup-done # Setup Assistant is not to run: the machine has been set up.
-status=0
-run 100 $release system:/usr/bin/touch /var/db/.AppleSetupDone || status=$?
-ok $status
-[ $status = 0 ] || fail "touch exited $status (see $out/$step.log)"
+must 100 $release system:/usr/bin/touch /var/db/.AppleSetupDone
 
 # sysadminctl writes no password hash here: Open Directory's change of password stops at the
 # first unlock record, which Apple's APFS driver refuses on the restore disk's Data volume
@@ -129,47 +144,29 @@ open(path, 'wb').write(plistlib.dumps(record, fmt=fmt))
 E
 
 step=check-password # Apple's dscl takes the password.
-status=0
-run 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password || status=$?
-ok $status
-[ $status = 0 ] || fail "dscl -authonly exited $status (see $out/$step.log)"
+must 200 "${admin[@]}" $release system:/usr/bin/dscl . -authonly $user $password
 
 # Apple's sysadminctl sets the user to log in by themselves; it cannot write /etc/kcpassword here
 # (limits.md, Login), and kcpassword.c does, in the machine, as root.
 step=autologin
-status=0
-run 200 "${admin[@]}" $release system:/usr/sbin/sysadminctl -autologin set -userName $user -password $password || status=$?
-ok $status
+guest 200 "${admin[@]}" $release system:/usr/sbin/sysadminctl -autologin set -userName $user -password $password || true
 [ "$(plutil -extract autoLoginUser raw "$volume/volume/Library/Preferences/com.apple.loginwindow.plist" 2>/dev/null)" = $user ] ||
 	fail "loginwindow's autoLoginUser is not $user (see $out/$step.log)"
 step=kcpassword
-status=0
-run 100 $release "$here/kcpassword.c" $password || status=$?
-ok $status
-[ $status = 0 ] || fail "kcpassword.c exited $status (see $out/$step.log)"
+must 100 $release "$here/kcpassword.c" $password
 [ -s "$volume/volume/private/etc/kcpassword" ] || fail "no /etc/kcpassword"
 
 # The first boot: its login does not draw. The system tccd, started for the first time, makes its
 # registry (REG.db) and then waits on itself (limits.md, Login). It is let run for two minutes,
 # and the next boot finds the registry made and logs in.
 step=first-boot
-status=0
-run 120 "${services[@]}" $release system:/bin/sleep 900 || status=$?
-case $(stopped) in
-"ipswrun: timed out"*) ;;
-*) fail "the first boot did not run to its timeout: $(stopped) (see $out/$step.log)" ;;
-esac
+boot 120 "${services[@]}" $release system:/bin/sleep 900
 [ -f "$volume/volume/Library/Application Support/com.apple.TCC/REG.db" ] || fail "tccd made no REG.db (see $out/$step.log)"
 
 # The login: loginwindow logs the user in, and the user's session draws the desktop. The run ends
 # at its timeout, while the guest (a long sleep) still runs, and the display is pictured then.
 step=login
-status=0
-run 300 "${services[@]}" --screenshot "$out/desktop.png" $release system:/bin/sleep 900 || status=$?
-case $(stopped) in
-"ipswrun: timed out"*) ;;
-*) fail "the login did not run to its timeout: $(stopped) (see $out/$step.log)" ;;
-esac
+boot 300 "${services[@]}" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
 [ -s "$out/desktop.png" ] || fail "no picture (see $out/$step.log)"
 # At the timeout ipswrun lists each process and its threads: the desktop's are among them.
 for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent; do
