@@ -177,6 +177,9 @@ func (w *diskWrites) put(b uint64, p []byte) error {
 
 // over puts the blocks written over p, which is the disk's from at as the image has it.
 func (w *diskWrites) over(p []byte, at uint64) error {
+	if len(p) == 0 {
+		return nil // in no block
+	}
 	end := at + uint64(len(p))
 	for b := at / diskWritesBlock; b*diskWritesBlock < end; b++ {
 		if !w.has(b) {
@@ -196,6 +199,9 @@ func (w *diskWrites) over(p []byte, at uint64) error {
 // write writes p to the disk at at, a block that is written in part first read as the disk has
 // it (read).
 func (w *diskWrites) write(p []byte, at uint64, read func([]byte, uint64) error) error {
+	if len(p) == 0 {
+		return nil // in no block
+	}
 	end := at + uint64(len(p))
 	for b := at / diskWritesBlock; b*diskWritesBlock < end; b++ {
 		start := b * diskWritesBlock

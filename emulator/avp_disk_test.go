@@ -113,6 +113,9 @@ func TestDiskWrites(t *testing.T) {
 		t.Error("writes to a disk of another size were taken")
 	}
 	run("", "", func(w *diskWrites, read func([]byte, uint64) error) {
+		if err := w.write(nil, diskWritesBlock+7, read); err != nil || w.has(1) {
+			t.Errorf("a write of nothing marked its block written (%v)", err)
+		}
 		if err := w.write([]byte{9}, 7, read); err != nil {
 			t.Fatal(err)
 		}
