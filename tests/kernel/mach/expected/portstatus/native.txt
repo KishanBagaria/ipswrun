@@ -55,3 +55,11 @@ no name: error 0xf
 too little room: 0x5
 more room than it takes: 0, count 10
 a flavor there is not: 0x4
+the trap, with a right to send made: 0x10000003, previous 0x1234
+the trap, with none: 0x10000003
+with a right to send made: 0xfffffed4
+with a right to send copied: 0xfffffed4
+its port, still with its right to send: in a set 0, seqno 0, mscount 2, qlimit 5, msgcount 0, sorights 0, srights 1, pdrequest 0, nsrequest 0, flags 0
+with that right to send moved: 0xfffffed4
+its port, that right given up with the request: in a set 0, seqno 0, mscount 2, qlimit 5, msgcount 0, sorights 0, srights 0, pdrequest 0, nsrequest 0, flags 0
+with it moved again: 0x1000000a, previous 0x1234

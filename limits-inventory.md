@@ -10,13 +10,13 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | --- | --- |
 | BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 466 / 466 have handlers (0 missing) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
-| Kernel MIG routines (`migRoutines`) | 69 implemented |
+| Kernel MIG routines (`migRoutines`) | 70 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 816 sites across 136 files |
-| Structured `// limit(...)` annotations | 349 |
-| Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 350 |
+| Source-comment epistemic caveats | 176 (76 source-only, 11 sip-off, 20 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -33,7 +33,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Kernel MIG routines (`migRoutines`)
 
-`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3235` migPortSpaceBasicInfo, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `3625` migThreadGetVoucher, `3626` migThreadSetVoucher, `3627` migThreadSwapVoucher, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize, `716200` migEventlinkCreate
+`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3213` migPortRequestNotification, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3235` migPortSpaceBasicInfo, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `3625` migThreadGetVoucher, `3626` migThreadSetVoucher, `3627` migThreadSwapVoucher, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize, `716200` migEventlinkCreate
 
 ### Kernel-object MIG dispatchers
 
@@ -1501,8 +1501,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.requestPortNotification` | `unimplemented` | mach_port_request_notification of a port's destruction to be told on the port itself, which was not measured |
 | `machPortGetAttributes` | `unimplemented` | mach_port_get_attributes flavor %d |
-| `machPortRequestNotification` | `unimplemented` | mach_port_request_notification of a port's destruction a second time, given up, or to be told on itself, which was not measured |
 | `machPortUnguard` | `unimplemented` | unguarding a port with a value that is not its guard |
 | `migPortDestroy` | `unimplemented` | mach_port_destroy of a name that is nothing, or of a guarded port |
 | `migPortSetContext` | `unimplemented` | mach_port_set_context of a strictly guarded port, which raises a fatal guard exception |
@@ -2254,6 +2254,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
 | `divergence` | [`emulator/mach.go`](emulator/mach.go) | host_get_clock_service gives the one clock port for SYSTEM_CLOCK and CALENDAR_CLOCK, and clock_get_time on it says the time of day, where a SYSTEM_CLOCK says the time since boot |
 | `divergence` | [`emulator/metadata.go`](emulator/metadata.go) | a volume's new name is kept by the machine for the rest of the run, and not on the volume: a later boot of the same data volume, or a snapshot, has the old one; renaming a Mac's system volume renames only it, where a Mac may rename its data volume with it (not measured) |
+| `divergence` | [`emulator/ports.go`](emulator/ports.go) | a second request of a port's destruction raises a guard exception (ipc_allow_register_pd_notification), which is not raised here |
 | `divergence` | [`emulator/power.go`](emulator/power.go) | kPMSetDisplayPowerOn changes nothing: the machine has no display wrangler (IODisplayWrangler, which a Mac has) whose power state it would set |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
@@ -2468,7 +2469,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (77)</summary>
+<summary>From XNU source (unmeasured) (76)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2509,7 +2510,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/pipes.go`](emulator/pipes.go) | A note taken away or disabled takes its event that was not yet delivered with it, as xnu's knote_drop and knote_disable dequeue it (from the source). |
 | [`emulator/pipes.go`](emulator/pipes.go) | a named pipe answers for itself, whichever way the descriptor was opened: from the source |
 | [`emulator/pipes.go`](emulator/pipes.go) | ended is that its last writer has gone and nobody has been told so yet by a read or seen another come: select then says it can be read (from the source, not measured). |
-| [`emulator/ports.go`](emulator/ports.go) | From the source only (ipc_allow_register_pd_notification): a second request, or one given up, fails, with a guard exception that is not raised here. One to be told on the port itself would put its receive right in its own queue. |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured (a Mac always has some). |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured. |
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |
@@ -2609,7 +2609,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (67)</summary>
+<summary>Other unmeasured (68)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2655,6 +2655,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
+| [`emulator/ports.go`](emulator/ports.go) | A right to send once, which the trap takes, and anything else was not measured here. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |

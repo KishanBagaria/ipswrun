@@ -75,6 +75,7 @@ const (
 	ioReturnNotReady        = 0xE00002D8
 	ioReturnNotFound        = 0xE00002F0
 	migBadArguments         = 0xFFFFFED0 // -304
+	migTypeError            = 0xFFFFFED4 // -300
 
 	// kIOServiceRegisteredState | Matched | FirstPublish | FirstMatch (measured on macOS 27.2.1).
 	ioServiceStateReady = 0x1e

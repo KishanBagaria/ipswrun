@@ -101,6 +101,53 @@ func TestPorts(t *testing.T) {
 			t.Errorf("after the last send right went: receive %#x, message id %d", r, p.u32(in+20))
 		}
 
+		// A second request hands the first one's right back; a request that fails hands nothing
+		// back and destroys the right it was given, which its port is told (as measured).
+		p.trap(-21, 0x203, uint64(a), uint64(a), makeSend)
+		p.trap(-77, 0x203, uint64(a), notifyNoSenders, 0, uint64(b), makeSendOnce, out)
+		p.write(out, le32(0x1234))
+		if x0, _, _ := p.trap(-77, 0x203, uint64(a), notifyNoSenders, 0, uint64(b), makeSendOnce, out); x0 != 0 || p.names[p.u32(out)] == nil || !p.names[p.u32(out)].once {
+			t.Errorf("a second no-senders request: %#x, previous %#x", x0, p.u32(out))
+		}
+		p.trap(-18, 0x203, uint64(p.u32(out)))
+		if r := receive(b, machRcvTimeout); r != 0 || p.u32(in+20) != notifySendOnce {
+			t.Errorf("after dropping the previous request's right: receive %#x, message id %d", r, p.u32(in+20))
+		}
+		for _, bad := range []struct {
+			name, id uint64
+			want     uint64
+		}{{0x7777, notifyNoSenders, kernInvalidName}, {uint64(a), 1234, kernInvalidValue}, {uint64(a), notifyPortDestroyed, 0}, {uint64(a), notifyPortDestroyed, kernFailure},
+			{0x7777, notifyDeadName, kernInvalidName}, {0x7777, notifySendPossible, kernInvalidName}, {0, notifyDeadName, kernInvalidArg}} {
+			p.write(out, le32(0x1234))
+			if x0, _, _ := p.trap(-77, 0x203, bad.name, bad.id, 0, uint64(b), makeSendOnce, out); x0 != bad.want || bad.want != 0 && p.u32(out) != 0x1234 {
+				t.Errorf("request %d of %#x: %#x, previous %#x", bad.id, bad.name, x0, p.u32(out))
+			}
+			if r := receive(b, machRcvTimeout); bad.want != 0 && (r != 0 || p.u32(in+20) != notifySendOnce) {
+				t.Errorf("after request %d of %#x failed: receive %#x, message id %d", bad.id, bad.name, r, p.u32(in+20))
+			}
+		}
+		// The right to be told with is looked at first; the event is 32-bit; the earlier
+		// request's right handed back to a null address stays in the space and the call fails.
+		if x0, _, _ := p.trap(-77, 0x203, uint64(portDead), notifyDeadName, 0, 0x7777, makeSendOnce, out); x0 != kernInvalidName {
+			t.Errorf("a request of a dead name with a notify name that is none: %#x", x0)
+		}
+		names := len(p.names)
+		if x0, _, _ := p.trap(-77, 0x203, uint64(a), 1<<32|notifyNoSenders, 0, uint64(b), makeSendOnce, 0); x0 != kernMemoryError || len(p.names) != names+1 {
+			t.Errorf("a no-senders request with the event's high bits set and a null previous: %#x, %d names, then %d", x0, names, len(p.names))
+		}
+		// A right to be told with that is no right to send once is refused before anything, of a
+		// name or of none; the disposition is 32-bit.
+		for _, c := range []struct{ notify, how uint64 }{{uint64(b), makeSend}, {uint64(b), copySend}, {0, copySend}} {
+			if x0, _, _ := p.trap(-77, 0x203, uint64(a), notifyNoSenders, 0, c.notify, c.how, out); x0 != sendInvalidDest {
+				t.Errorf("a request told with %#x of disposition %d: %#x", c.notify, c.how, x0)
+			}
+		}
+		if x0, _, _ := p.trap(-77, 0x203, uint64(a), notifyNoSenders, 0, 0, 1<<32|makeSendOnce, out); x0 != 0 {
+			t.Errorf("a request given up, its disposition's high bits set: %#x", x0)
+		}
+		p.trap(-18, 0x203, uint64(a))
+		receive(b, machRcvTimeout)
+
 		// A message too large for the room given stays, and says how large it is.
 		send(a, 0, makeSend, 9, "0123456789ab")
 		p.write(in, make([]byte, 256))

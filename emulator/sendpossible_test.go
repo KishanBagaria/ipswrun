@@ -12,7 +12,7 @@ func TestSendPossiblePerName(t *testing.T) {
 		register := func(who *Process, sync uint64) (uint32, *port) {
 			name := who.sendRight(q)
 			to := who.newReceive()
-			if kr := who.requestNameNotification([]uint64{0, uint64(name), notifySendPossible, sync, uint64(to.name), makeSendOnce, dataAddr}); kr != 0 {
+			if kr := machPortRequestNotification(who, []uint64{0, uint64(name), notifySendPossible, sync, uint64(to.name), makeSendOnce, dataAddr}); kr != 0 {
 				t.Fatalf("request: %#x", kr)
 			}
 			return name, to

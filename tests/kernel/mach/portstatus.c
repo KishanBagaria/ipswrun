@@ -145,5 +145,20 @@ int main(void) {
 	printf("more room than it takes: %#x, count %u\n", kr, count);
 	count = 10;
 	printf("a flavor there is not: %#x\n", mach_port_get_attributes(self, b, 99, (mach_port_info_t)&s, &count));
+
+	// A right to be told with that is no right to send once: the trap refuses it before anything
+	// (MACH_SEND_INVALID_DEST), and libsystem then asks the Mach routine, which refuses it as of
+	// the wrong type (MIG_TYPE_ERROR) and gives up a right moved to it with the message.
+	mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &g);
+	mach_port_insert_right(self, g, g, MACH_MSG_TYPE_MAKE_SEND);
+	previous = 0x1234;
+	printf("the trap, with a right to send made: %#x, previous %#x\n", _kernelrpc_mach_port_request_notification_trap(self, g, MACH_NOTIFY_NO_SENDERS, 0, g, MACH_MSG_TYPE_MAKE_SEND, &previous), previous);
+	printf("the trap, with none: %#x\n", _kernelrpc_mach_port_request_notification_trap(self, g, MACH_NOTIFY_NO_SENDERS, 0, MACH_PORT_NULL, MACH_MSG_TYPE_COPY_SEND, &previous));
+	printf("with a right to send made: %#x\n", mach_port_request_notification(self, g, MACH_NOTIFY_NO_SENDERS, 0, g, MACH_MSG_TYPE_MAKE_SEND, &previous));
+	printf("with a right to send copied: %#x\n", mach_port_request_notification(self, g, MACH_NOTIFY_DEAD_NAME, 0, g, MACH_MSG_TYPE_COPY_SEND, &previous));
+	status("its port, still with its right to send", g);
+	printf("with that right to send moved: %#x\n", mach_port_request_notification(self, g, MACH_NOTIFY_NO_SENDERS, 0, g, MACH_MSG_TYPE_MOVE_SEND, &previous));
+	status("its port, that right given up with the request", g);
+	printf("with it moved again: %#x, previous %#x\n", mach_port_request_notification(self, g, MACH_NOTIFY_NO_SENDERS, 0, g, MACH_MSG_TYPE_MOVE_SEND, &previous), previous);
 	return 0;
 }

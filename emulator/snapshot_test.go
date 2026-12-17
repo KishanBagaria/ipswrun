@@ -411,7 +411,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				p.names[sendPort] = &right{port: dst, receive: true, sends: 1}
 				p.named[dst] = sendPort
 				notifyPort = p.newReceive().name
-				if kr := p.requestNameNotification([]uint64{0, uint64(sendPort), notifySendPossible, 1, uint64(notifyPort), makeSendOnce, dataAddr + 560}); kr != 0 {
+				if kr := machPortRequestNotification(p, []uint64{0, uint64(sendPort), notifySendPossible, 1, uint64(notifyPort), makeSendOnce, dataAddr + 560}); kr != 0 {
 					setupErr = fmt.Errorf("send-possible registration: %#x", kr)
 					return
 				}

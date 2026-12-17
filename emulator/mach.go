@@ -729,6 +729,7 @@ func init() {
 		3200: migPortNames,
 		3205: migPortDestroy,
 		3207: migPortGetRefs,
+		3213: migPortRequestNotification,
 		3218: migPortSetAttributes,
 		3228: migPortGetContext,
 		3229: migPortSetContext,

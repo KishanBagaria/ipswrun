@@ -840,49 +840,97 @@ func machPortDeallocate(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// machPortRequestNotification registers a send-once right for a port event.
+// machPortRequestNotification registers a send-once right for a port event. The right to be
+// told with is the request's, copied in before anything else is looked at: a request that fails
+// destroys it, which its port is told (MACH_NOTIFY_SEND_ONCE), and hands nothing back. The
+// event and the count are 32-bit, the rest of their registers not looked at, and the earlier
+// request's right handed back to a null address is left in the space and the call fails
+// (KERN_MEMORY_ERROR), as measured natively (macOS 27.3) of each. A right to be told with that
+// is not one to send once, of a name or of none, is refused before anything
+// (MACH_SEND_INVALID_DEST), which has libsystem ask the Mach routine (migPortRequestNotification);
+// its disposition is 32-bit too.
 func machPortRequestNotification(p *Process, a []uint64) int64 {
-	if a[2] == notifySendPossible || a[2] == notifyDeadName {
-		return p.requestNameNotification(a)
-	}
-	r := p.names[uint32(a[1])]
-	if a[6] != 0 {
-		p.write(a[6], le32(0)) // no earlier request to hand back
-	}
-	if r == nil {
-		return 0
-	}
-	if a[2] == notifyPortDestroyed && r.receive && (r.port.pdrequest != nil || p.names[uint32(a[4])] != nil && p.names[uint32(a[4])].port == r.port) {
-		// From the source only (ipc_allow_register_pd_notification): a second request, or one
-		// given up, fails, with a guard exception that is not raised here. One to be told on the
-		// port itself would put its receive right in its own queue.
-		p.unimplemented("mach_port_request_notification of a port's destruction a second time, given up, or to be told on itself, which was not measured", a)
-		return kernFailure
-	}
-	// What is asked for is a right to send once to the port to be told, which the kernel keeps
-	// until it tells it; an earlier request's is given up for it.
-	to, kr := p.notifyRight(uint32(a[4]), a[5])
+	name, id, sync := uint32(a[1]), uint32(a[2]), uint32(a[3])
+	to, kr := p.notifyRight(uint32(a[4]), uint32(a[5]))
 	if kr != 0 {
 		return kr
 	}
-	switch q := r.port; {
-	case a[2] == notifyNoSenders && r.receive:
-		if q.noSenders != nil {
-			q.noSenders.onces--
-		}
-		q.noSenders = to
-		if to != nil && q.sends == 0 && uint64(q.made) >= a[3] {
-			release(q) // there are none already
-		}
-	case a[2] == notifyPortDestroyed && r.receive:
-		q.pdrequest = to
-	case to == nil:
-	case a[5] == makeSendOnce:
-		to.onces-- // asked of what it is not to be told of: the right made goes unused
-	default:
-		notify(to, notifySendOnce, nil) // and one moved in is spent, as a right destroyed is
+	var previous uint32
+	if id == notifySendPossible || id == notifyDeadName {
+		previous, kr = p.requestNameNotification(name, id, sync, to)
+	} else {
+		previous, kr = p.requestPortNotification(name, id, sync, to)
+	}
+	if kr != 0 {
+		notify(to, notifySendOnce, nil)
+		return kr
+	}
+	if !p.writes(a[6], le32(previous)) {
+		return kernMemoryError
 	}
 	return 0
+}
+
+// requestPortNotification is a request of a receive right's no-senders or destruction.
+func (p *Process) requestPortNotification(name, id, sync uint32, to *port) (uint32, int64) {
+	r := p.names[name]
+	switch {
+	case name == 0 || name == portDead:
+		return 0, kernInvalidArg
+	case id != notifyNoSenders && id != notifyPortDestroyed, id == notifyPortDestroyed && sync != 0:
+		return 0, kernInvalidValue
+	case r == nil:
+		return 0, kernInvalidName
+	case !r.receive || r.port.set:
+		return 0, kernInvalidRight
+	}
+	q := r.port
+	if id == notifyPortDestroyed {
+		switch {
+		case q.pdrequest != nil:
+			// limit(divergence): a second request of a port's destruction raises a guard exception (ipc_allow_register_pd_notification), which is not raised here
+			return 0, kernFailure
+		case to == q:
+			// One to be told on the port itself would put its receive right in its own queue.
+			p.unimplemented("mach_port_request_notification of a port's destruction to be told on the port itself, which was not measured", nil)
+			return 0, kernFailure
+		}
+		q.pdrequest = to
+		return 0, 0
+	}
+	// An earlier request's right is handed back, as measured.
+	var previous uint32
+	if q.noSenders != nil {
+		previous = p.giveOut(carried{port: q.noSenders, disposition: moveSendOnce}, nil)
+	}
+	q.noSenders = to
+	if to != nil && q.sends == 0 && q.made >= sync {
+		release(q) // there are none already
+	}
+	return previous, 0
+}
+
+// migPortRequestNotification is mach_port_request_notification's Mach routine (3213), which
+// libsystem asks when the trap refuses the right to be told with as no right to send once. The
+// kernel's routine takes only a right to send once: a right made, copied or moved to send, or a
+// receive right moved, is refused as of the wrong type (MIG_TYPE_ERROR) and given up with the
+// message, as measured natively (macOS 27.3), and one the sender does not have is refused at
+// the send (MACH_SEND_INVALID_RIGHT). A right to send once, which the trap takes, and anything
+// else was not measured here.
+func migPortRequestNotification(p *Process, body []byte) migReply {
+	if len(body) < 60 || p.asked.bits&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[39] != 0 {
+		return migReply{none: true}
+	}
+	name, disposition := le.Uint32(body[28:]), uint32(body[38])
+	if disposition != makeSend && disposition != copySend && disposition != moveSend && disposition != moveReceive {
+		return migReply{none: true}
+	}
+	c := p.takeIn(name, disposition)
+	if c.port == nil {
+		return migReply{refused: sendInvalidRight}
+	}
+	discard(machMessage{rights: []carried{c}})
+	return migCode(migTypeError)
 }
 
 // machNewReceive is a new port with nothing asked of it: a reply port, or a timer's.
