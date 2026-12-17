@@ -12,7 +12,7 @@
 #                by survey runs. A queued message does not establish provider startup.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
 #                arguments in a fresh writable directory under `--missing` and rank missing calls.
-#                Each is started by the release's perl, as tests/survey/native.pl starts it on a
+#                Each is started by tests/survey/spawn.c, as tests/survey/native.pl starts it on a
 #                Mac, so that its parent is no more launchd than there. Compare with a macOS VM
 #                using native.pl and tests/survey/score.py, with --network as the VM has one.
 #
@@ -115,9 +115,6 @@ summarize_missing() {
 	' "$@" 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2
 }
 
-# How binaries are started: by a parent that waits for them, as on a Mac (native.pl).
-parent='my $c = fork // die "fork: $!"; if (!$c) { exec { $ARGV[0] } @ARGV; exit 127 } waitpid($c, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)'
-
 case $mode in
 frameworks)
 	echo "==> ipswrun --missing (${device:-Macmini9,1} $release)"
@@ -154,9 +151,10 @@ daemons|binaries)
 			name=$(basename "$col1")
 			log="$results/logs/${idx}_${name}.log"
 			# A program like yes writes without end: cap the log and record how the run ended.
-			# perl forks it and exits as it did, a signal as a shell says it (128 + N).
+			# spawn.c starts it and exits as it did, a signal as a shell says it (128 + N); how a
+			# signal ended it, and what it said as it did, ipswrun says under --missing.
 			(set +e
-				"$executable" "${ipsw_flags[@]}" --missing --cwd '~/tmp' "$release" system:/usr/bin/perl -e "$parent" "$col1" < /dev/null 2>&1 | perl tests/survey/cap.pl > "$log"
+				"$executable" "${ipsw_flags[@]}" --missing --cwd '~/tmp' "$release" tests/survey/spawn.c "$col1" < /dev/null 2>&1 | perl tests/survey/cap.pl > "$log"
 				status=("${PIPESTATUS[@]}")
 				[ "${status[1]}" -eq 0 ] || exit 1
 				printf '\nsurvey-exit: %s\n' "${status[0]}" >> "$log") &

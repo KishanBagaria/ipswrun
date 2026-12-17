@@ -770,6 +770,14 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			} else if i > 0 && process.OnDemand() && said+crash != "" && (o.Missing || o.MissingServices || out.StopTrigger != "") {
 				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, said+crash))
 			}
+			// Under --missing, a program the guest started that a signal ended is told of as the
+			// guest is, how and what it said as it did: a survey starts each program so.
+			if o.Missing && i > 0 && !process.OnDemand() && !process.LeftEarly() && sig != 0 {
+				out.stderr += fmt.Sprintf("ipswrun: %s: %s (pid %d) was ended by signal %d\n%s", out.name, process.Path(), process.PID(), sig, said)
+				if crash != "" {
+					out.stderr += "ipswrun: " + crash + "\n"
+				}
+			}
 			if o.Missing {
 				if list := process.Unimplemented(); list != "" {
 					out.missing += "ipswrun: " + out.name + ": not implemented, and answered " + who + " with an error:\n" + list + "\n"
