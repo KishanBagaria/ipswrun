@@ -132,11 +132,12 @@ func (p *Process) sysctlByFSID(command []int32, oldp, oldlenp, newp, newlen uint
 	if le.Uint32(vc) != 1 { // VFS_CTL_VERS1
 		return -eINVAL
 	}
-	i := slices.IndexFunc(p.mounted(), func(v volume) bool { return string(p.mountStatfs(v)[48:56]) == string(vc[4:12]) })
+	volumes := p.mounted()
+	i := slices.IndexFunc(volumes, func(v volume) bool { return string(p.mountStatfs(v)[48:56]) == string(vc[4:12]) })
 	if i < 0 {
 		return -eNOENT
 	}
-	v := p.mounted()[i]
+	v := volumes[i]
 	if v.mount == "/" {
 		return -eNOENT
 	}

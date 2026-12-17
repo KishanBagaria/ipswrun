@@ -1026,14 +1026,12 @@ func (p *Process) setVolumeName(path string, follow bool, volume uint32, values 
 		return -eINVAL
 	}
 	offset, length := int64(int32(le.Uint32(values))), uint64(le.Uint32(values[4:]))
-	if offset < 0 || length == 0 || length > size || size-length < uint64(offset) || int64(size)-offset-int64(length) <= 0 {
+	if offset < 0 || length == 0 || length > size || int64(size)-offset-int64(length) <= 0 {
 		return -eINVAL
 	}
 	name := values[offset : offset+int64(length)]
 	name[len(name)-1] = 0
-	if end := bytes.IndexByte(name, 0); end >= 0 {
-		name = name[:end]
-	}
+	name = name[:bytes.IndexByte(name, 0)]
 	if len(name) == 0 {
 		return -eINVAL
 	}

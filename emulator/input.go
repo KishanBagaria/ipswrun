@@ -305,7 +305,7 @@ func (m *Machine) startInput() {
 				if !ok {
 					return
 				}
-				start = start.Add(since.Sub(start.Add(e.At)))
+				start = since.Add(-e.At)
 				m.post(func() { m.inputLeft-- })
 				continue
 			}

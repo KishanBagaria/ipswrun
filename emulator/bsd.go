@@ -2876,8 +2876,6 @@ var (
 const (
 	sandboxCanonical = 2
 	sandboxNoFollow  = 8
-	sfRestricted     = 0x80000  // SF_RESTRICTED
-	sfNoUnlink       = 0x100000 // SF_NOUNLINK
 )
 
 // canonicalPath is whether path is written as the file's own name: from the root, with no
@@ -2982,7 +2980,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			return -eINVAL
 		case flags&sandboxCanonical != 0 && !p.canonicalPath(path, flags&sandboxNoFollow == 0):
 			result = 1
-		case name == "file-write-data" && info.flags&sfRestricted != 0:
+		case name == "file-write-data" && info.flags&flagRestricted != 0:
 			// The system's integrity protection is the Sandbox's too, and of every process,
 			// confined or not: writing what a file that is restricted (SF_RESTRICTED) holds is
 			// denied, which is how a path is found to be one of the system's own
@@ -2993,7 +2991,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			// /System/Library/Extensions itself).
 			// limit(unmeasured): a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed
 			result = 1
-		case name == "file-write-unlink" && info.flags&(sfRestricted|sfNoUnlink) != 0:
+		case name == "file-write-unlink" && info.flags&(flagRestricted|flagNoUnlink) != 0:
 			// Removing a file that is restricted or not to be removed (SF_NOUNLINK, as / and
 			// /Library are) is denied too, which diskarbitrationd asks of the link it makes to
 			// the root volume in /Volumes before it renames the volume. As measured by root
@@ -3658,7 +3656,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		s := sysctlKey(p.read(newp, newlen))
 		vfsID := slices.Index(genericVFSNames[:], s)
 		isVFS := vfsID > 0 && p.hasVFSTable()
-		if _, ok := p.sysctlValue(s); !ok && !isVFS && !p.ipcsName(s) && s != "vfs.generic.ctlbyfsid" {
+		if !p.sysctlKnown(s) && !isVFS && !p.ipcsName(s) {
 			p.note("  sysctl name2oid ENOENT %s", s)
 			return -eNOENT
 		}
@@ -3721,7 +3719,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlName(s, oldp, oldlenp)
 	case 4:
 		f, known := sysctlFormats[s]
-		if _, ok := p.sysctlValue(s); !ok && s != "vfs.generic.ctlbyfsid" || !known {
+		if !known || !p.sysctlKnown(s) {
 			p.note("  sysctl format ENOENT %s", s)
 			return -eNOENT
 		}
@@ -3970,6 +3968,13 @@ func sysctlNumber(name string, v uint64, filled bool, want uint64) ([]byte, int6
 		}
 	}
 	return data, 0
+}
+
+// sysctlKnown is whether the machine has the name s: a value, or a node answered by its own
+// handler (vfs.generic.ctlbyfsid, sysctlByFSID).
+func (p *Process) sysctlKnown(s string) bool {
+	_, ok := p.sysctlValue(s)
+	return ok || s == "vfs.generic.ctlbyfsid"
 }
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {

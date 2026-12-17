@@ -558,6 +558,13 @@ func (k *kextHost) giveThreadRecount(thread uint64) {
 // thread (mrs xn, tpidr_el1, then ldr xt, [xn, #off]). thread_get_runtime_self has no name the
 // kernel exports: it is the first call of IOInterruptEventSource::checkForWork.
 func (k *kextHost) recountOffset() uint64 {
+	if !k.recountFound {
+		k.recountAt, k.recountFound = k.findRecountOffset(), true
+	}
+	return k.recountAt
+}
+
+func (k *kextHost) findRecountOffset() uint64 {
 	fn := k.firstBL(k.symByName["__ZN22IOInterruptEventSource12checkForWorkEv"], 64)
 	for range 2 {
 		if fn == 0 {
@@ -570,7 +577,7 @@ func (k *kextHost) recountOffset() uint64 {
 				thread = w & 0x1F
 			} else if w&0xFFC003E0 == 0xF9400000|thread<<5 { // ldr xt, [xn, #off]
 				return uint64(w>>10&0xFFF) * 8
-			} else if w&0xFFFFFC1F == 0xD65F0C1F || w == 0xD65F03C0 { // retab, ret
+			} else if isReturnInsn(w) {
 				break
 			}
 		}
