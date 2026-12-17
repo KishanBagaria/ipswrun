@@ -767,6 +767,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			break
 		}
 		plist, _ := request.values["plist"].(*xpcDictionary)
+		if plist != nil && plist.values["ProcessType"] == "Driver" {
+			// A dext the kernel asked kernelmanagerd to launch for a service it matched, with
+			// the kernel's token for it to check in with (_DextCheckInPort).
+			p.unimplemented(fmt.Sprintf("launchd 1000 (a job submitted and started) of the driver extension %v: DriverKit programs are not run", plist.values["Label"]), nil)
+			return false
+		}
 		monitor, isBool := request.values["monitor"].(bool)
 		if plist == nil || !isBool || monitor || request.uint("type") != 8 || uint32(request.uint("handle")) != m.user.uid || m.user.uid == 0 || len(request.keys) != 4 || m.cfg.Submitted == nil {
 			p.unimplemented(fmt.Sprintf("launchd 1000 (a job submitted and started) with %v: only an app's job for the user at the screen, with no monitor, was read", request), nil)

@@ -269,7 +269,7 @@ func TestAdminAndNFSSyscalls(t *testing.T) {
 			body := make([]byte, 64)
 			le.PutUint64(body[28:36], reqAddr)
 			le.PutUint32(body[40:44], uint32(len(xmlReq)+1))
-			reply, ok := p.kextRequest(body)
+			reply, ok := p.kextRequest(body, false)
 			if !ok || len(reply.memory) < 1 || string(reply.memory[0].data) != "<dict ID=\"0\"></dict>\x00" {
 				t.Errorf("kextRequest(%q) = (ok=%v, mem=%+v)", xmlReq, ok, reply.memory)
 			}
@@ -277,7 +277,7 @@ func TestAdminAndNFSSyscalls(t *testing.T) {
 			// 0xff2) the two arrays it gathered into, as measured on macOS 27.2.
 			for flags, want := range map[uint32]string{0: `<array ID="0"></array>`, 0xff2: `<array ID="0"><array ID="1"></array><array ID="2"></array></array>`} {
 				le.PutUint32(body[52:56], flags)
-				reply, ok := p.kextRequest(body)
+				reply, ok := p.kextRequest(body, false)
 				if !ok || len(reply.memory) != 2 || string(reply.memory[1].data) != want+"\x00" {
 					t.Errorf("kextRequest(%q) with log flags %#x = (ok=%v, mem=%+v), want log %s", xmlReq, flags, ok, reply.memory, want)
 				}

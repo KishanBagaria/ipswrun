@@ -243,6 +243,9 @@ type kextHost struct {
 	sp                uint64
 	taskROBuf         uint64
 	fakeKext          uint64
+	handleRequestFn   uint64      // the kernel's OSKext::handleRequest, once found (handleKextRequest)
+	quietWaits        []quietWait // programs' waits for services to be quiet (answerQuietWaits)
+	answeringQuiet    bool
 	auditHits         map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
 	keysPending       bool           // the EAN was formatted, and the keystore is to make the machine's keys (restoreKeys)
 	unanswered        []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
@@ -374,6 +377,7 @@ func (o *kextObjPort) request(*Process, uint32, []byte) (migReply, bool) {
 
 func (o *kextObjPort) released() {
 	// Release the kext OSObject reference once the last send right disappears.
+	// limit(divergence): the last right to a dext's check-in token going does not cancel the dext's launch (iokit_ident_no_senders, IOUserServerCheckInToken::cancel), so the service it was matched to stays busy
 	if o.k != nil && o.k.uc != nil && o.objAddr != 0 {
 		delete(o.k.objPorts, o.objAddr)
 		o.k.releaseOSObject(o.objAddr)
@@ -1618,6 +1622,9 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 	said := k.callNow(fn, args...)
 	k.callDepth--
 	for k.callDepth == 0 && k.runPending() {
+	}
+	if k.callDepth == 0 {
+		k.answerQuietWaits()
 	}
 	return said
 }

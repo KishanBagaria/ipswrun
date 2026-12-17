@@ -61,7 +61,7 @@ func TestPrelinkedRequestStops(t *testing.T) {
 							t.Errorf("cached=%v: got %+v, want stop %v", cached, got, want)
 						}
 					}()
-					p.kextRequest(body)
+					p.kextRequest(body, false)
 				}()
 			}
 		}

@@ -143,7 +143,7 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return migRoutines[id](k.of, body), true
 	}
 	if id == 425 && host {
-		return p.kextRequest(body)
+		return p.kextRequest(body, privileged)
 	}
 	if id == 3215 && k.kind == kindTask && k.of == p {
 		return migPortExtractRight(p, body), true

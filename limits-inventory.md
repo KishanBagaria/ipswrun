@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 795 sites across 132 files |
-| Structured `// limit(...)` annotations | 328 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 799 sites across 133 files |
+| Structured `// limit(...)` annotations | 332 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -110,7 +110,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 37 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -120,9 +120,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
 | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 13 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
+| [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 1 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 49 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 50 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 1 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
@@ -831,7 +832,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (37)</summary>
+<summary><code>emulator/kext_kpi.go</code> (39)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -852,6 +853,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiCurrentProc` | `stopKind` | current_proc without a kernel process |
+| `kpiIOKitMakeSendRight` | `stopKind` | kext iokit_make_send_right of a %s for a port of kind %d, which is not an object's ident port |
+| `kpiIOKitMakeSendRight` | `stopKind` | kext iokit_make_send_right of a %s into a task that is no process's |
 | `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, %s) |
 | `kpiMDGetPhysicalSegment` | `stopKind` | kext a physical segment of memory that is not the kernel's (a program's, not mapped) |
 | `kpiMachVMRegion` | `stopKind` | kext mach_vm_region of map %#x, flavor %d |
@@ -1009,6 +1012,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kextdaemon.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.handleKextRequest` | `stopKind` | kext host: kext_request is to be answered by the kernel, and OSKext::handleRequest (which says a request has no predicate) was not found in it |
+
+</details>
+
+<details>
 <summary><code>emulator/kqueue.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -1035,7 +1047,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (49)</summary>
+<summary><code>emulator/launchd.go</code> (50)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1047,6 +1059,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `stopKind` | launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of <label>, which runs: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of the driver extension %v: DriverKit programs are not run |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) with %v: only an app's job for the user at the screen, with no monitor, was read |
 | `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which is being removed, has ended or has no plist: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured |
@@ -2175,15 +2188,18 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kerneluuid.go`](emulator/kerneluuid.go) | loaded-only kext queries omit active drivers and a UUID lookup only recognizes the kernel. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | the kernel's memory has no tags on a Mac whose chip has them |
+| `divergence` | [`emulator/kext.go`](emulator/kext.go) | the last right to a dext's check-in token going does not cancel the dext's launch (iokit_ident_no_senders, IOUserServerCheckInToken::cancel), so the service it was matched to stays busy |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |
+| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a program's wait of 41 seconds or more for a busy service to be quiet stops the run: what the kernel does when it times out (its log of what is busy, a spin dump and the timeout extended) is not done |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads) |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's own count of every task's logical writes, and the I/O telemetry it raises past a limit, are not kept; a kext's writes for the kernel's task are not counted |
+| `divergence` | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | kext_request's Get Kexts in Collection is answered by the kernel's own record, which has __kernel__ and the codeless kexts and dexts kernelmanagerd loaded and not the kernelcache's own kexts (236 of a Mac's 261 on macOS 27.2), which the host loads without OSKext |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
@@ -2209,6 +2225,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
+| `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
@@ -2610,5 +2627,5 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | --- | --- | --- | --- |
 | `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks the name servers /etc/resolv.conf names, and the run has none: with no network there is none to reach, and with --network what the guests resolve goes by the host through ipswrun's own stand-in for /var/run/mDNSResponder (emulator/dns.go), not mDNSResponder, alone, and no resolver configuration is written (no /etc/resolv.conf; scutil --dns has none) |
 | `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, which the run has none of (limits.md, Spotlight); the answer depends on the Mac: a macOS 27.2 virtual machine whose volumes are indexed answers this command with nothing too, and finds TextEdit only by its bundle identifier |
-| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk, storagekitd waits for the platform expert to be quiet, which the kernel holds busy from StartIOKitMatching until kernelmanagerd checks in by kext_request; the run does not start kernelmanagerd, and started it traps on the answer to its first kext_request |
+| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk and --identity, storagekitd's waits for the platform expert to be quiet time out, as the kernel holds it busy until kernelmanagerd checks in, which the run does not start, and diskutil lists the disk and its APFS container as a Mac lists a whole-disk container; the run then stops at powerd's kPMSetDisplayPowerOn. Started too, kernelmanagerd checks in, and the run stops when it has launchd start the dext the kernel matched (IOUserDockChannelSerial): no DriverKit program runs here |
 

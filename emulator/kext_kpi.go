@@ -529,6 +529,9 @@ func (k *kextHost) installKPITraps() error {
 	k.patchSymbol("_IOTaskHasEntitlement", kpiTaskHasEntitlement)
 	k.patchAny([]string{"__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"}, kpiCopyClientEntitlement)
 	k.patchAny([]string{"__ZN12IOUserClient27copyPortNameForObjectInTaskEP4taskP8OSObjectPj"}, kpiCopyPortNameForObjectInTask)
+	if fn, _ := k.makeSendRight(); fn != 0 {
+		k.patchAddr(fn, "_iokit_make_send_right", kpiIOKitMakeSendRight)
+	}
 	k.patchAny([]string{
 		"__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjR11OSSharedPtrI8OSObjectE",
 		"__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjPP8OSObject",
@@ -3764,6 +3767,14 @@ func kpiCopyPortNameForObjectInTask(k *kextHost) {
 		k.setX(0, ioReturnBadArgument)
 		return
 	}
+	k.write(outPortName, le32(k.identSendRight(proc, obj)))
+	k.setX(0, 0)
+}
+
+// identSendRight gives proc a send right to the port that stands for a kernel object (an
+// IKOT_IOKIT_IDENT port, which no request is made of): the same port for the object each time,
+// which holds a reference to it until the last right to it goes.
+func (k *kextHost) identSendRight(proc *Process, obj uint64) uint32 {
 	q := k.objPorts[obj]
 	if q == nil || q.dead {
 		// Retain the OSObject on behalf of the Mach port right.
@@ -3771,9 +3782,52 @@ func kpiCopyPortNameForObjectInTask(k *kextHost) {
 		q = &port{m: k.m, object: &kextObjPort{k: k, objAddr: obj}}
 		k.objPorts[obj] = q
 	}
-	name := proc.sendRight(q)
-	k.write(outPortName, le32(name))
-	k.setX(0, 0)
+	return proc.sendRight(q)
+}
+
+// makeSendRight is where iokit_make_send_right(task, object, kind) is, which has no name the
+// kernel exports, and the kind of its ident ports: the call IOUserClient::copyPortNameForObjectInTask
+// makes, and the kind it gives it (iokit/Kernel/IOUserClient.cpp).
+func (k *kextHost) makeSendRight() (fn uint64, ident uint32) {
+	copyName := k.afterBTI(k.symByName["__ZN12IOUserClient27copyPortNameForObjectInTaskEP4taskP8OSObjectPj"])
+	if copyName == 0 {
+		return 0, 0
+	}
+	found := false
+	for i := range 12 {
+		w := k.origWord(copyName + uint64(i*4))
+		if w&0xFFE0001F == 0x52800002 { // mov w2, #imm
+			ident, found = w>>5&0xFFFF, true
+		}
+		if w>>26 == 0x25 { // bl
+			if !found {
+				return 0, 0
+			}
+			return uint64(int64(copyName) + int64(i*4) + int64(int32(w<<6)>>4)), ident
+		}
+	}
+	return 0, 0
+}
+
+// kpiIOKitMakeSendRight is iokit_make_send_right(task, object, kind): a send right in the task
+// to the port that stands for a kernel object, by its name there; none for no object. The kernel
+// makes one so to hand a dext's check-in token to kernelmanagerd (OSKext::patchDextLaunchRequests).
+// Ports of other kinds (a service's, a connection's) are made here as the requests that give
+// them out are answered, and one made by the kernel itself stops.
+func kpiIOKitMakeSendRight(k *kextHost) {
+	task, obj, kind := k.x(0), k.x(1), uint32(k.x(2))
+	if obj == 0 {
+		k.setX(0, 0)
+		return
+	}
+	if _, ident := k.makeSendRight(); kind != ident {
+		stopKind(StopUnimplemented, "kext iokit_make_send_right of a %s for a port of kind %d, which is not an object's ident port\n%s", k.objectClassName(obj), kind, k.backtrace())
+	}
+	proc := k.procForTask(task)
+	if proc == nil {
+		stopKind(StopUnimplemented, "kext iokit_make_send_right of a %s into a task that is no process's\n%s", k.objectClassName(obj), k.backtrace())
+	}
+	k.setX(0, uint64(k.identSendRight(proc, obj)))
 }
 
 func kpiCopyObjectForPortNameInTask(k *kextHost) {
@@ -4370,6 +4424,9 @@ func (k *kextHost) nextTimer() (next time.Time) {
 			next = earlier(next, t.deadline)
 		}
 	}
+	for _, w := range k.quietWaits {
+		next = earlier(next, w.deadline)
+	}
 	return next
 }
 
@@ -4400,6 +4457,7 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 		next = earlier(next, tc.due)
 	}
 	next = earlier(next, k.endTimedWaits(now))
+	next = earlier(next, k.endQuietWaits(now))
 	if len(k.runnableThreads) > 0 && k.callDepth == 0 {
 		prev := k.caller
 		k.caller = nil
@@ -4742,10 +4800,12 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migName(s.class), true
 	case 2832: // io_service_wait_quiet
 		// The kernel waits until the service is not busy, or the time given is up
-		// (IOService::waitQuietWithOptions): one that is not busy is quiet at once. Waiting for
-		// one that is is not done here, and is left to the caller of an unhandled request.
-		r.u32() // the time to wait: seconds,
-		r.u32() // and nanoseconds
+		// (IOService::waitQuietWithOptions): one that is not busy is quiet at once, one that is
+		// is answered when it is not, and with no time to wait, kIOReturnTimeout. The time is
+		// in nanoseconds, of the seconds and nanoseconds given as they are added in the kernel's
+		// 64 bits: IOKitLib's IOServiceWaitQuiet without a time gives -1 nanoseconds, which is
+		// all the time there is (is_io_service_wait_quiet, iokit/Kernel/IOUserClient.cpp).
+		wait := uint64(r.u32())*1e9 + uint64(int64(int32(r.u32())))
 		if r.failed || r.at != len(body) {
 			return migCode(migBadArguments), true
 		}
@@ -4768,11 +4828,29 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			return migReply{}, false
 		}
 		state := uint32(s.k.call(busy, s.obj)) // getBusyState is a UInt32
-		if state != 0 {
-			p.note("  IOKit wait for %s to be quiet, which is busy (%d)", s.class, state)
+		switch {
+		case state == 0:
+			return migCode(0), true
+		case wait == 0:
+			return migCode(ioReturnTimeout), true
+		case wait != ^uint64(0) && wait >= 41e9:
+			// A wait of 41 seconds or more that times out has the kernel look for what holds
+			// the service busy, log it and have the power domain take a spin dump, and wait
+			// again for as long as one of those says (waitQuietWithOptions).
+			// limit(divergence): a program's wait of 41 seconds or more for a busy service to be quiet stops the run: what the kernel does when it times out (its log of what is busy, a spin dump and the timeout extended) is not done
+			p.note("  IOKit wait for %s to be quiet for %dns, which is busy (%d)", s.class, wait, state)
 			return migReply{}, false
 		}
-		return migCode(0), true
+		p.note("  IOKit wait for %s to be quiet, which is busy (%d)", s.class, state)
+		var deadline time.Time
+		if wait != ^uint64(0) {
+			deadline = p.m.clock.now().Add(time.Duration(wait))
+		}
+		k := s.k
+		return migReply{later: func(answer func(migReply)) {
+			k.retainOSObject(s.obj)
+			k.quietWaits = append(k.quietWaits, quietWait{obj: s.obj, deadline: deadline, answer: answer})
+		}}, true
 	case 2882: // io_service_match_property_table_bin
 		data := r.bytes(int(r.u32()))
 		if r.failed || len(data) > ioInbandMax || r.at != len(body) {

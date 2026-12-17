@@ -214,6 +214,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiTaskHasEntitlement":               kpiTaskHasEntitlement,
 	"kpiCopyClientEntitlement":            kpiCopyClientEntitlement,
 	"kpiCopyPortNameForObjectInTask":      kpiCopyPortNameForObjectInTask,
+	"kpiIOKitMakeSendRight":               kpiIOKitMakeSendRight,
 	"kpiCopyObjectForPortNameInTask":      kpiCopyObjectForPortNameInTask,
 	"kpiExportObjectToClient":             kpiExportObjectToClient,
 	"kpiRegisterService":                  kpiRegisterService,
@@ -649,6 +650,10 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	if len(k.vnodes) != 0 || len(k.bufs) != 0 {
 		// limit(snapshot): a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk)
 		return nil, fmt.Errorf("cannot snapshot kextHost while a kext has a file open or a buffer out")
+	}
+	if len(k.quietWaits) != 0 {
+		// limit(snapshot): a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot
+		return nil, fmt.Errorf("cannot snapshot kextHost while a program waits for a service to be quiet")
 	}
 	var avp *avpSnap
 	if k.gic != nil || k.pcie != nil || len(k.devices) != 0 {

@@ -510,7 +510,16 @@ func (p *Process) send(m message) int64 {
 			p.unknown[unknownMIG{m.id, m.remote, p.uc.reg(regLR)}]++
 			return sendInvalidDest
 		}
-		p.answer(m, m.id+100, reply, 0)
+		if reply.later != nil {
+			c := p.takeIn(m.local, m.bits>>8&0x1F)
+			reply.later(func(r migReply) {
+				if c.port != nil {
+					answerRight(c, m.id+100, r, 0)
+				}
+			})
+		} else {
+			p.answer(m, m.id+100, reply, 0)
+		}
 		if m.bits&0x1F == moveSend {
 			p.releaseSend(m.remote)
 		}
@@ -607,6 +616,9 @@ type migReply struct {
 	memory  []outOfLine // what its memory descriptors hold, each by where in the message it is
 	none    bool        // the request is in a form that is not answered here: it stops, as one with no routine does
 	refused int64       // the message could not be sent at all, and why (a right it names is none it has)
+	// later, where it is set, is the kernel's answer given when it comes: it is called with what
+	// answers the request, once, and the sender's thread waits for that as it would on a Mac.
+	later func(answer func(migReply))
 }
 
 var ndr = []byte{0, 0, 0, 0, 1, 0, 0, 0}

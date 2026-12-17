@@ -242,7 +242,7 @@ func TestKextRequestLoadedFull(t *testing.T) {
 			body := make([]byte, 60)
 			le.PutUint64(body[28:], qAddr)
 			le.PutUint32(body[40:], uint32(len(qBytes)))
-			rep, ok = p.kextRequest(body)
+			rep, ok = p.kextRequest(body, false)
 		})
 		return rep, ok
 	}

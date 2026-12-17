@@ -71,6 +71,7 @@ const (
 	ioReturnBadArgument     = 0xE00002C2
 	ioReturnMessageTooLarge = 0xE00002C5
 	ioReturnUnsupported     = 0xE00002C7
+	ioReturnTimeout         = 0xE00002D6
 	ioReturnNotReady        = 0xE00002D8
 	ioReturnNotFound        = 0xE00002F0
 	migBadArguments         = 0xFFFFFED0 // -304

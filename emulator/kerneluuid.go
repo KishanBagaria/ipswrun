@@ -239,11 +239,17 @@ func kextRequestLog(flags uint32) string {
 // how it went. OSBundleAllPrelinked includes inactive bundles. The loaded-only
 // queries below report the kernel itself.
 // limit(divergence): loaded-only kext queries omit active drivers and a UUID lookup only recognizes the kernel.
-func (p *Process) kextRequest(body []byte) (migReply, bool) {
+func (p *Process) kextRequest(body []byte, privileged bool) (migReply, bool) {
 	if len(body) < 60 {
 		return migReply{}, false
 	}
-	question := strings.TrimRight(string(p.read(le.Uint64(body[28:]), uint64(le.Uint32(body[40:])))), "\x00")
+	raw := p.read(le.Uint64(body[28:]), uint64(le.Uint32(body[40:])))
+	question := strings.TrimRight(string(raw), "\x00")
+	if k, ok := p.kernelHandlesKextRequest(question); ok {
+		result, said, logged := k.handleKextRequest(p, privileged, le.Uint32(body[52:]), raw)
+		p.note("  kext_request %s answered by the kernel: %#x", kextPredicate(question), result)
+		return kextRequestReply(said, logged, result), true
+	}
 	const (
 		loaded       = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleTextUUID</string></array></dict></dict>"
 		loadedAll    = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array></array></dict></dict>"
@@ -338,10 +344,15 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 		p.note("  kext_request not answered: %q", question)
 		return migReply{}, false
 	}
-	said, logged := []byte(answer+"\x00"), []byte(kextRequestLog(le.Uint32(body[52:]))+"\x00")
+	return kextRequestReply([]byte(answer+"\x00"), []byte(kextRequestLog(le.Uint32(body[52:]))+"\x00"), 0), true
+}
+
+// kextRequestReply is kext_request's reply: the response and the log, each out of line, and
+// how the request went.
+func kextRequestReply(said, logged []byte, result uint32) migReply {
 	reply := migReply{complex: true, memory: []outOfLine{{at: 24 + 4, data: said}, {at: 24 + 4 + 16, data: logged}}}
 	reply.body = append(le32(2), memoryDescriptor(len(said))...)
 	reply.body = append(reply.body, memoryDescriptor(len(logged))...)
-	reply.body = append(append(reply.body, ndr...), le32(uint32(len(said)), uint32(len(logged)), 0)...)
-	return reply, true
+	reply.body = append(append(reply.body, ndr...), le32(uint32(len(said)), uint32(len(logged)), result)...)
+	return reply
 }
