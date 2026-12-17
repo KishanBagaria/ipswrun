@@ -319,18 +319,18 @@ func (e *unicornEngine) idRegister(crm, op2 uint32) (uint64, bool) {
 }
 
 func (e *unicornEngine) memMap(addr, size uint64, prot uint32) {
-	must(api.memMap(e.uc, addr, size, prot), "mem_map %#x+%#x", addr, size)
+	must(api.memMap(e.uc, addr, size, pageAccess(prot)), "mem_map %#x+%#x", addr, size)
 }
 
 // memMapHost maps host memory, which every engine that maps it then shares. Its length is a
 // whole number of pages.
 func (e *unicornEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
 	memory := backing[off : off+size]
-	must(api.memPtr(e.uc, addr, uint64(len(memory)), prot, unsafe.Pointer(&memory[0])), "mem_map_ptr %#x+%#x", addr, len(memory))
+	must(api.memPtr(e.uc, addr, uint64(len(memory)), pageAccess(prot), unsafe.Pointer(&memory[0])), "mem_map_ptr %#x+%#x", addr, len(memory))
 }
 
 func (e *unicornEngine) memProtect(addr, size uint64, prot uint32) {
-	must(api.memProt(e.uc, addr, size, prot), "mem_protect %#x+%#x", addr, size)
+	must(api.memProt(e.uc, addr, size, pageAccess(prot)), "mem_protect %#x+%#x", addr, size)
 }
 
 // forgetTranslations has the engine look every address up again: it remembers what an address

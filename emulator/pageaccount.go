@@ -65,7 +65,7 @@ func (p *Process) removePage(page uint64) {
 // the original region permissions.
 func (p *Process) pageProt(page uint64, prot uint32) uint32 {
 	if p.mapped[page] == privateFilePage || p.mapped[page] == sharedFilePage {
-		return prot &^ protWrite
+		return pageAccess(prot) &^ protWrite // until the first write, which may read too
 	}
 	return prot
 }

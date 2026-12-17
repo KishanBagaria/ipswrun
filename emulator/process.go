@@ -1493,6 +1493,17 @@ const (
 	protWrite = 2
 )
 
+// pageAccess is what a page of protection prot may be touched for: an arm64 page table has no
+// page that may be written and not read, so one that may be written may be read, as measured
+// (macOS 27.3: a mapping of PROT_WRITE alone, of no file or of a file, private or shared, reads
+// and takes atomic operations).
+func pageAccess(prot uint32) uint32 {
+	if prot&protWrite != 0 {
+		prot |= protRead
+	}
+	return prot
+}
+
 func (p *Process) ensure(addr, n uint64) {
 	p.ensureProt(addr, n, false)
 }

@@ -195,6 +195,7 @@ mapfile	tests/kernel/memory	macos,ios
 mapdirty	tests/kernel/memory	macos,ios
 punch	tests/kernel/memory	macos,ios
 mapresident	tests/kernel/memory	macos,ios
+writeonly	tests/kernel/memory	macos,ios
 fontdiscovery	tests/kernel/system	macos,ios
 dasession	tests/kernel/system	macos
 dynamicstore	tests/kernel/system	macos

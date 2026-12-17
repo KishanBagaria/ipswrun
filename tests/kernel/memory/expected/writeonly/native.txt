@@ -1,0 +1,16 @@
+of no file, read: 0
+written: 0
+read: 0x7
+added to: 0x7
+of a file, shared:
+  read: 0x37363534
+  added to: 0x37363534
+  written: 0
+  read: 0x7
+  mapped again and added to: 0x66656463
+of a file, private:
+  read: 0x37363535
+  added to: 0x37363535
+  written: 0
+  read: 0x7
+  mapped again and added to: 0x66656464

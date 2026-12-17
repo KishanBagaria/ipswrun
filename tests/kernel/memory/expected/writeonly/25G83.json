@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "of no file, read: 0\nwritten: 0\nread: 0x7\nadded to: 0x7\nof a file, shared:\n  read: 0x37363534\n  added to: 0x37363534\n  written: 0\n  read: 0x7\n  mapped again and added to: 0x66656463\nof a file, private:\n  read: 0x37363535\n  added to: 0x37363535\n  written: 0\n  read: 0x7\n  mapped again and added to: 0x66656464\n",
+  "version": "26.6.2"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "of no file, read: 0\nwritten: 0\nread: 0x7\nadded to: 0x7\nof a file, shared:\n  read: 0x37363534\n  added to: 0x37363534\n  written: 0\n  read: 0x7\n  mapped again and added to: 0x66656463\nof a file, private:\n  read: 0x37363535\n  added to: 0x37363535\n  written: 0\n  read: 0x7\n  mapped again and added to: 0x66656464\n",
+  "version": "27.0"
+}
