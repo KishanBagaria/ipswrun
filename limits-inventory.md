@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 812 sites across 134 files |
-| Structured `// limit(...)` annotations | 344 |
+| Structured `// limit(...)` annotations | 345 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1480,7 +1480,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `machPortGetAttributes` | `unimplemented` | mach_port_get_attributes flavor %d |
-| `machPortRequestNotification` | `unimplemented` | mach_port_request_notification of a port's destruction a second time, which was not measured |
+| `machPortRequestNotification` | `unimplemented` | mach_port_request_notification of a port's destruction a second time, given up, or to be told on itself, which was not measured |
 | `machPortUnguard` | `unimplemented` | unguarding a port with a value that is not its guard |
 | `migPortDestroy` | `unimplemented` | mach_port_destroy of a name that is nothing, or of a guarded port |
 | `migPortSetContext` | `unimplemented` | mach_port_set_context of a strictly guarded port, which raises a fatal guard exception |
@@ -2167,6 +2167,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/openonce.go`](emulator/openonce.go) | Only the guests' opens and mappings are counted, not those of the host's processes, a process's own executable, a working directory, nor an open file held only by a fileport or a message. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | memory a copy of the process has copy-on-write is EINVAL for every malloc tag; macOS 27.2.1 gave EINVAL for tag 2 but success for tag 3, its object then being the copy's or not. |
+| `diverge` | [`emulator/ports.go`](emulator/ports.go) | a receive right that leaves its holder keeps its sequence number and make-send count, which ipc_port_prepare_move sets to 0 (from the source, not measured) |
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
@@ -2482,7 +2483,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/pipes.go`](emulator/pipes.go) | A note taken away or disabled takes its event that was not yet delivered with it, as xnu's knote_drop and knote_disable dequeue it (from the source). |
 | [`emulator/pipes.go`](emulator/pipes.go) | a named pipe answers for itself, whichever way the descriptor was opened: from the source |
 | [`emulator/pipes.go`](emulator/pipes.go) | ended is that its last writer has gone and nobody has been told so yet by a read or seen another come: select then says it can be read (from the source, not measured). |
-| [`emulator/ports.go`](emulator/ports.go) | From the source only (ipc_allow_register_pd_notification): a second request fails, with a guard exception that is not raised here. |
+| [`emulator/ports.go`](emulator/ports.go) | From the source only (ipc_allow_register_pd_notification): a second request, or one given up, fails, with a guard exception that is not raised here. One to be told on the port itself would put its receive right in its own queue. |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured (a Mac always has some). |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured. |
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |

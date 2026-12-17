@@ -1,6 +1,7 @@
 // A port whose holder asked to be told of its destruction is not destroyed when its receive right
 // goes: the right comes back in a port-destroyed notification, with what was queued on it. So it
-// does when the receive right is given up, and when a process that was given it exits.
+// does when the receive right is given up, and when a process that was given it exits. The right
+// to be told with may be a right to send once moved in, and the port comes back with no context.
 #include <mach/mach.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -84,6 +85,24 @@ int main(int argc, char **argv) {
 	if (mach_port_mod_refs(task, port, MACH_PORT_RIGHT_RECEIVE, -1)) return 2;
 	int rc = back(notify, port, 10);
 	if (rc) return rc;
+
+	// Told with a right to send once moved in; the context set on the port is gone with it.
+	mach_port_t once, previous = 1;
+	mach_msg_type_name_t made;
+	if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &port) ||
+	    mach_port_insert_right(task, port, port, MACH_MSG_TYPE_MAKE_SEND) ||
+	    mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &notify) ||
+	    mach_port_extract_right(task, notify, MACH_MSG_TYPE_MAKE_SEND_ONCE, &once, &made)) return 50;
+	if (mach_port_request_notification(task, port, MACH_NOTIFY_PORT_DESTROYED, 0, once,
+	                                   MACH_MSG_TYPE_MOVE_SEND_ONCE, &previous) || previous) return 51;
+	mach_port_type_t type;
+	if (mach_port_type(task, once, &type) != KERN_INVALID_NAME) return 52;
+	if (mach_port_set_context(task, port, 0x1234) || ping(port, 1234)) return 53;
+	if (mach_port_mod_refs(task, port, MACH_PORT_RIGHT_RECEIVE, -1)) return 54;
+	if ((rc = back(notify, port, 60))) return rc;
+	mach_port_context_t context = 1;
+	if (mach_port_get_context(task, port, &context)) return 55;
+	printf("told with a right to send once moved in; context after: %#llx\n", (unsigned long long)context);
 
 	// The receive right moved to a process that exits.
 	if (pair(&port, &notify) || ping(port, 1234)) return 20;

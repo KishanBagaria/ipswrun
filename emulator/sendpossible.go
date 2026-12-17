@@ -7,6 +7,30 @@ const (
 	portSPDelayed  = 0x20000000
 )
 
+// notifyRight is the right to send once that a notification is asked to go to: made of a
+// receive right (not of a set), or one of the process's moved in, which the caller keeps. A null
+// name is none.
+func (p *Process) notifyRight(target uint32, disposition uint64) (*port, int64) {
+	if target == 0 {
+		return nil, 0
+	}
+	switch disposition {
+	case makeSendOnce:
+		to := p.owned(target)
+		if to == nil || to.set {
+			return nil, kernInvalidRight
+		}
+		to.onces++
+		return to, 0
+	case moveSendOnce:
+		if t := p.names[target]; t == nil || !t.once {
+			return nil, kernInvalidRight
+		}
+		return p.takeIn(target, moveSendOnce).port, 0
+	}
+	return nil, kernInvalidValue
+}
+
 // ipc_right_request_alloc uses one slot per name for both requests.
 // Replacing or cancelling returns the previous send-once right.
 func (p *Process) requestNameNotification(a []uint64) int64 {
@@ -21,23 +45,9 @@ func (p *Process) requestNameNotification(a []uint64) int64 {
 	if target != 0 && r.port.set {
 		return kernInvalidRight
 	}
-	var to *port
-	if target != 0 {
-		switch a[5] {
-		case makeSendOnce:
-			to = p.owned(target)
-			if to == nil || to.set {
-				return kernInvalidRight
-			}
-			to.onces++
-		case moveSendOnce:
-			if t := p.names[target]; t == nil || !t.once {
-				return kernInvalidRight
-			}
-			to = p.takeIn(target, moveSendOnce).port
-		default:
-			return kernInvalidValue
-		}
+	to, kr := p.notifyRight(target, a[5])
+	if kr != 0 {
+		return kr
 	}
 	// A request on an already dead name fires only for send-possible.
 	// The rejected request drops its send-once right (macOS 27.2.1).

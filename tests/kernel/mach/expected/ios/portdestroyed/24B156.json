@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "port destroyed: receive right back under its name (type 0x30000), queued message kept\nport destroyed: receive right back under its name (type 0x30000), queued message kept\n",
+  "output": "port destroyed: receive right back under its name (type 0x30000), queued message kept\nport destroyed: receive right back under its name (type 0x30000), queued message kept\ntold with a right to send once moved in; context after: 0\nport destroyed: receive right back under its name (type 0x30000), queued message kept\n",
   "version": "27.2.1"
 }

@@ -1,2 +1,4 @@
 port destroyed: receive right back under its name (type 0x30000), queued message kept
 port destroyed: receive right back under its name (type 0x30000), queued message kept
+told with a right to send once moved in; context after: 0
+port destroyed: receive right back under its name (type 0x30000), queued message kept

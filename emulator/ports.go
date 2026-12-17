@@ -499,6 +499,8 @@ func (p *Process) portGone(q *port) {
 	}
 	q.leaves(q.sets...)
 	q.owner, q.sets = nil, nil
+	q.context, q.guarded, q.strict = 0, false, false // ipc_port_prepare_move; measured of the context (portdestroyed.c)
+	// limit(diverge): a receive right that leaves its holder keeps its sequence number and make-send count, which ipc_port_prepare_move sets to 0 (from the source, not measured)
 }
 
 // reap ends every right of a process that has exited: its ports die, and the ports it could
@@ -843,37 +845,42 @@ func machPortRequestNotification(p *Process, a []uint64) int64 {
 	if a[2] == notifySendPossible || a[2] == notifyDeadName {
 		return p.requestNameNotification(a)
 	}
-	r, to := p.names[uint32(a[1])], p.owned(uint32(a[4]))
+	r := p.names[uint32(a[1])]
 	if a[6] != 0 {
 		p.write(a[6], le32(0)) // no earlier request to hand back
 	}
 	if r == nil {
 		return 0
 	}
+	if a[2] == notifyPortDestroyed && r.receive && (r.port.pdrequest != nil || p.names[uint32(a[4])] != nil && p.names[uint32(a[4])].port == r.port) {
+		// From the source only (ipc_allow_register_pd_notification): a second request, or one
+		// given up, fails, with a guard exception that is not raised here. One to be told on the
+		// port itself would put its receive right in its own queue.
+		p.unimplemented("mach_port_request_notification of a port's destruction a second time, given up, or to be told on itself, which was not measured", a)
+		return kernFailure
+	}
 	// What is asked for is a right to send once to the port to be told, which the kernel keeps
 	// until it tells it; an earlier request's is given up for it.
-	keep := func(old *port) *port {
-		if old != nil {
-			old.onces--
-		}
-		if to != nil {
-			to.onces++
-		}
-		return to
+	to, kr := p.notifyRight(uint32(a[4]), a[5])
+	if kr != 0 {
+		return kr
 	}
 	switch q := r.port; {
 	case a[2] == notifyNoSenders && r.receive:
-		q.noSenders = keep(q.noSenders)
+		if q.noSenders != nil {
+			q.noSenders.onces--
+		}
+		q.noSenders = to
 		if to != nil && q.sends == 0 && uint64(q.made) >= a[3] {
 			release(q) // there are none already
 		}
-	case a[2] == notifyPortDestroyed && r.receive && q.pdrequest != nil && to != nil:
-		// From the source only (ipc_allow_register_pd_notification): a second request fails,
-		// with a guard exception that is not raised here.
-		p.unimplemented("mach_port_request_notification of a port's destruction a second time, which was not measured", a)
-		return kernFailure
 	case a[2] == notifyPortDestroyed && r.receive:
-		q.pdrequest = keep(nil)
+		q.pdrequest = to
+	case to == nil:
+	case a[5] == makeSendOnce:
+		to.onces-- // asked of what it is not to be told of: the right made goes unused
+	default:
+		notify(to, notifySendOnce, nil) // and one moved in is spent, as a right destroyed is
 	}
 	return 0
 }
@@ -1151,8 +1158,8 @@ func post(q *port, m machMessage) {
 		q.onPost()
 	}
 	owner := q.owner
-	if owner == nil {
-		return // it waits for whoever gets the port
+	if owner == nil || owner.exited {
+		return // it waits for whoever gets the port, or goes with it as its holder's rights end
 	}
 	for _, at := range append([]*port{q}, q.sets...) {
 		if t := owner.firstWaiter(waitPort, uint64(at.name)); t != nil {
