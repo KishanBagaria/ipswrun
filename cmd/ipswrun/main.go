@@ -773,10 +773,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			// Under --missing, a program the guest started that a signal ended is told of as the
 			// guest is, how and what it said as it did: a survey starts each program so.
 			if o.Missing && i > 0 && !process.OnDemand() && !process.LeftEarly() && sig != 0 {
-				out.stderr += fmt.Sprintf("ipswrun: %s: %s (pid %d) was ended by signal %d\n%s", out.name, process.Path(), process.PID(), sig, said)
-				if crash != "" {
-					out.stderr += "ipswrun: " + crash + "\n"
-				}
+				out.stderr += endedBySignal(fmt.Sprintf("%s: %s (pid %d)", out.name, process.Path(), process.PID()), sig, said, crash)
 			}
 			if o.Missing {
 				if list := process.Unimplemented(); list != "" {
@@ -815,11 +812,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 	out.Signal = machine.Main().Signal()
 	out.Crash, out.CrashInfo = machine.Main().Crash(), machine.Main().CrashInfo()
 	if out.Signal != 0 {
-		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, out.Signal)
-		out.stderr += crashInfoText(out.CrashInfo)
-		if out.Crash != "" {
-			out.stderr += "ipswrun: " + out.Crash + "\n"
-		}
+		out.stderr += endedBySignal(out.name+": the guest", out.Signal, crashInfoText(out.CrashInfo), out.Crash)
 	}
 	if o.Report != "" {
 		data, _ := json.MarshalIndent(report{Version: out.Version, Build: out.Build, CacheUUID: out.CacheUUID, ExitCode: out.code,
@@ -848,6 +841,16 @@ func labelled(name, text string) string {
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	return name + ": " + strings.Join(lines, "\n"+name+": ") + "\n"
+}
+
+// endedBySignal is how a process a signal ended is told of: what it left for the crash reporter
+// (crashInfoText) and how it ended, as score.py of the survey reads them.
+func endedBySignal(who string, sig int, said, crash string) string {
+	s := fmt.Sprintf("ipswrun: %s was ended by signal %d\n%s", who, sig, said)
+	if crash != "" {
+		s += "ipswrun: " + crash + "\n"
+	}
+	return s
 }
 
 // crashInfoText is what a process that crashed had left for the crash reporter, a message to a line

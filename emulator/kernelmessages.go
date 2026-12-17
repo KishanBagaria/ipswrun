@@ -104,19 +104,7 @@ func (*eventSock) bind(p *Process, _ *socket, a []uint64) int64 {
 func (*eventSock) listen(*Process, *socket, []uint64) int64 { return -eOPNOTSUPP }
 
 func (*eventSock) connect(p *Process, _ *socketFD, a []uint64) int64 {
-	// getsockaddr_s rejects a null address directly. Longer addresses
-	// use getsockaddr, which checks the maximum before copyin.
-	if a[1] == 0 {
-		switch n := uint32(a[2]); {
-		case n <= 128:
-			return -eINVAL
-		case n > mostOfAddress:
-			return -eNAMETOOLONG
-		default:
-			return -eFAULT
-		}
-	}
-	if errno := streamDestination(p, a[1], uint32(a[2])); errno != 0 {
+	if errno := connectAddress(p, a[1], uint32(a[2])); errno != 0 {
 		return errno
 	}
 	return -eOPNOTSUPP

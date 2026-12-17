@@ -480,15 +480,16 @@ func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, w
 // connecting or is connected: no address is EINVAL but where it is longer than a
 // sockaddr_storage, and is then read from where it is not.
 func connectAddress(p *Process, addr uint64, size uint32) int64 {
-	switch {
-	case size > mostOfAddress:
-		return -eNAMETOOLONG
-	case size < 2 || addr == 0 && size <= 128:
+	if addr == 0 {
+		switch {
+		case size > mostOfAddress:
+			return -eNAMETOOLONG
+		case size > 128:
+			return -eFAULT
+		}
 		return -eINVAL
-	case !p.readableAll(addr, uint64(size)):
-		return -eFAULT
 	}
-	return 0
+	return streamDestination(p, addr, size)
 }
 
 // XNU sendit copies in the address before uipc_send uses the connected

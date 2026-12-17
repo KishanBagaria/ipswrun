@@ -338,17 +338,8 @@ const (
 // address to IPv4 before checking the IPv6 length (measured in tcpbind.c).
 func (p *Process) tcpWhere(t *tcp, a []uint64, what string) (port uint16, where int, said string, errno int64) {
 	addr, size := a[1], uint32(a[2])
-	if addr == 0 {
-		switch {
-		case what == "bind":
-			return 0, 0, "", -eDESTADDRREQ
-		case size > mostOfAddress:
-			return 0, 0, "", -eNAMETOOLONG
-		case size > 128:
-			return 0, 0, "", -eFAULT
-		default:
-			return 0, 0, "", -eINVAL
-		}
+	if addr == 0 { // connect has read the address already (connectAddress)
+		return 0, 0, "", -eDESTADDRREQ
 	}
 	if errno := streamDestination(p, addr, size); errno != 0 {
 		return 0, 0, "", errno
