@@ -814,6 +814,9 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k.unrefCred(k.credFor(nil))
 				k.csIdentities = map[string]uint64{"app": k.allocCString("app")}
 				k.loadedKexts["com.apple.iokit.IOSurface"] = true
+				// The device tree as the boot loader handed it, which drivers are matched by and
+				// find their registers in (the clocks, attachRTCs).
+				m.ioRoot, _, _ = clockTree()
 			})
 
 			var snap *Snapshot
@@ -860,6 +863,10 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k2 := m2.kext
 				if k2 == nil {
 					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				if base, err := clockAt(m2.device(), "ARM,pl031"); err != nil || base != 0x20050000 {
+					kvErr = fmt.Errorf("restored device tree puts the PL031 at %#x: %v", base, err)
 					return
 				}
 				if c := k2.creds[k2.kernelCred]; c == nil || c.refs != 1 || k2.kernelCred == 0 {

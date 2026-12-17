@@ -1,22 +1,25 @@
 package emulator
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
 
 // The clocks are where the device tree says, through arm-io's ranges, and tell the machine's
 // time of day.
-func TestRTCs(t *testing.T) {
+// clockTree is a device tree with the two clocks under arm-io, whose ranges move them up
+// 0x10000000: the virtual platform's at 0x30240000 and the PL031 at 0x20050000.
+func clockTree() (root, device, rtc *ioEntry) {
 	cells := func(n uint32) ioProperty { return ioProperty{value: le32(n)} }
 	named := func(p ioProperty, name string) ioProperty { p.name = name; return p }
-	root := &ioEntry{root: true}
-	device := &ioEntry{name: "device-tree", parent: root, loaded: []ioProperty{named(cells(2), "#address-cells"), named(cells(2), "#size-cells")}}
+	root = &ioEntry{name: "Root", root: true}
+	device = &ioEntry{name: "device-tree", parent: root, loaded: []ioProperty{named(cells(2), "#address-cells"), named(cells(2), "#size-cells")}}
 	io := &ioEntry{name: "arm-io", parent: device, loaded: []ioProperty{
 		named(cells(2), "#address-cells"), named(cells(2), "#size-cells"),
 		{name: "ranges", value: le64(0, 0x10000000, 0x70000000)},
 	}}
-	rtc := &ioEntry{name: "avp-rtc", parent: io, loaded: []ioProperty{
+	rtc = &ioEntry{name: "avp-rtc", parent: io, loaded: []ioProperty{
 		{name: "compatible", value: []byte("avp,rtc\x00")},
 		{name: "reg", value: le64(0x20240000, 0x1000)},
 	}}
@@ -25,17 +28,30 @@ func TestRTCs(t *testing.T) {
 		{name: "reg", value: le64(0x10050000, 0x1000)},
 	}}
 	root.children, device.children, io.children = []*ioEntry{device}, []*ioEntry{io}, []*ioEntry{rtc, pl}
+	return root, device, rtc
+}
+
+// clockAt is where the device tree puts the clock of a compatible name.
+func clockAt(device *ioEntry, compatible string) (uint64, error) {
+	found := dtCompatible(device, compatible)
+	if len(found) != 1 {
+		return 0, fmt.Errorf("%s: %d nodes", compatible, len(found))
+	}
+	base, size, err := dtRegister(found[0], 0)
+	if err == nil && size != 0x1000 {
+		err = fmt.Errorf("%s is %#x long", compatible, size)
+	}
+	return base, err
+}
+
+func TestRTCs(t *testing.T) {
+	_, device, rtc := clockTree()
 	for _, c := range []struct {
 		compatible string
 		base       uint64
 	}{{"avp,rtc", 0x30240000}, {"ARM,pl031", 0x20050000}} {
-		found := dtCompatible(device, c.compatible)
-		if len(found) != 1 {
-			t.Fatalf("%s: %d nodes", c.compatible, len(found))
-		}
-		base, size, err := dtRegister(found[0], 0)
-		if err != nil || base != c.base || size != 0x1000 {
-			t.Errorf("%s at %#x, %#x long: %v", c.compatible, base, size, err)
+		if base, err := clockAt(device, c.compatible); err != nil || base != c.base {
+			t.Errorf("%s at %#x: %v", c.compatible, base, err)
 		}
 	}
 	rtc.loaded[1].value = le64(0x80000000, 0x1000)

@@ -1149,6 +1149,7 @@ type snapIOEntry struct {
 	Location            string
 	PlaceholderLocation bool
 	Properties          []snapIOProp
+	Loaded              []snapIOProp // what the boot loader handed the kernel, which drivers match and find their registers by
 	ChildIDs            []uint32
 	ParentID            uint32
 	Root                bool
@@ -3819,20 +3820,32 @@ func (e *snapEncoder) encodeProcKqueue(kq *kqueue) snapKqueue {
 }
 
 func (e *snapEncoder) encodeIOEntry(en *ioEntry, id uint32) snapIOEntry {
-	props := make([]snapIOProp, len(en.properties))
-	for i, pr := range en.properties {
-		props[i] = snapIOProp{Name: pr.name, Value: slices.Clone(pr.value), Text: pr.text}
-	}
 	children := make([]uint32, len(en.children))
 	for i, ch := range en.children {
 		children[i] = e.ioEntryID(ch)
 	}
 	return snapIOEntry{
 		ObjID: id, ID: en.id, Name: en.name, Location: en.location,
-		PlaceholderLocation: en.placeholderLocation, Properties: props, ChildIDs: children,
+		PlaceholderLocation: en.placeholderLocation, Properties: encodeIOProps(en.properties), Loaded: encodeIOProps(en.loaded), ChildIDs: children,
 		ParentID: e.ioEntryID(en.parent), Root: en.root, KernelOnly: en.kernelOnly,
 		PortID: e.portID(en.port), IterRefs: en.iterRefs,
 	}
+}
+
+func encodeIOProps(props []ioProperty) []snapIOProp {
+	out := make([]snapIOProp, len(props))
+	for i, pr := range props {
+		out[i] = snapIOProp{Name: pr.name, Value: slices.Clone(pr.value), Text: pr.text}
+	}
+	return out
+}
+
+func decodeIOProps(props []snapIOProp) []ioProperty {
+	out := make([]ioProperty, len(props))
+	for i, pr := range props {
+		out[i] = ioProperty{name: pr.Name, value: slices.Clone(pr.Value), text: pr.Text}
+	}
+	return out
 }
 
 func (e *snapEncoder) encodeSysVShm() snapSysvShm {
@@ -5049,10 +5062,7 @@ func (d *snapDecoder) decode() error {
 	for _, ioe := range sm.IOEntries {
 		en := d.ioEntries[ioe.ObjID]
 		en.id, en.name, en.location, en.placeholderLocation = ioe.ID, ioe.Name, ioe.Location, ioe.PlaceholderLocation
-		en.properties = make([]ioProperty, len(ioe.Properties))
-		for i, pr := range ioe.Properties {
-			en.properties[i] = ioProperty{name: pr.Name, value: slices.Clone(pr.Value), text: pr.Text}
-		}
+		en.properties, en.loaded = decodeIOProps(ioe.Properties), decodeIOProps(ioe.Loaded)
 		for _, cid := range ioe.ChildIDs {
 			en.children = append(en.children, d.ioEntries[cid])
 		}
