@@ -269,6 +269,35 @@ const canonicalPath = 0x2
 // as measured (macOS 27.3, tests/kernel/system/sandboxflags.c).
 const noStorageClass = 0x40
 
+// saidFlag is a flag (0x4000) that AppKit's open and save panel service gives a token for the
+// app it saves for, of the file to be saved and its folder: the token says it among its flags,
+// and is otherwise as it would be without it; without the storage class (0x40) the token says
+// neither, and one for the caller is EINVAL. As measured (macOS 27.2, a file of the home that is
+// there, a folder, one that is not there). Its meaning is not known; with a pid alone it was not
+// measured, and stops.
+const saidFlag = 0x4000
+
+// noUnlinkClass is the class field of a token for a folder of the data volume with the flag not
+// to be unlinked (SF_NOUNLINK), whatever the kernel's map says of its path: of the volume's root
+// (/System/Volumes/Data), /Users, /Applications, /Library, /private, /private/var,
+// /private/var/db, /private/var/folders and /usr/local, as measured (macOS 27.2), with the flag
+// alone, hidden too, or a firmlink's. The folders below /private/var/folders, in any case of its
+// letters, differ (1f of a user's T and C) by rules that were not found, and stop; so does a path
+// through the volume's own mount but its root that no firmlink names otherwise (one a firmlink
+// names, /System/Volumes/Data/Library, is its name, /Library, by then: see mergedPath). Folders
+// with the flag on other volumes (the run's own mounts, Preboot) or on an iPhone were not
+// measured, and stop.
+const noUnlinkClass = 2
+
+// noUnlinkFolder is whether a file is a folder of the data volume whose token's class is
+// noUnlinkClass, whole its path as absolute gives it.
+func noUnlinkFolder(whole string, info fileInfo) bool {
+	const firmlink, hidden = 0x800000, 0x8000 // SF_FIRMLINK, UF_HIDDEN
+	lower := strings.ToLower(whole)
+	return info.mode&syscall.S_IFMT == syscall.S_IFDIR && info.flags&flagNoUnlink != 0 && info.flags&^(flagNoUnlink|firmlink|hidden) == 0 &&
+		!strings.HasPrefix(lower, "/private/var/folders/") && !strings.HasPrefix(lower, strings.ToLower(dataMount)+"/")
+}
+
 // systemClassNumber is the class field of a token for a file of the system volume (see
 // firstClassNumber).
 const systemClassNumber = 3
@@ -311,11 +340,11 @@ func (p *Process) tokenTarget(pid uint64) (tokenFor, bool) {
 	return tokenFor{}, false
 }
 
-// tokenWhom is the token's fields of the process it is for: its flags, pid and version, or
-// nothing of a token for the caller.
-func tokenWhom(to tokenFor, forOne bool) string {
+// tokenWhom is the token's fields of the process it is for: its flags (with those it says
+// besides), pid and version, or nothing of a token for the caller.
+func tokenWhom(to tokenFor, forOne bool, said uint64) string {
 	if forOne {
-		return fmt.Sprintf("%08x;%08x;%08x", toProcess, to.pid, to.version)
+		return fmt.Sprintf("%08x;%08x;%08x", toProcess|said, to.pid, to.version)
 	}
 	return "00000000;00000000;00000000"
 }
@@ -378,6 +407,13 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	asWritten := flags&canonicalPath != 0
 	unclassed := flags&noStorageClass != 0
 	flags &^= canonicalPath | noStorageClass
+	said := flags & saidFlag
+	if said != 0 && flags&^saidFlag == toProcess && pid != 0 {
+		flags &^= saidFlag
+		if unclassed {
+			said = 0 // as measured: a token without the storage class says neither
+		}
+	}
 	byPid := flags&^0x10 == toPid
 	switch {
 	case class == 0, subject == 0:
@@ -389,6 +425,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	case flags == 4:
 		return -eNOTSUP
 	case byPid, flags == toProcess && pid == 0 && version == 0: // the second as measured (macOS 27.3)
+	case flags == saidFlag && pid == 0 && version == 0: // as measured, of a file there and one that is not
+		return -eINVAL
 	case flags == withVersion && version == 0, flags == toPid|1 && pid != 0 && version == 0:
 		return -eINVAL // as measured: half of the flags of a token by an audit token, and the flag 1 with a pid
 	case pid == 0 && (flags != 0 && flags != 0x10 || version != 0), pid != 0 && flags != toProcess:
@@ -471,12 +509,14 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if unclassed {
 			number = 0
 		}
-		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
 		p.write(buffer, str(token))
 		return 0
 	}
+	flagged := info.flags != 0 && there == "01" // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
 	switch {
-	case errno != 0, described != 0, info.flags != 0 && there == "01", t.root == nil: // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
+	case errno != 0, described != 0, t.root == nil, flagged && (t.dataOn == 0 || p.cache.Platform.Embedded() || !noUnlinkFolder(whole, info)):
+		p.note("  sandbox extension of %s: errno %d, described %d, of a root %v, flags %#x, mode %#o", path, errno, described, t.root != nil, info.flags, info.mode)
 		p.unimplemented("a sandbox extension for a file that is not the guest's own, or has flags: "+path, a)
 		return -eNOSYS
 	case under(whole, p.m.user.home+"/"+trash):
@@ -484,7 +524,11 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return -eNOSYS
 	}
 	number, numbered := 0, true
-	if !unclassed {
+	switch {
+	case unclassed:
+	case flagged:
+		number = noUnlinkClass
+	default:
 		number, numbered = p.storageClass(whole, of, a)
 	}
 	if !numbered {
@@ -501,7 +545,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	if buffer == 0 {
 		return -eFAULT
 	}
-	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
+	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
 	p.write(buffer, str(token))
 	return 0
 }
@@ -707,6 +751,7 @@ func heldAs(token string) tokenFields {
 			t.rest = strings.Join(slices.Delete(f, 4, 5), ";")
 		}
 	}
+	// limit(unmeasured): a token issued with the flag 0x4000 (saidFlag) is held under the same number as one without it of the same file, as the flags but prefixMatch are taken not to tell held tokens apart; whether a Mac's kernel holds them apart was not measured
 	t.flags &= prefixMatch
 	t.pid, t.version = 0, 0
 	return t

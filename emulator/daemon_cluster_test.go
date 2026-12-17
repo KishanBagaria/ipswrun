@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -96,6 +97,31 @@ func TestSandboxCheck0x13AndExtension0x10(t *testing.T) {
 		t0, t10 := p.cstr(buf0Addr), p.cstr(buf10Addr)
 		if t0 == "" || t0 != t10 {
 			t.Errorf("sandboxIssue tokens differ:\n  flags=0:    %q\n  flags=0x10: %q", t0, t10)
+		}
+
+		// The flag 0x4000 is said in a token for a process by its audit token, but not with the
+		// storage class left out, and is EINVAL of one for the caller (macOS 27.2).
+		issueTo := func(flags, dst uint64) int64 {
+			w := make([]byte, 56)
+			le.PutUint64(w[0:], classAddr)
+			le.PutUint64(w[16:], pathAddr)
+			le.PutUint64(w[24:], flags)
+			le.PutUint64(w[32:], dst)
+			le.PutUint64(w[40:], uint64(p.pid))
+			le.PutUint64(w[48:], uint64(p.version))
+			p.write(issueAddr, w)
+			return p.sandboxIssue([]uint64{0, 5, issueAddr})
+		}
+		if r := issue(saidFlag, buf0Addr); r != -eINVAL {
+			t.Errorf("sandboxIssue flags=0x4000 for the caller = %d, want %d", r, -eINVAL)
+		}
+		for _, c := range []struct {
+			flags uint64
+			said  string
+		}{{toProcess | saidFlag, ";00034000;"}, {toProcess | saidFlag | noStorageClass, ";00030000;"}} {
+			if r := issueTo(c.flags, buf0Addr); r != 0 || !strings.Contains(p.cstr(buf0Addr), c.said) {
+				t.Errorf("sandboxIssue flags=%#x = %d, %q, want 0 and a token with %s", c.flags, r, p.cstr(buf0Addr), c.said)
+			}
 		}
 	})
 }
@@ -696,4 +722,28 @@ func TestUDPMulticastOptionsAndDualStackBinds(t *testing.T) {
 			t.Errorf("UDP bind v6(5353,v6only,reuseport) = %d, want 0", r)
 		}
 	})
+}
+
+func TestNoUnlinkFolder(t *testing.T) {
+	dir := fileInfo{mode: 0o40755, flags: flagNoUnlink}
+	for _, c := range []struct {
+		whole string
+		info  fileInfo
+		want  bool
+	}{
+		{"/System/Volumes/Data", dir, true},
+		{"/Users", fileInfo{mode: 0o40755, flags: flagNoUnlink | 0x800000}, true},
+		{"/private", fileInfo{mode: 0o40755, flags: flagNoUnlink | 0x8000}, true},
+		{"/private/var/folders", dir, true},
+		{"/private/var/folders/dn", dir, false},                              // its folders' classes were not found
+		{"/private/var/Folders/dn", dir, false},                              // the same folders
+		{"/System/Volumes/Data/x", dir, false},                               // through the volume's own mount, no firmlink's name
+		{"/Users/demo", fileInfo{mode: 0o40755}, false},                      // no flag
+		{"/Library/x", fileInfo{mode: 0o100644, flags: flagNoUnlink}, false}, // not a folder
+		{"/Library", fileInfo{mode: 0o40755, flags: flagNoUnlink | flagRestricted}, false},
+	} {
+		if got := noUnlinkFolder(c.whole, c.info); got != c.want {
+			t.Errorf("noUnlinkFolder(%q, %#x) = %v, want %v", c.whole, c.info.flags, got, c.want)
+		}
+	}
 }

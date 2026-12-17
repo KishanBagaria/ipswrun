@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 815 sites across 136 files |
-| Structured `// limit(...)` annotations | 350 |
-| Source-comment epistemic caveats | 176 (76 source-only, 11 sip-off, 20 ios-unmeasured, 68 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 351 |
+| Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2438,6 +2438,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a generic token with the flag 4, taken by a process that has put a profile on, is EINVAL before nowhere for the number is looked at |
+| `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a token issued with the flag 0x4000 (saidFlag) is held under the same number as one without it of the same file, as the flags but prefixMatch are taken not to tell held tokens apart; whether a Mac's kernel holds them apart was not measured |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | kinds 4 to 6 are EPERM to a user's process with no entitlement, after the class, the name, the flags and the pid are looked at (macOS 27.3); which entitlement or user may have them is not known, so they stop |
 | `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |
 | `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
@@ -2571,7 +2572,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (20)</summary>
+<summary>Unmeasured on iOS (21)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2592,6 +2593,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/process.go`](emulator/process.go) | libxpc has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone too, where it was not measured. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | Folders with the flag on other volumes (the run's own mounts, Preboot) or on an iPhone were not measured, and stop. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <= 0xffffffff (EINVAL) and… |
 | [`emulator/terminals.go`](emulator/terminals.go) | PTY controllers share the clone node. Their device numbers distinguish the open instances. Replica ownership changes on grantpt. Majors 15 and 16 were measured on macOS 27.2.1 and were not measured on iOS. |
@@ -2608,7 +2610,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (68)</summary>
+<summary>Other unmeasured (69)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2660,6 +2662,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |
 | [`emulator/reclaim.go`](emulator/reclaim.go) | a gap in what is to be unmapped: the kernel raises a guard exception, which was not measured |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | A path with a link in it on that volume was not measured, and stops. |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | Its meaning is not known; with a pid alone it was not measured, and stops. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | SANDBOX_EXTENSION_CANONICAL: a path that is not the file's own as it is written is refused, of a link on the way (/tmp) and of a step up (/private/tmp/../tmp), as measured. One relative, or with a letter of another case, was not measured. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | Taken to be ESRCH too, and not measured: a pid no process has. |
 | [`emulator/spawn.go`](emulator/spawn.go) | Another thread that waits for what there is now no child to tell of is told so, as the source has it (the wait is begun again, and finds none): not measured. |

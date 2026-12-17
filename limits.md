@@ -210,7 +210,8 @@ iOS lacks the display and GPU drivers needed by SpringBoard and backboardd. macO
 | Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |
 | Preview, Safari, App Store | Missing `com.apple.ContainerMigrationService`, missing cryptex app, and connection failure respectively. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
-| System Settings | About omits the chip. |
+| System Settings | About omits the chip. The search finds no pane (Appearance, Displays, About). |
+| TextEdit | Saving (from [`tests/gui/apps.sh`](tests/gui/apps.sh)): the save panel comes up, but the save ends with "couldn't be saved in the folder Documents"; the panel's service is refused a sandbox extension for `/System/Volumes/Data`, which a Mac grants (class 02, as of `/Users`): here that folder and `/Users` are taken to be the system volume's (stat says its device, and the flag 0x80000 of the first), not the data volume's root and its folder. A name typed into the panel is not taken. |
 
 ## Out of reach under the current rules
 
