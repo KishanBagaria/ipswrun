@@ -125,6 +125,94 @@ type service struct {
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
 }
 
+// registerName is bootstrap_register by an agent of a user's: as measured of agents of ours in
+// gui/501 (macOS 27.2), launchd keeps a right to send to the port (the agent's own receive
+// right is not told there are no senders when it lets its own send right go), as a service of
+// the user's domain by that name, which the agent and any other process then find, and which
+// launchctl lists as unmanaged (TextInputSwitcher gives com.apple.tiswitcher.fromuiserver so).
+// The name is the agent's while its port lives (see heldName): asked again by it, with that port
+// or another, launchd says the name is taken (1101); by another agent, while a process that
+// checked the name in lives, or of a name a plist of launchd's has, that it may not be had
+// (1100); once the holder's port is gone, another has it. A dead name is no right to give (17).
+// A right to receive or to send once, as libxpc carries one (xpc_mach_recv_create,
+// xpc_mach_send_once_create), is not taken: launchd says there is no such service (1102), lets
+// the right go, and keeps no name. libxpc carries a right to send as made, copied or moved alike
+// (all answered 0), and will not carry another kind of right as one to send.
+func (m *Machine) registerName(p *Process, msg message, raw []byte, request, reply *xpcDictionary) bool {
+	name, right := request.string("name"), request.port("port")
+	if right == 0 {
+		p.unimplemented("bootstrap_register of no port by an agent: launchd took it and kept the name after the agent ended, which is not done here", nil)
+		return false
+	}
+	kind, _ := request.values["port"].(xpcPort)
+	disposition := xpcDisposition(msg.bits, raw, right, copySend)
+	if kind.kind == xpcSend && disposition != copySend && disposition != makeSend && disposition != moveSend {
+		p.unimplemented(fmt.Sprintf("bootstrap_register of a right to send carried by disposition %d, which libxpc does not make", disposition), nil)
+		return false
+	}
+	c := p.takeIn(right, disposition)
+	held := m.heldName(name, true)
+	switch {
+	case kind.kind != xpcSend:
+		reply.set("error", int64(unknownService))
+	case c.port == nil || c.port.dead:
+		reply.set("error", int64(17))
+	case held != nil && held.holder == p:
+		// limit(unmeasured): bootstrap_register by an agent of a name it checked in (not registered) is answered as one it registered (1101)
+		reply.set("error", int64(1101))
+	case m.userServices[name] != nil || m.services[name] != nil || m.plistHas(name):
+		reply.set("error", int64(1100))
+	default:
+		m.userServices[name] = &service{port: c.port, holder: p, active: true}
+		return true
+	}
+	discard(machMessage{rights: []carried{c}})
+	return true
+}
+
+// heldName is the service of a name that no plist has and that a process holds, by
+// bootstrap_register of an agent's or bootstrap_check_in, of the user's domain (user) or the
+// system's, the user's first. As measured of agents of ours in gui/501, of their children and of
+// a user's programs over ssh (macOS 27.2): the name is the first holder's while its port lives,
+// whichever way it was had and whichever of them asks after it; once the port is gone the name
+// is free, and a look-up finds none (1102) (see liveService).
+func (m *Machine) heldName(name string, user bool) *service {
+	domains := []map[string]*service{m.services}
+	if user {
+		domains = []map[string]*service{m.userServices, m.services}
+	}
+	for _, domain := range domains {
+		if s := liveService(domain, name); s != nil && s.holder != nil && s.provider == nil {
+			return s
+		}
+	}
+	return nil
+}
+
+// liveService is the service of the name in domain, but none of a name a process held (see
+// heldName) whose port is gone: that is forgotten, and launchd's right to send to the port let go.
+func liveService(domain map[string]*service, name string) *service {
+	s := domain[name]
+	if s == nil || s.holder == nil || s.provider != nil || s.port == nil || !s.port.dead {
+		return s
+	}
+	release(s.port)
+	delete(domain, name)
+	return nil
+}
+
+// plistHas is whether a plist of the build's launchd has a Mach service by the name.
+func (m *Machine) plistHas(name string) bool {
+	if m.cfg.ServiceOwner == nil {
+		return false
+	}
+	owner, err := m.cfg.ServiceOwner(name)
+	if err != nil {
+		stopf("looking for the build's provider of %s: %v", name, err)
+	}
+	return owner != NoJobs
+}
+
 // Launchd retains a send right to a registered Mach service. On macOS
 // 27.2.1 both ordinary and non-launching XPC listeners received queue
 // limit six, even without a preceding lookup (serviceport.c).
@@ -539,8 +627,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			// limit(unmeasured): an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one
 			c := p.appClient
 			reply.set("creator", p.auditToken(c.uid, c.gid, c.pid, c.version, c.auditSessionOf()))
+		case p.plist.Agent:
+			// A user's agent that a client's look-up started is told 125, of its pid's domain
+			// and of the one it is in, and xpc_copy_bootstrap gives none (measured of a plist
+			// agent of ours in gui/501, macOS 27.2).
+			// limit(unmeasured): a framework's service bundle of the user's (CursorUIViewService) is told 125 as a plist agent is; what launchd tells one was not measured
+			reply.set("error", int64(125))
 		default:
-			p.unimplemented("launchd 711 (what a service was started with) of "+p.plist.Label+", which is no service of an app's own: not measured", nil)
+			p.unimplemented("launchd 711 (what a service was started with) of "+p.plist.Label+", which is no service of an app's own nor a user's agent: not measured", nil)
 			return false
 		}
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
@@ -560,6 +654,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// The process that then looks the name up is told there is none (1102), which is what
 		// a lookup of a name nobody provides says here; whether another process finds it was
 		// not measured, and none does.
+		// Of an agent of a user's it is otherwise (see registerName).
+		if p.plist != nil && p.plist.Agent && !p.cache.Platform.Embedded() {
+			if !m.registerName(p, msg, raw, request, reply) {
+				return false
+			}
+			break
+		}
 		if p.bootstrapNames[request.string("name")] {
 			reply.set("error", int64(1103))
 		} else {
@@ -1430,6 +1531,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// right each time, without activating the registered endpoint.
 		p.detachedServicePort(reply)
 		bare = true
+	case routine == routineCheckInMach && p.plist != nil && p.plist.Agent && !p.cache.Platform.Embedded() && (s == nil || s.provider == nil) && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "" && !m.plistHas(request.string("name")):
+		if !m.checkInByAgent(p, request.string("name"), s, reply) {
+			return false
+		}
+		bare = true // as of a program's (see checkInUnstarted)
 	case routine == routineCheckInMach && (s == nil || s.provider != p) && !m.job(p) && p.plist == nil && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "":
 		if !m.checkInUnstarted(p, request.string("name"), s, reply) {
 			return false
@@ -1564,17 +1670,12 @@ func (p *Process) detachedServicePort(reply *xpcDictionary) *port {
 // A program that has put a sandbox profile on is refused (1100) any name its profile does not
 // let it register (mach-register), as measured in the virtual machine with profiles that deny
 // it, allow it and allow one name. The filter here is global-name (tests/kernel/system/sandboxregister.c).
+//
+// A name an agent of the user's holds (see heldName) is refused (1100) to a program of the user's
+// domain while its port lives, as measured of an agent's child and of a user's program over ssh.
 func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *xpcDictionary) bool {
-	if p.extensions != nil {
-		allowed, err := p.machRegister(name)
-		if err != nil {
-			p.unimplemented("sandbox mach-register for "+name+": "+err.Error(), nil)
-			return false
-		}
-		if !allowed {
-			reply.set("error", int64(1100))
-			return true
-		}
+	if allowed, ok := p.mayRegister(name, reply); !allowed {
+		return ok
 	}
 	owner := NoJobs
 	switch {
@@ -1596,22 +1697,66 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 	case Daemons, QuietAgents:
 		p.detachedServicePort(reply)
 	default:
-		if s != nil && s.holder != nil && !s.port.dead {
-			if s.holder == p {
-				reply.set("error", int64(1103))
-			} else {
-				reply.set("error", int64(1100))
-			}
-			return true
-		}
-		if s != nil && s.port != nil && !s.port.dead {
-			// A name the run was given for a guest to provide, which is not this one.
-			p.unimplemented("a check-in of the service "+name+", which is another guest's", nil)
-			return false
-		}
-		m.services[name] = &service{port: p.detachedServicePort(reply), holder: p}
+		return m.checkInHeld(p, name, s, m.services, p.inUserDomain(), reply)
 	}
 	return true
+}
+
+// checkInHeld is bootstrap_check_in of a name no plist has, by a process that is not its job: the
+// name is the process's own, in domain, unless another holds it (1100) or the process itself
+// does (1103); see heldName. user is whether the user's names are seen.
+func (m *Machine) checkInHeld(p *Process, name string, s *service, domain map[string]*service, user bool, reply *xpcDictionary) bool {
+	h := m.heldName(name, user)
+	if h == nil && s != nil && s.holder != nil && s.port != nil && !s.port.dead {
+		h = s // one of an instance's (see instanceService)
+	}
+	if h != nil {
+		if h.holder == p {
+			reply.set("error", int64(1103))
+		} else {
+			reply.set("error", int64(1100))
+		}
+		return true
+	}
+	if s != nil && s.holder == nil && s.port != nil && !s.port.dead {
+		// A name the run was given for a guest to provide, which is not this one.
+		p.unimplemented("a check-in of the service "+name+", which is another guest's", nil)
+		return false
+	}
+	domain[name] = &service{port: p.detachedServicePort(reply), holder: p}
+	return true
+}
+
+// checkInByAgent is bootstrap_check_in (routine 206) by an agent of a user's of a name no plist
+// has: as measured of agents of ours in gui/501 (macOS 27.2), the name becomes the agent's,
+// which it and every other process then find, as a program's does (see checkInUnstarted); the
+// agent asking again is told it is active (1103), as it is of a name it registered; another
+// agent, an agent's child or a user's program over ssh is refused (1100) while its port lives,
+// and has it once it is gone.
+// limit(unmeasured): the port an agent is given for a name no plist has is taken to have a queue of two, as a program's has
+func (m *Machine) checkInByAgent(p *Process, name string, s *service, reply *xpcDictionary) bool {
+	if allowed, ok := p.mayRegister(name, reply); !allowed {
+		return ok
+	}
+	return m.checkInHeld(p, name, s, m.userServices, true, reply)
+}
+
+// mayRegister is whether a sandbox profile the process put on lets it register the name
+// (mach-register); a name it does not is refused (1100), as measured (see checkInUnstarted). ok
+// is false where the profile could not be read.
+func (p *Process) mayRegister(name string, reply *xpcDictionary) (allowed, ok bool) {
+	if p.extensions == nil {
+		return true, true
+	}
+	allowed, err := p.machRegister(name)
+	if err != nil {
+		p.unimplemented("sandbox mach-register for "+name+": "+err.Error(), nil)
+		return false, false
+	}
+	if !allowed {
+		reply.set("error", int64(1100))
+	}
+	return allowed, true
 }
 
 // launchdCheckIn is launch_msg, by which a daemon checked in with launchd before XPC and some
@@ -1988,12 +2133,14 @@ func (m *Machine) userDomain(p *Process, request *xpcDictionary) bool {
 }
 
 // serviceIn is what launchd has of a name: the user's if it is looked for there and the user
-// has one, or the system's.
+// has one, or the system's; a name held there whose port is gone is none (see liveService).
 func (m *Machine) serviceIn(name string, user bool) *service {
-	if s := m.userServices[name]; s != nil && user {
-		return s
+	if user {
+		if s := liveService(m.userServices, name); s != nil {
+			return s
+		}
 	}
-	return m.services[name]
+	return liveService(m.services, name)
 }
 
 // everyService is each service launchd has, the system's, the user's and those of each

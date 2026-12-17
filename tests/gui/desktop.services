@@ -67,6 +67,9 @@ tsm.uiserver
 # The text cursor's input view, a remote view the field being typed into makes: without it, a
 # remote view's text field (the save panel's) takes no keys but key equivalents.
 TextInputUI.xpc.CursorUIViewService
+# The input source switcher, which TextInputMenuAgent starts and which gives the cursor's view
+# com.apple.tiswitcher.fromuiserver.
+inputswitcher.*
 ViewBridgeAuxiliary
 hiservices-xpcservice
 controlcenter
