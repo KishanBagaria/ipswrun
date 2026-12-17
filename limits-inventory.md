@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 815 sites across 136 files |
-| Structured `// limit(...)` annotations | 353 |
+| Structured `// limit(...)` annotations | 355 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2342,6 +2342,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ip6_raw_ctloutput, from xnu's source (only root can set it): any even |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
+| `unmeasured` | [`emulator/jobenv.go`](emulator/jobenv.go) | a job of a user the local directory has no record of (the run's own, when there is no data volume) is given the run's home and temporary folder. |
+| `unmeasured` | [`emulator/jobenv.go`](emulator/jobenv.go) | an iPhone's jobs are given the run's home and temporary folder whoever they run as; what launchd gives them was not measured. |
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Before Darwin 23 mach_host.defs takes host_priv_t for both calls, without the redacted host_t fallback. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |

@@ -146,6 +146,7 @@ type Machine struct {
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
 	socketEnv            map[string]string                 // inherited Aqua socket paths
+	accounts             accounts                          // the local directory's users as last read (see accountOf)
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by domain, label and socket name (see launchdsockets.go)
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
 	tcpProbes            map[*socket]bool                  // blocked TCP senders whose receivers shut down
@@ -792,6 +793,15 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
 	p.groups = g.Groups
+	env, err := p.jobUserEnv(g.Env, g.Job)
+	if err != nil {
+		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
+		if mainSlot {
+			m.hasMain = false
+		}
+		p.Close()
+		return nil, err
+	}
 	if dir := g.Dir; dir != "" {
 		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
 			dir = m.user.home + "/" + rest
@@ -911,7 +921,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Job != nil && g.Job.Program == g.Executable && len(g.Job.Arguments) > 0 {
 		argv0 = g.Job.Arguments[0]
 	}
-	err = p.load(append([]string{argv0}, g.Args...), p.socketEnvironment(g.Env), false)
+	err = p.load(append([]string{argv0}, g.Args...), p.socketEnvironment(env), false)
 	if err != nil && mainSlot {
 		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
 		m.hasMain = false
