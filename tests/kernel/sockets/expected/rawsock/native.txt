@@ -17,6 +17,16 @@ raw inet6 58: Operation not permitted
 raw inet6 59: Operation not permitted
 raw inet6 60: Operation not supported on socket
 raw inet6 253: Operation not permitted
+net.inet.ip.ttl: ok 64, with a number after it: Is a directory
+net.inet6.ip6.hlim: ok 64, with a number after it: Is a directory
+icmp6 filter of 0 bytes: ok
+icmp6 filter of 8 bytes: Message too long
+icmp6 filter of 32 bytes: ok
+icmp6 filter of 33 bytes: Message too long
+  asked with room for 0: ok, 0
+  asked with room for 8: ok, 8
+  asked with room for 40: ok, 32
+  of an icmp socket: Invalid argument, asked: Invalid argument
 udp to a closed port: ok
 icmp datagram socket: 56 bytes, header 45 tos 0 len 36 off 0 ttl 64 p 1 sum 0000 127.0.0.1 > 127.0.0.1
   icmp type 3 code 3 sum bad, next mtu 0

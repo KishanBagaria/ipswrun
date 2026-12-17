@@ -3647,7 +3647,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		// By its numbers a name is asked only of one that was given by name: the numbers in
 		// sysctlMIBs are the old ones, some of which a Mac now calls something else.
 		s = sysctlMIBs[[2]int32{mib[0], mib[1]}]
-	case about != 1 && len(mib) == 4 && sysctlNetMIBs[[4]int32(mib)] != "":
+	case about != 1 && len(mib) >= 4 && sysctlNetMIBs[[4]int32(mib)] != "": // with more after it, EISDIR (measured)
 		s, named = sysctlNetMIBs[[4]int32(mib)], 4
 	default:
 		p.note("  sysctl mib ENOENT %v", asked)

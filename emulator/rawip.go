@@ -158,7 +158,7 @@ func (p *Process) ripInput6(next byte, src, dst [16]byte, payload []byte, hops, 
 			continue
 		case ic.connected && [16]byte(ic.distant[8:24]) != src:
 			continue
-		case next != protoICMPv6 && ic.cksum >= 0 && inetSum(pseudo6(src, dst, next, len(payload)), payload) != 0:
+		case next != protoICMPv6 && ic.cksum != -1 && inetSum(pseudo6(src, dst, next, len(payload)), payload) != 0:
 			continue // a socket told to have a checksum at a place has what does not sum there dropped
 		}
 		taken = true
@@ -215,7 +215,9 @@ func (p *Process) loopbackInput4(pkt []byte) {
 			binary.BigEndian.PutUint16(reply[4:], uint16(randomBits(16)*uint32(1-reply[6]>>6)))
 			copy(reply[12:16], pkt[16:20])
 			copy(reply[16:20], pkt[12:16])
-			p.ripInput4(asReceived4(reply))
+			if p.answerHome4(reply) {
+				p.ripInput4(asReceived4(reply))
+			}
 			return
 		case 3, 4, 5, 11, 12:
 			p.unimplemented(fmt.Sprintf("an ICMP error (type %d) to the machine itself, which its kernel hands to the protocol it quotes", body[0]), nil)
@@ -291,7 +293,24 @@ func (p *Process) icmpUnreachable4(pkt []byte, code byte) {
 	binary.BigEndian.PutUint16(out[4:], uint16(randomBits(16)))
 	copy(out[12:16], pkt[16:20])
 	copy(out[16:20], pkt[12:16])
-	p.ripInput4(append(out, icmp...))
+	if p.answerHome4(out) {
+		p.ripInput4(append(out, icmp...))
+	}
+}
+
+// answerHome4 is whether the kernel's answer to what came by loopback comes back to the machine:
+// to 127.0.0.1 it does. A header a raw socket wrote (IP_HDRINCL) can say it came from elsewhere,
+// and the answer goes there: without --network there is no route but the loopback's, and it is
+// dropped (to another address of 127/8, lo0 brings it back to a machine that is not it and does
+// not forward it, and drops it too); with it, the run stops.
+// limit(unmeasured): what becomes of such an answer is from xnu's source (ip_output, ip_input), as
+// only root can write a header.
+func (p *Process) answerHome4(answer []byte) bool {
+	to := [4]byte(answer[16:20])
+	if to != loopback4 && to[0] != 127 && p.m.cfg.Network {
+		p.unimplemented("the kernel's answer to a packet whose header a raw socket wrote, to another host", nil)
+	}
+	return to == loopback4
 }
 
 // header6 is an IPv6 header of a packet of so much payload.
@@ -443,10 +462,12 @@ func (p *Process) rawSend6(ic *icmp, data []byte, hops, class uint32) int64 {
 	switch {
 	case ic.proto == protoICMPv6:
 		off = 2
-	case ic.cksum >= 0:
+	case ic.cksum != -1:
 		off = int(ic.cksum)
 	}
-	if off >= 0 && len(data) < off+1 {
+	// rip6_output compares the length with the place and one as unsigned, which no length is
+	// past for a negative place.
+	if ic.cksum < -1 || off >= 0 && len(data) < off+1 {
 		return -eINVAL
 	}
 	if off >= 0 && len(data) < off+2 {

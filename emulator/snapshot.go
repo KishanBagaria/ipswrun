@@ -5937,10 +5937,14 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, pgid: ic.PGID,
 				raw: ic.Raw, proto: ic.Proto, cksum: ic.CksumAt - 1, flow: ic.Flow,
 			}
-			if pr := s.proto.(*icmp); !ic.Raw && ic.Proto == 0 && ic.Six {
-				pr.proto = protoICMPv6
-			} else if !ic.Raw && ic.Proto == 0 {
+			if pr := s.proto.(*icmp); !ic.Raw && ic.Proto == 0 { // of a snapshot from before raw sockets
 				pr.proto = protoICMP
+				if ic.Six {
+					pr.proto = protoICMPv6
+				}
+				if _, ok := pr.kept[[2]uint64{levelSix, 4}]; !ok && pr.kept != nil {
+					pr.kept[[2]uint64{levelSix, 4}] = 0xFFFFFFFF // IPV6_UNICAST_HOPS, not kept then: the kernel's
+				}
 			}
 			d.m.rips = append(d.m.rips, s)
 		}

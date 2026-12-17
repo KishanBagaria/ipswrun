@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 static uint16_t sum(const void *buf, size_t len, uint32_t s) {
@@ -201,6 +202,43 @@ static void closed6(void) {
 	close(d), close(u);
 }
 
+// How far a packet goes, as traceroute and traceroute6 ask it (by its numbers), and with more
+// numbers after it.
+static void sysctls(void) {
+	int mibs[][5] = {{4, 2, 0, 3, 0}, {4, 30, 41, 3, 7}};
+	const char *names[] = {"net.inet.ip.ttl", "net.inet6.ip6.hlim"};
+	for (int i = 0; i < 2; i++) {
+		int v = 0;
+		size_t l = sizeof(v);
+		int r = sysctl(mibs[i], 4, &v, &l, NULL, 0);
+		printf("%s: %s %d", names[i], said(r), v);
+		l = sizeof(v);
+		printf(", with a number after it: %s\n", said(sysctl(mibs[i], 5, &v, &l, NULL, 0)));
+	}
+}
+
+// ICMP6_FILTER of an ICMPv6 datagram socket: of no length (letting all through) or its own; and
+// what an ICMP one says of it.
+static void filters(void) {
+	int s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6), s4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+	struct icmp6_filter f;
+	ICMP6_FILTER_SETBLOCKALL(&f);
+	int lens[] = {0, 8, 32, 33};
+	for (int i = 0; i < 4; i++)
+		printf("icmp6 filter of %d bytes: %s\n", lens[i], said(setsockopt(s, IPPROTO_ICMPV6, ICMP6_FILTER, &f, lens[i])));
+	int gets[] = {0, 8, 40};
+	for (int i = 0; i < 3; i++) {
+		char b[64];
+		socklen_t l = gets[i];
+		int r = getsockopt(s, IPPROTO_ICMPV6, ICMP6_FILTER, b, &l);
+		printf("  asked with room for %d: %s, %u\n", gets[i], said(r), l);
+	}
+	socklen_t l = sizeof(f);
+	printf("  of an icmp socket: %s, asked: %s\n", said(setsockopt(s4, IPPROTO_ICMPV6, ICMP6_FILTER, &f, sizeof(f))),
+	       said(getsockopt(s4, IPPROTO_ICMPV6, ICMP6_FILTER, &f, &l)));
+	close(s), close(s4);
+}
+
 static int intopt(int s, int level, int name) {
 	int v = -99;
 	socklen_t l = sizeof(v);
@@ -224,12 +262,18 @@ static void options(void) {
 		int b = setsockopt(u6, IPPROTO_IPV6, IPV6_CHECKSUM, &vals[i], sizeof(int));
 		printf("  checksum %d: icmp6 %s, udp6 %s, then %d\n", vals[i], as, said(b), intopt(u6, IPPROTO_IPV6, IPV6_CHECKSUM));
 	}
+	int minus2 = -2;
+	printf("  checksum -2: udp6 %s, then %d", said(setsockopt(u6, IPPROTO_IPV6, IPV6_CHECKSUM, &minus2, sizeof(int))),
+	       intopt(u6, IPPROTO_IPV6, IPV6_CHECKSUM));
+	struct sockaddr_in6 lo = to6(0);
+	printf(", a send with it: %s\n", said(sendto(u6, "abcdefgh", 8, 0, (struct sockaddr *)&lo, sizeof(lo))));
 	short two = 2;
 	printf("  checksum of two bytes: %s\n", said(setsockopt(u6, IPPROTO_IPV6, IPV6_CHECKSUM, &two, sizeof(two))));
 	struct icmp6_filter f;
 	ICMP6_FILTER_SETBLOCKALL(&f);
-	printf("  icmp6 filter: %s, of 8 bytes: %s\n", said(setsockopt(i6, IPPROTO_ICMPV6, ICMP6_FILTER, &f, sizeof(f))),
-	       said(setsockopt(i6, IPPROTO_ICMPV6, ICMP6_FILTER, &f, 8)));
+	printf("  icmp6 filter: %s, of 8 bytes: %s, of a udp6 socket: %s\n",
+	       said(setsockopt(i6, IPPROTO_ICMPV6, ICMP6_FILTER, &f, sizeof(f))), said(setsockopt(i6, IPPROTO_ICMPV6, ICMP6_FILTER, &f, 8)),
+	       said(setsockopt(u6, IPPROTO_ICMPV6, ICMP6_FILTER, &f, sizeof(f))));
 	close(i6), close(u6);
 }
 
@@ -294,6 +338,27 @@ static void ownproto4(void) {
 }
 
 // ping's way: an echo request on a raw ICMP socket is answered by the kernel with its own ttl.
+// An echo request whose header says it came from another host is answered there, beyond a
+// machine with no route but the loopback's: nothing comes back.
+static void elsewhere(void) {
+	int snd = socket(AF_INET, SOCK_RAW, IPPROTO_RAW), r = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), on = 1;
+	setsockopt(snd, IPPROTO_IP, IP_HDRINCL, &on, sizeof(on));
+	uint8_t p[28] = {0x45, 0, 28, 0, 0, 0, 0, 0, 64, IPPROTO_ICMP, 0, 0, 192, 0, 2, 1, 127, 0, 0, 1, ICMP_ECHO, 0, 0, 0, 0x43, 0x43, 0, 1};
+	uint16_t s = sum(p + 20, 8, 0);
+	p[22] = s >> 8, p[23] = s;
+	struct sockaddr_in a = to4(0);
+	printf("echo from 192.0.2.1: %zd\n", sendto(snd, p, sizeof(p), 0, (struct sockaddr *)&a, sizeof(a)));
+	struct pollfd w = {.fd = r, .events = POLLIN};
+	int any = 0;
+	while (poll(&w, 1, 500) == 1) {
+		uint8_t b[256];
+		ssize_t n = recv(r, b, sizeof(b), 0);
+		any |= n >= 28 && b[20] == ICMP_ECHOREPLY && b[24] == 0x43;
+	}
+	printf("  reply: %s\n", any ? "came" : "none");
+	close(snd), close(r);
+}
+
 static void echo4(void) {
 	int r = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), ttl = 3;
 	setsockopt(r, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
@@ -366,6 +431,8 @@ static void six(void) {
 int main(void) {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	creation();
+	sysctls();
+	filters();
 	closed4();
 	closed6();
 	if (getuid() != 0)
@@ -374,6 +441,7 @@ int main(void) {
 	hdrincl();
 	ownproto4();
 	echo4();
+	elsewhere();
 	six();
 	return 0;
 }

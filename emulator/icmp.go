@@ -82,8 +82,12 @@ func (p *Process) icmpSocket(six, raw bool, proto byte) int64 {
 	return int64(p.newFD(newSocketFD(s, readWrite)))
 }
 
-func (p *Process) icmpStops(_ *socket, what string, a []uint64) bool {
-	p.unimplemented(what+" of an ICMP datagram socket, which was not measured", a)
+func (p *Process) icmpStops(s *socket, what string, a []uint64) bool {
+	if s != nil && s.icmpProto().raw {
+		p.unimplemented(what+" of a raw Internet socket", a)
+	} else {
+		p.unimplemented(what+" of an ICMP datagram socket, which was not measured", a)
+	}
 	return true
 }
 
@@ -336,7 +340,7 @@ func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
 		if !p.m.cfg.Network {
 			return -eNETUNREACH
 		}
-		return p.icmpOutboundConnect(s, dst)
+		return p.icmpConnectOut(s, dst)
 	}
 	if dst[1] != domainSix {
 		return -eAFNOSUPPORT
@@ -351,6 +355,17 @@ func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
 	}
 	if !p.m.cfg.Network {
 		return -eHOSTUNREACH
+	}
+	return p.icmpConnectOut(s, dst)
+}
+
+// icmpConnectOut connects a socket to a host beyond the machine: an ICMP datagram socket through
+// one of the host's, and a raw socket not at all, as what it sends there would need root on the
+// host.
+func (p *Process) icmpConnectOut(s *socket, dst []byte) int64 {
+	if s.icmpProto().raw {
+		p.icmpStops(s, "a connect beyond the machine, where only root's sockets on the host could send", nil)
+		return -eNOSYS
 	}
 	return p.icmpOutboundConnect(s, dst)
 }
@@ -472,7 +487,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 		case !loopback && !p.m.cfg.Network:
 			return -eNETUNREACH
 		case !loopback:
-			p.icmpStops(s, "a raw packet beyond the machine, which only root can send from the host", nil)
+			p.icmpStops(s, "a send beyond the machine, where only root's sockets on the host could send", nil)
 			return -eNOSYS
 		case ic.six:
 			return p.rawSend6(ic, data, hops, class)
@@ -716,7 +731,9 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 			}
 			return le32(uint32(ic.cksum)), 0, true
 		}
-	case a[1] == protoICMPv6 && a[2] == optionICMP6Filter && ic.six:
+	case a[1] == protoICMPv6 && a[2] == optionICMP6Filter && !ic.six:
+		return nil, -eINVAL, true // rip_ctloutput: not its level (measured)
+	case a[1] == protoICMPv6 && a[2] == optionICMP6Filter:
 		b := make([]byte, 32)
 		for i, w := range ic.filter6 {
 			le.PutUint32(b[i*4:], w)
@@ -747,20 +764,17 @@ func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		return 0
 	}
 	if ic.raw && ic.six && a[1] == levelSix && a[2] == optionIPv6Checksum {
-		// ip6_raw_ctloutput, from xnu's source (only root can measure it): an even place, and for
-		// ICMPv6 only where its checksum already is.
-		value := int32(-1)
-		if a[4] == 4 {
-			value = int32(p.u32(a[3]))
-		}
-		switch {
-		case a[4] != 4, value%2 != 0, ic.proto == protoICMPv6 && value != 2:
+		// limit(unmeasured): ip6_raw_ctloutput, from xnu's source (only root can set it): any even
+		// place, a negative one too, and for ICMPv6 only where its checksum already is. -1, odd in C
+		// as in Go, is refused, so none can be set back (unlike FreeBSD, whose test lets -1 through).
+		if a[4] != 4 {
 			return -eINVAL
-		case ic.proto == protoICMPv6:
-		case value < 0:
-			p.icmpStops(s, "IPV6_CHECKSUM of a place before the payload", a)
-			return -eNOSYS
-		default:
+		}
+		value := int32(p.u32(a[3]))
+		switch {
+		case value%2 != 0, ic.proto == protoICMPv6 && value != 2:
+			return -eINVAL
+		case ic.proto != protoICMPv6:
 			ic.cksum = value
 		}
 		return 0
