@@ -3893,7 +3893,8 @@ func (k *kextHost) formatEAN(ean uint64) {
 //
 // limit(unmeasured): that a restore has the keystore make its keys by the user client's call to obliterate the D key is taken from the keystore's code and mobile_obliterator's entitlement; a restore was not watched.
 func (k *kextHost) restoreKeys() {
-	if !k.keysPending || k.keyStore == 0 {
+	keyStore := k.drivers["AppleKeyStore"]
+	if !k.keysPending || keyStore == 0 {
 		return
 	}
 	k.keysPending = false
@@ -3903,7 +3904,7 @@ func (k *kextHost) restoreKeys() {
 	}
 	saved := k.saveRegs()
 	defer k.restoreRegs(saved)
-	k.call(setEnv, k.keyStore, 1)
+	k.call(setEnv, keyStore, 1)
 }
 
 func kpiWaitForService(k *kextHost) {

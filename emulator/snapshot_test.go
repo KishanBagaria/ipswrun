@@ -817,6 +817,8 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				// The device tree as the boot loader handed it, which drivers are matched by and
 				// find their registers in (the clocks, attachRTCs).
 				m.ioRoot, _, _ = clockTree()
+				// The EAN was formatted, and the keystore is yet to make the machine's keys.
+				k.keysPending = true
 			})
 
 			var snap *Snapshot
@@ -863,6 +865,10 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k2 := m2.kext
 				if k2 == nil {
 					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				if !k2.keysPending {
+					kvErr = fmt.Errorf("restored kernel forgot that the keystore is to make the machine's keys")
 					return
 				}
 				if base, err := clockAt(m2.device(), "ARM,pl031"); err != nil || base != 0x20050000 {
