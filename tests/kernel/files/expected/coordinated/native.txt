@@ -1,0 +1,5 @@
+a replacement folder: done
+  named for the program, in TemporaryItems: yes
+written atomically: done
+written under coordination: done
+  there after: yes

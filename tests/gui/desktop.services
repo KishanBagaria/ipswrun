@@ -13,6 +13,8 @@ CoreServices.coreservicesd
 DiskArbitration.diskarbitrationd
 PowerManagement.control
 FSEvents
+# NSFileCoordinator's daemon, without which a coordinated write fails (Cocoa error 512) and an app's save with it.
+FileCoordination
 cfprefsd.*
 distributed_notifications*
 runningboard
