@@ -383,6 +383,7 @@ type snapFD struct {
 type snapShared struct {
 	TrackReferences                 bool
 	References                      map[uint64]bool
+	Reusable                        map[uint64]bool // pages MADV_FREE_REUSABLE made reusable for every mapping
 	ShmName                         string
 	NamedEntry                      bool
 	OwnerID, LedgerTag, Volatility  uint32
@@ -3923,6 +3924,7 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
 		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: e.sharedPages(s), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized, ShmName: s.shmName}
+		out[id-1].Reusable = maps.Clone(s.reusable)
 		if s.references != nil {
 			out[id-1].TrackReferences = true
 			out[id-1].References = maps.Clone(s.references)
@@ -4813,7 +4815,7 @@ func (d *snapDecoder) decode() error {
 			s.references = make(map[uint64]bool, len(sh.References))
 			maps.Copy(s.references, sh.References)
 		}
-		s.shmName = sh.ShmName
+		s.shmName, s.reusable = sh.ShmName, maps.Clone(sh.Reusable)
 		s.refs, s.mode, s.uid, s.gid, s.sized = sh.Refs, sh.Mode, sh.UID, sh.GID, sh.Sized
 		d.shareds[sh.ID] = s
 	}

@@ -1,0 +1,36 @@
+page 16384
+memory entry, tag 2, mapped again
+  can reuse 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 2
+  reusable 0: internal -8 reusable +8 footprint -8; 1234 and 1234; tag 2
+  reusable again 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 2
+  can reuse 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 2
+  reuse 0: internal +8 reusable -8 footprint +8; 1234 and 1234; tag 2
+  reuse again 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 2
+memory entry, tag 3, mapped again
+  can reuse 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 3
+  reusable 0: internal -8 reusable +8 footprint -8; 1234 and 1234; tag 8
+  reusable again 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 8
+  can reuse 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 8
+  reuse 0: internal +8 reusable -8 footprint +8; 1234 and 1234; tag 9
+  reuse again 0: internal +0 reusable +0 footprint +0; 1234 and 1234; tag 9
+memory entry, its mapping gone
+  reusable 0: internal -4 reusable +4 footprint -4; 1234; tag 2
+  reuse 0: internal +4 reusable -4 footprint +4; 1234; tag 2
+memory entry, its port gone too
+  reusable 0: internal -4 reusable +4 footprint -4; 1234; tag 2
+  mapped and touched: internal +0 reusable +4 footprint +0
+  reuse 0: internal +8 reusable -8 footprint +8; 1234 and 1234; tag 2
+vm_remap
+  reusable 0: internal -8 reusable +8 footprint -8; 1234 and 1234; tag 2
+  reuse 0: internal +8 reusable -8 footprint +8; 1234 and 1234; tag 2
+VM_INHERIT_SHARE, tag 0, a child has it
+  reusable 0: internal -4 reusable +4 footprint -4; 1234; tag 0
+  child: internal -4 reusable +4 footprint -4
+  reuse 0: internal +4 reusable -4 footprint +4; 1234; tag 0
+  child: internal +4 reusable -4 footprint +4
+private file mapping, read
+  reusable 0: internal +0 reusable +0 footprint +0; 1234; tag 0
+  reuse 0: internal +0 reusable +0 footprint +0; 1234; tag 0
+private file mapping, written
+  reusable 0: internal +0 reusable +0 footprint +0; 5678; tag 0
+  reuse 0: internal +0 reusable +0 footprint +0; 5678; tag 0

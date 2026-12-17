@@ -129,6 +129,7 @@ func (p *Process) adviseReuse(a []uint64) int64 {
 		next := min(r.end, end)
 		switch r.tag {
 		case 1, 2, 3, 6, 7, 8, 9: // vm_map_entry_is_reusable checks malloc tags more strictly
+			// limit(diverge): memory a copy of the process has copy-on-write is EINVAL for every malloc tag; macOS 27.2.1 gave EINVAL for tag 2 but success for tag 3, its object then being the copy's or not.
 			if r.prot() != protRead|protWrite || r.maxProt() != protAll || r.inheritance() != inheritCopy || r.userWires != 0 || r.purgeable || r.kind == fileRegion || r.forked {
 				return -eINVAL
 			}
@@ -137,11 +138,23 @@ func (p *Process) adviseReuse(a []uint64) int64 {
 			return -ePERM
 		}
 		if advice != check {
-			if r.kind != zeroRegion || r.forked || r.purgeable {
-				p.unimplemented("madvise reuse of shared, shadowed or file memory: "+r.name, a)
+			switch {
+			case r.forked || r.purgeable:
+				p.unimplemented("madvise reuse of memory that is copy-on-write with a copy of the process, or that may be emptied: "+r.name, a)
 				return -eNOSYS
-			}
-			if r.userWires == 0 {
+			case r.kind == fileRegion && (r.fileMap || r.file != nil):
+				// A private mapping of a file is its own object over the file's, which
+				// vm_map_reusable_pages leaves alone: success and no page changes, read or
+				// written (measured on macOS 27.2.1).
+			case r.kind == sharedRegion && r.shared.references == nil && r.shared.owner == nil:
+				if !p.reuseShared(r, at, next, advice == mark) {
+					p.unimplemented("madvise reuse of shared memory that one of its mappings has wired: "+r.name, a)
+					return -eNOSYS
+				}
+			case r.kind != zeroRegion:
+				p.unimplemented("madvise reuse of a mapped file, of named shared memory or of memory of no file it was not measured for: "+r.name, a)
+				return -eNOSYS
+			case r.userWires == 0:
 				if advice == mark {
 					p.mincorePageWise()
 				}
@@ -159,32 +172,81 @@ func (p *Process) adviseReuse(a []uint64) int64 {
 }
 
 func (p *Process) transferReusable(first, last uint64, mark bool) {
-	from, to := anonymousPage, reusablePage
-	if !mark {
-		from, to = to, from
-	}
-	move := func(page uint64) {
-		if p.mapped[page] != from {
-			return
-		}
-		p.ledgerFor(from).Debit += pageSize
-		p.ledgerFor(to).add()
-		p.mapped[page] = to
-		if mark {
-			p.footprint.Total.Debit += pageSize
-		} else {
-			p.footprint.credit(pageSize)
-		}
-	}
 	if last-first > uint64(len(p.mapped)) {
 		for page := range p.mapped {
 			if page >= first && page < last {
-				move(page)
+				p.moveReusable(page, mark)
 			}
 		}
 	} else {
 		for page := first; page < last; page++ {
-			move(page)
+			p.moveReusable(page, mark)
 		}
 	}
+}
+
+// moveReusable moves the charge for a resident anonymous page to the reusable ledger, or back,
+// and reports whether the page was one to move.
+func (p *Process) moveReusable(page uint64, mark bool) bool {
+	from, to := anonymousPage, reusablePage
+	if !mark {
+		from, to = to, from
+	}
+	if p.mapped[page] != from {
+		return false
+	}
+	p.ledgerFor(from).Debit += pageSize
+	p.ledgerFor(to).add()
+	p.mapped[page] = to
+	if mark {
+		p.footprint.Total.Debit += pageSize
+	} else {
+		p.footprint.credit(pageSize)
+	}
+	return true
+}
+
+// reuseShared marks the pages of anonymous memory that mappings share reusable, or reused,
+// from start to end of r. XNU marks the object's resident pages, not the mapping's: a page
+// shared by a memory entry, mach_vm_remap or VM_INHERIT_SHARE moves between the internal and
+// reusable ledgers in every mapping that has it, in this process or another, and a mapping
+// that first touches it later counts it reusable from the start (pmap_enter_options_check),
+// as measured on macOS 27.2.1 (tests/kernel/system/reuseshared.c). False, and nothing
+// changed, if a mapping of these pages is wired.
+// limit(unmeasured): a shared page that no mapping has resident is not marked, though XNU marks it if the shared object still holds it.
+func (p *Process) reuseShared(r *region, start, end uint64, mark bool) bool {
+	s := r.shared
+	lo, hi := r.off+(start-r.start), r.off+(end-r.start)
+	type mapping struct {
+		q  *Process
+		qr *region
+	}
+	var all []mapping
+	for _, q := range p.m.live() {
+		for _, qr := range q.regions {
+			if qr.shared == s && qr.off < hi && lo < qr.off+(qr.end-qr.start) {
+				if qr.userWires != 0 {
+					return false
+				}
+				all = append(all, mapping{q, qr})
+			}
+		}
+	}
+	for o := lo / pageSize; o < hi/pageSize; o++ {
+		moved := false
+		for _, m := range all {
+			if at := m.qr.start + o*pageSize - m.qr.off; o*pageSize >= m.qr.off && at < m.qr.end {
+				moved = m.q.moveReusable(at/pageSize, mark) || moved
+			}
+		}
+		switch {
+		case !mark:
+			delete(s.reusable, o)
+		case moved && s.reusable == nil:
+			s.reusable = map[uint64]bool{o: true}
+		case moved:
+			s.reusable[o] = true
+		}
+	}
+	return true
 }

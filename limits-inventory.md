@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
-| Structured `// limit(...)` annotations | 316 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 130 files |
+| Structured `// limit(...)` annotations | 318 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -152,7 +152,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 1 | unimplemented |
 | [`emulator/openonce.go`](emulator/openonce.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
-| [`emulator/pageaccount.go`](emulator/pageaccount.go) | 1 | unimplemented |
+| [`emulator/pageaccount.go`](emulator/pageaccount.go) | 3 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
@@ -1415,11 +1415,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/pageaccount.go</code> (1)</summary>
+<summary><code>emulator/pageaccount.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.adviseReuse` | `unimplemented` | madvise reuse of shared, shadowed or file memory: <name> |
+| `Process.adviseReuse` | `unimplemented` | madvise reuse of a mapped file, of named shared memory or of memory of no file it was not measured for: <name> |
+| `Process.adviseReuse` | `unimplemented` | madvise reuse of memory that is copy-on-write with a copy of the process, or that may be emptied: <name> |
+| `Process.adviseReuse` | `unimplemented` | madvise reuse of shared memory that one of its mappings has wired: <name> |
 
 </details>
 
@@ -2093,6 +2095,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/nvram.go`](emulator/nvram.go) | the NVRAM of a device other than VirtualMac2,1 is empty when its kernel starts, and what the kernel writes there is not kept. |
 | `diverge` | [`emulator/openonce.go`](emulator/openonce.go) | Only the guests' opens and mappings are counted, not those of the host's processes, a process's own executable, a working directory, nor an open file held only by a fileport or a message. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
+| `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | memory a copy of the process has copy-on-write is EINVAL for every malloc tag; macOS 27.2.1 gave EINVAL for tag 2 but success for tag 3, its object then being the copy's or not. |
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
@@ -2298,6 +2301,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | UDP counts follow XNU udp_usrreq.c, udp6_usrreq.c and udp6_output.c. Native tests do not subscribe to traffic. |
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the kernel of a device whose NVRAM is not known is told it is as a Mac15,9's, which it does not start without; a guest is not. |
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the sizes of the two kinds of variables in a Mac's flash NVRAM are another project's reading of it. |
+| `unmeasured` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | a shared page that no mapping has resident is not marked, though XNU marks it if the shared object still holds it. |
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |

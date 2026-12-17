@@ -1360,7 +1360,11 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			if source == namedPage || source == ownedPage {
 				r.shared.owner.fault(p, r.off+(c-r.start), writing)
 			}
-			p.enterPage(c/pageSize, source)
+			src := source
+			if r.kind == sharedRegion && source == anonymousPage && r.shared.reusable[(r.off+c-r.start)/pageSize] {
+				src = reusablePage // made reusable through another mapping (see reuseShared)
+			}
+			p.enterPage(c/pageSize, src)
 			if c/pageSize == addr/pageSize {
 				delete(p.along, c/pageSize)
 			} else {

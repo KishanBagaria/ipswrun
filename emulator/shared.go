@@ -34,6 +34,9 @@ type sharedMemory struct {
 	vmID       uint32
 	data       []byte // a whole number of pages
 	refs       int
+	// reusable is the pages, by object page, that MADV_FREE_REUSABLE made reusable for every
+	// mapping of them (see reuseShared).
+	reusable map[uint64]bool
 	// home is the kexts' address of the memory once the host's graphics devices were shown
 	// it: data is then of the devices' memory, not the memory's own (see gfxAdopt).
 	home uint64
@@ -109,7 +112,7 @@ func (s *sharedMemory) free() {
 		syscall.Munmap(s.data)
 	}
 	s.data = nil
-	s.references = nil
+	s.references, s.reusable = nil, nil
 }
 
 // window reports whether whole pages from off, length long, are all within the memory.

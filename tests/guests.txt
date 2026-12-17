@@ -577,6 +577,7 @@ darwinkinds	tests/kernel/proc	macos
 tkm	tests/kernel/system	macos,ios
 wireledger	tests/kernel/system	macos,ios
 reuseledger	tests/kernel/system	macos,ios
+reuseshared	tests/kernel/system	macos,ios
 fileledger	tests/kernel/system	macos,ios
 nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios
