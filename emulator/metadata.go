@@ -1011,7 +1011,7 @@ func sysFutimes(p *Process, a []uint64) int64 {
 // on the volume renames it, an empty name is EINVAL, and VQ_UPDATE comes, which notifyd makes
 // com.apple.system.kernel.mountupdate. That a read-only system volume may be renamed is from
 // the source (vfs_setattr). A name with no ATTR_VOL_INFO is not looked at (the source).
-// limit(unmeasured): a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common attributes, and a name longer than APFS takes, whose answer was not measured
+// limit(unmeasured): a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common or directory attributes, one of devfs, and a name longer than APFS takes, whose answer was not measured
 // limit(divergence): a volume's new name is kept by the machine for the rest of the run, and not on the volume: a later boot of the same data volume, or a snapshot, has the old one; renaming a Mac's system volume renames only it, where a Mac may rename its data volume with it (not measured)
 func (p *Process) setVolumeName(path string, follow bool, volume uint32, values []byte) int64 {
 	t, _, errno := p.describePath("setattrlist", path, follow)
@@ -1047,6 +1047,10 @@ func (p *Process) setVolumeName(path string, follow bool, volume uint32, values 
 	}
 	if len(name) > 255 {
 		p.unimplemented(fmt.Sprintf("setattrlist of a volume's name of %d bytes: what APFS takes was not measured", len(name)), nil)
+		return -eNOSYS
+	}
+	if under(t.path, "/dev") {
+		p.unimplemented("setattrlist of devfs's name: not measured", nil)
 		return -eNOSYS
 	}
 	v := p.volumeAt(t.path)
@@ -1094,7 +1098,7 @@ func (p *Process) setattrlist(path string, list, buf, size uint64, follow bool, 
 		return -eNOMEM
 	}
 	values := p.read(buf, size)
-	if volume != 0 && common == 0 {
+	if volume != 0 && common == 0 && dir == 0 {
 		return p.setVolumeName(path, follow, volume, values)
 	}
 	if common&^attrSetSupports != 0 || volume != 0 || dir != 0 || file != 0 || fork != 0 {
@@ -1296,8 +1300,10 @@ func sysSetattrlistat(p *Process, a []uint64) int64 {
 
 func sysFsetattrlist(p *Process, a []uint64) int64 {
 	// A volume's attributes are the volume's to set, whatever the file is (see setVolumeName).
-	if f := p.fds[a[0]]; f != nil && !isNoFileFD(f) && f.base().path != "" && p.isMapped(a[1]+8) && le.Uint32(p.read(a[1]+8, 4)) != 0 {
-		return p.setattrlist(f.base().path, a[1], a[2], a[3], a[4]&optNoFollow == 0, a)
+	// The descriptor's own file is the one asked about: a symbolic link opened as itself
+	// (O_SYMLINK) is not followed.
+	if f := p.fds[a[0]]; f != nil && !isNoFileFD(f) && f.base().path != "" && p.readableAll(a[1]+8, 4) && le.Uint32(p.read(a[1]+8, 4)) != 0 {
+		return p.setattrlist(f.base().path, a[1], a[2], a[3], false, a)
 	}
 	f, _, errno := p.changeableFD(a[0])
 	if errno != 0 {

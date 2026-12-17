@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 809 sites across 134 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 810 sites across 134 files |
 | Structured `// limit(...)` annotations | 344 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -139,7 +139,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
-| [`emulator/metadata.go`](emulator/metadata.go) | 12 | unimplemented |
+| [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
@@ -1274,7 +1274,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/metadata.go</code> (12)</summary>
+<summary><code>emulator/metadata.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1288,6 +1288,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name by someone other than root: not measured |
 | `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name of %d bytes: what APFS takes was not measured |
 | `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name on an iPhone: not measured |
+| `Process.setVolumeName` | `unimplemented` | setattrlist of devfs's name: not measured |
 | `Process.setattrlist` | `unimplemented` | setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x) |
 | `Process.setattrlist` | `unimplemented` | setattrlist of when a file was made, which this host's file system does not keep |
 
@@ -2375,7 +2376,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/messages.go`](emulator/messages.go) | XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | Guest root bypasses owner write permission on directories as in XNU. |
-| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common attributes, and a name longer than APFS takes, whose answer was not measured |
+| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | a volume renamed by anyone but root, of which only an owner's own disk image was measured, or on an iPhone, stops the run; so does a name with common or directory attributes, one of devfs, and a name longer than APFS takes, whose answer was not measured |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS. |
