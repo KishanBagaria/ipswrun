@@ -2494,7 +2494,7 @@ func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDict
 	}
 	s := m.serviceIn(job.Label, job.agent)
 	if job.application {
-		s = host.appServices[job.Label] // in the application's own domain
+		s = host.appServices[job.Label+target.appInstance] // in the application's own domain, of its instance
 	}
 	endpoint := (&xpcDictionary{}).set("XPCServiceEndpointName", job.Label).
 		set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
