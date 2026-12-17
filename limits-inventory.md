@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 777 sites across 130 files |
-| Structured `// limit(...)` annotations | 313 |
+| Structured `// limit(...)` annotations | 314 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 529 / 533 match macOS (4 known differences) |
 
@@ -2072,6 +2072,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | IOKit is brought up by stand-ins, with no platform expert, on a real device run without --identity, in a kernel whose read-only zones or whose AMFI's OSEntitlements::withEntitlements are not found (macOS before 15.6), and in one without names (iOS). |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
 | `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
+| `diverge` | [`emulator/kext_threads.go`](emulator/kext_threads.go) | IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |

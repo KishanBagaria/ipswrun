@@ -1629,23 +1629,7 @@ func (k *kextHost) runPending() bool {
 	caller := k.caller
 	k.caller = nil
 	defer func() { k.caller = caller }()
-	ran := false
-	for n := 0; len(k.threadCallQueue) > 0; n++ {
-		if n == 1000 {
-			stopf("kext host: a thousand thread calls were run after one call, each entered by the last (the last runs %s)", k.describeAddr(k.threadCalls[k.threadCallQueue[0]].fn))
-		}
-		addr := k.threadCallQueue[0]
-		k.threadCallQueue = k.threadCallQueue[1:]
-		tc := k.threadCalls[addr]
-		if tc == nil || !tc.pending {
-			continue
-		}
-		tc.pending = false
-		k.callDepth++
-		k.callNow(tc.fn, tc.param0, tc.param1)
-		k.callDepth--
-		ran = true
-	}
+	ran := k.runThreadCalls()
 	for k.workToDo {
 		k.workToDo = false
 		k.callDepth++
@@ -1664,6 +1648,28 @@ func (k *kextHost) runPending() bool {
 		ran = true
 	}
 	return k.runKernelThreads() || ran
+}
+
+// runThreadCalls runs the thread calls entered, in order, and says whether any ran.
+func (k *kextHost) runThreadCalls() bool {
+	ran := false
+	for n := 0; len(k.threadCallQueue) > 0; n++ {
+		if n == 1000 {
+			stopf("kext host: a thousand thread calls were run after one call, each entered by the last (the last runs %s)", k.describeAddr(k.threadCalls[k.threadCallQueue[0]].fn))
+		}
+		addr := k.threadCallQueue[0]
+		k.threadCallQueue = k.threadCallQueue[1:]
+		tc := k.threadCalls[addr]
+		if tc == nil || !tc.pending {
+			continue
+		}
+		tc.pending = false
+		k.callDepth++
+		k.callNow(tc.fn, tc.param0, tc.param1)
+		k.callDepth--
+		ran = true
+	}
+	return ran
 }
 
 func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {

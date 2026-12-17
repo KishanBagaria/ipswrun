@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,19 +122,19 @@ func TestSourceVersion(t *testing.T) {
 	}
 }
 
-// TestIdentityVolumes checks that an identity is given a Preboot volume's UUID and the time
-// its volumes were made once, and keeps them.
+// TestIdentityVolumes checks that an identity is given a Preboot volume's UUID, the time its
+// volumes were made and the hash of its boot manifest once, and keeps them.
 func TestIdentityVolumes(t *testing.T) {
 	dir := t.TempDir()
 	first, err := DataIdentity(dir, "VirtualMac2,1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parseUUID(first.PrebootUUID) == nil || first.PrebootUUID == first.BootUUID || first.Formatted == 0 {
+	if parseUUID(first.PrebootUUID) == nil || first.PrebootUUID == first.BootUUID || first.Formatted == 0 || len(first.BootManifest) != 48 {
 		t.Fatalf("identity %+v", first)
 	}
 	again, err := DataIdentity(dir, "VirtualMac2,1")
-	if err != nil || again.PrebootUUID != first.PrebootUUID || again.Formatted != first.Formatted {
+	if err != nil || again.PrebootUUID != first.PrebootUUID || again.Formatted != first.Formatted || !bytes.Equal(again.BootManifest, first.BootManifest) {
 		t.Fatalf("kept %+v, %v; made %+v", again, err, first)
 	}
 }

@@ -1,8 +1,10 @@
 package emulator
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,8 +19,8 @@ import (
 )
 
 // Identity is what makes a device itself and no other, which no restore image has: its serial
-// number, its main logic board's serial number, its chip's unique ID (ECID) and the UUID of the
-// group of volumes it was installed on. A run is given one only when asked (Run.Identity), and
+// number, its main logic board's serial number, its chip's unique ID (ECID), the UUID of the
+// group of volumes it was installed on and the hash of the manifest it starts by. A run is given one only when asked (Run.Identity), and
 // then it is made up, as no real device's are known here, and kept with the data volume, so the
 // machine is the same device from run to run.
 type Identity struct {
@@ -34,6 +36,9 @@ type Identity struct {
 	// is BootUUID, which a Mac's group of volumes takes from it: measured on macOS 27.3).
 	PrebootUUID string
 	Formatted   int64
+	// BootManifest is /chosen's boot-manifest-hash: the SHA-384 of the Image4 manifest the device
+	// was started by, which Apple signs for that device alone.
+	BootManifest []byte
 }
 
 // identityFile is where in the data volume's directory its identity is kept.
@@ -65,7 +70,7 @@ func DataIdentity(dir, model string) (Identity, error) {
 		if err := keepMACs(path, &id, model); err != nil {
 			return Identity{}, err
 		}
-		return id, keepVolumes(path, &id)
+		return id, keepInstalled(path, &id)
 	}
 	if err != nil {
 		return Identity{}, err
@@ -93,6 +98,10 @@ func DataIdentity(dir, model string) (Identity, error) {
 				return Identity{}, fmt.Errorf("%s: preboot-uuid: not a UUID", path)
 			}
 			id.PrebootUUID = value
+		case "boot-manifest-hash":
+			if id.BootManifest, err = hex.DecodeString(value); err != nil || len(id.BootManifest) != sha512.Size384 {
+				return Identity{}, fmt.Errorf("%s: boot-manifest-hash: not a SHA-384", path)
+			}
 		case "volumes-formatted":
 			ns, err := strconv.ParseInt(value, 10, 64)
 			if err != nil || ns <= 0 {
@@ -111,12 +120,13 @@ func DataIdentity(dir, model string) (Identity, error) {
 	if err := keepMACs(path, &id, model); err != nil {
 		return Identity{}, err
 	}
-	return id, keepVolumes(path, &id)
+	return id, keepInstalled(path, &id)
 }
 
-// keepVolumes gives the identity kept at path a Preboot volume's UUID and the time its
-// volumes were made, if it has none, and keeps them with it.
-func keepVolumes(path string, id *Identity) error {
+// keepInstalled gives the identity kept at path what installing a system makes, if it has none,
+// and keeps it there: a Preboot volume's UUID, the time its volumes were made and the hash of the
+// manifest it starts by.
+func keepInstalled(path string, id *Identity) error {
 	var lines string
 	if id.PrebootUUID == "" {
 		u, err := newUUID()
@@ -129,6 +139,14 @@ func keepVolumes(path string, id *Identity) error {
 	if id.Formatted == 0 {
 		id.Formatted = time.Now().UnixNano()
 		lines += fmt.Sprintf("volumes-formatted %d\n", id.Formatted)
+	}
+	if id.BootManifest == nil {
+		hash := make([]byte, sha512.Size384)
+		if _, err := rand.Read(hash); err != nil {
+			return err
+		}
+		id.BootManifest = hash
+		lines += fmt.Sprintf("boot-manifest-hash %x\n", hash)
 	}
 	if lines == "" {
 		return nil
@@ -286,20 +304,22 @@ func (m *Machine) identityValues() map[string][]byte {
 }
 
 // chooseIdentity puts in /chosen what the boot loader adds there of the device's identity: the
-// UUID of the volumes it started from (boot-uuid), 37 bytes with the zero that ends it (measured).
+// UUID of the volumes it started from (boot-uuid), 37 bytes with the zero that ends it, and the
+// hash of the manifest it started by (boot-manifest-hash) where the device's are SHA-384s
+// (crypto-hash-method), both measured on a Mac. Image4's driver does not start without the hash.
 func (m *Machine) chooseIdentity(device *ioEntry) {
-	id := m.cfg.Identity
-	if id == nil {
+	id, chosen := m.cfg.Identity, device.child("chosen")
+	if id == nil || chosen == nil {
 		return
 	}
-	for _, chosen := range device.children {
-		if chosen.name == "chosen" {
-			if _, ok := property(chosen.properties, "boot-uuid"); !ok {
-				uuid := ioProperty{name: "boot-uuid", value: append([]byte(id.BootUUID), 0)}
-				chosen.properties = append(chosen.properties, uuid)
-				chosen.loaded = append(chosen.loaded, uuid)
-			}
+	add := func(name string, value []byte) {
+		if _, ok := property(chosen.properties, name); !ok {
+			chosen.setBootProperty(name, value, true)
 		}
+	}
+	add("boot-uuid", append([]byte(id.BootUUID), 0))
+	if method, _ := property(chosen.properties, "crypto-hash-method"); string(bytes.TrimRight(method, "\x00")) == "sha2-384" && id.BootManifest != nil {
+		add("boot-manifest-hash", id.BootManifest)
 	}
 }
 

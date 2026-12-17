@@ -587,7 +587,8 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_clock_get_system_nanotime"}, kpiClockGetSystemNanotime)
 	k.patchAny([]string{"_clock_get_calendar_microtime"}, kpiClockGetCalendarMicrotime)
 	k.patchAny([]string{"_microuptime"}, kpiMicroUptime)
-	k.patchAny([]string{"_IOSleep", "_IODelay"}, kpiLockNoop)
+	k.patchAny([]string{"_IOSleep"}, kpiIOSleep)
+	k.patchAny([]string{"_IODelay"}, kpiLockNoop)
 	k.patchAny([]string{"_OSSynchronizeIO", "_IOFlushProcessorCache"}, kpiLockNoop)
 	if bootArgFn := k.symByName["_PE_parse_boot_argn"]; bootArgFn != 0 {
 		for i := range 16 {

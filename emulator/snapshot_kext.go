@@ -278,6 +278,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	// kext_threads.go
 	"kpiThreadTerminate":                     kpiThreadTerminate,
 	"kpiIOLockSleep":                         kpiIOLockSleep,
+	"kpiIOSleep":                             kpiIOSleep,
 	"kpiLckMtxSleep":                         kpiLckMtxSleep,
 	"kpiThreadWakeupThread":                  kpiThreadWakeupThread,
 	"kpiAssertWait":                          kpiAssertWait,

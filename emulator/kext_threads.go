@@ -317,6 +317,22 @@ func kpiThreadBlock(k *kextHost) { k.blockKernelThread(k.x(0), 0) }
 
 func kpiThreadBlockParameter(k *kextHost) { k.blockKernelThread(k.x(0), k.x(1)) }
 
+// kpiIOSleep is IOSleep(milliseconds): the thread calls entered and the kernel threads that are
+// to run do while the caller sleeps, one of which may do what it sleeps for. What a work loop has
+// to do waits, as the sleeper may be inside its gate, which a sleep does not let go of.
+func kpiIOSleep(k *kextHost) {
+	// limit(diverge): IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources.
+	caller := k.caller
+	k.caller = nil
+	k.runThreadCalls()
+	if !k.parks() {
+		k.runKernelThreads()
+	} else if len(k.runnableThreads) > 0 {
+		k.blockKernelThread(0, 0)
+	}
+	k.caller = caller
+}
+
 func (k *kextHost) blockKernelThread(cont, param uint64) {
 	if !k.parks() {
 		k.blockInPlace(cont, param)
