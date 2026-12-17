@@ -3668,7 +3668,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		if isVFS {
 			return p.sysctlPieces(oldp, oldlenp, le32(3, 0, uint32(vfsID)))
 		}
-		// limit(diverge): Outside vfs.generic, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs.
+		// limit(diverge): Outside vfs.generic's numbered names, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs, and the kernel numbers those it adds as it starts as they are added (vfs.generic.vfsidlist is 3.0.102 on macOS 27.2 and 3.0.106 on 27.3).
 		index := slices.Index(p.oids, s)
 		if index < 0 {
 			index = len(p.oids)
@@ -3705,6 +3705,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	}
 	if about < 0 && p.ipcsName(s) {
 		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
+	}
+	if about < 0 && s == "vfs.generic.ctlbyfsid" {
+		return p.sysctlByFSID(mib[named:], oldp, oldlenp, newp, newlen, a)
 	}
 	// XNU rejects suffixes on scalar leaves before checking permissions.
 	if f, ok := sysctlFormats[s]; about < 0 && len(mib) > named && ok && f.kind&0xf != 1 {
@@ -3840,6 +3843,8 @@ var sysctlFormats = map[string]struct {
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
 	"vfs.generic.maxtypenum":                    {0x81e00002, "I"},
 	"vfs.generic.conf":                          {0x80e00001, "N"},
+	"vfs.generic.vfsidlist":                     {0x80e00005, "S,fsid"},
+	"vfs.generic.ctlbyfsid":                     {0xc0e00001, "N"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
 	"kern.hostname":                             {0xc0e00003, "A"},
@@ -4459,6 +4464,12 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 	}
 	if name == "machdep.remotetime.conversion_params" {
 		return p.m.clock.bridge.bytes(), true
+	}
+	if name == "vfs.generic.vfsidlist" { // all or nothing: ENOMEM and no length where it does not fit, as measured (macOS 27.3)
+		return p.vfsIDList(), true
+	}
+	if name == "vfs.generic.ctlbyfsid" { // a node, which sysSysctl answers (sysctlByFSID)
+		return nil, true
 	}
 	if name == "kern.boottime" {
 		// When the machine came up, as a struct timeval: a little after the guests' time since

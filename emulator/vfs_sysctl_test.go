@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
@@ -191,6 +192,97 @@ func TestSysctlWithoutLength(t *testing.T) {
 		}
 		if p.u32(out) != 0xabcdef {
 			t.Fatal("a zero-capacity request modified the buffer")
+		}
+	})
+}
+
+// vfs.generic.vfsidlist and vfs.generic.ctlbyfsid, as measured as root on macOS 27.2 and 27.3.
+func TestVFSIDs(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.cache.Platform = dyldcache.MacOS
+		p.uid = 0
+		const mibAt, size, out, input = dataAddr, dataAddr + 64, dataAddr + 128, dataAddr + 8192
+		oid := func(name string) []uint32 {
+			t.Helper()
+			p.write(input, str(name))
+			p.write(mibAt, le32(0, 3))
+			p.write(size, le64(64))
+			if got := p.result(t, "sysctl", mibAt, 2, out, size, input, uint64(len(name))); got != 0 {
+				t.Fatalf("name2oid %s: %d", name, got)
+			}
+			return []uint32{p.u32(out), p.u32(out + 4)}
+		}
+		call := func(mib []uint32, dst, room, src, n uint64) int64 {
+			p.write(mibAt, le32(mib...))
+			p.write(size, le64(room))
+			return p.result(t, "sysctl", mibAt, uint64(len(mib)), dst, size, src, n)
+		}
+		list := oid("vfs.generic.vfsidlist")
+		want := p.vfsIDList()
+		if len(want) != 8*len(p.mounted()) {
+			t.Fatalf("%d bytes of ids for %d volumes", len(want), len(p.mounted()))
+		}
+		if got := call(list, 0, 0, 0, 0); got != 0 || p.u64(size) != uint64(len(want)) {
+			t.Errorf("size asked: %d, %d", got, p.u64(size))
+		}
+		if got := call(list, out, 8, 0, 0); got != -eNOMEM || p.u64(size) != 0 {
+			t.Errorf("too little room: %d, length %d", got, p.u64(size))
+		}
+		if got := call(list, out, 4096, 0, 0); got != 0 || !bytes.Equal(p.read(out, p.u64(size)), want) {
+			t.Errorf("ids: %d, %x, want %x", got, p.read(out, p.u64(size)), want)
+		}
+		if got := call(list, 0, 0, input, 4); got != -ePERM {
+			t.Errorf("written: %d", got)
+		}
+
+		byID := oid("vfs.generic.ctlbyfsid")
+		ask := func(command uint32, v volume, vers uint32, n uint64) int64 {
+			vc := make([]byte, vfsIDCtlSize)
+			copy(vc, le32(vers))
+			copy(vc[4:], p.mountStatfs(v)[48:56])
+			p.write(input, vc)
+			return call(append(slices.Clone(byID), command), out, 4096, input, n)
+		}
+		var data, devfs, root volume
+		for _, v := range p.mounted() {
+			switch {
+			case v.mount == "/":
+				root = v
+			case v.fsType() == fsTypeDevfs:
+				devfs = v
+			case v.mount == dataMount:
+				data = v
+			}
+		}
+		if got := ask(vfsCtlQuery, data, 1, vfsIDCtlSize); got != 0 || p.u64(size) != 128 || !bytes.Equal(p.read(out, 128), make([]byte, 128)) {
+			t.Errorf("query of Data: %d, length %d", got, p.u64(size))
+		}
+		if got := ask(vfsCtlStatfs64, data, 1, vfsIDCtlSize); got != 0 || !bytes.Equal(p.read(out, p.u64(size)), p.mountStatfs(data)) {
+			t.Errorf("statfs of Data: %d, length %d", got, p.u64(size))
+		}
+		for _, tc := range []struct {
+			what    string
+			command uint32
+			v       volume
+			vers    uint32
+			n       uint64
+			want    int64
+		}{
+			{"query of devfs", vfsCtlQuery, devfs, 1, vfsIDCtlSize, -eNOTSUP},
+			{"query of the root", vfsCtlQuery, root, 1, vfsIDCtlSize, -eNOENT},
+			{"statfs of the root", vfsCtlStatfs64, root, 1, vfsIDCtlSize, -eNOENT},
+			{"another version", vfsCtlQuery, data, 2, vfsIDCtlSize, -eINVAL},
+			{"too short", vfsCtlQuery, data, 1, 8, -eINVAL},
+			{"nothing written", vfsCtlQuery, data, 1, 0, -eINVAL},
+		} {
+			if got := ask(tc.command, tc.v, tc.vers, tc.n); got != tc.want {
+				t.Errorf("%s: %d, want %d", tc.what, got, tc.want)
+			}
+		}
+		p.uid = 501
+		if got := ask(vfsCtlQuery, data, 1, vfsIDCtlSize); got != -ePERM {
+			t.Errorf("a user's query: %d", got)
 		}
 	})
 }

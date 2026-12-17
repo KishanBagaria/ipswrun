@@ -13,8 +13,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 45 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 108 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 805 sites across 133 files |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 807 sites across 134 files |
 | Structured `// limit(...)` annotations | 339 |
 | Source-comment epistemic caveats | 173 (75 source-only, 11 sip-off, 20 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -194,6 +194,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
 | [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
+| [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
@@ -2019,6 +2020,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/vfs_sysctl.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.sysctlByFSID` | `unimplemented` | sysctl vfs.generic.ctlbyfsid command %#x of |
+| `Process.sysctlByFSID` | `unimplemented` | sysctl vfs.generic.ctlbyfsid of iOS and its kin, which was not measured |
+
+</details>
+
+<details>
 <summary><code>emulator/volume.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -2090,7 +2101,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ALTLINK and uncached write block size are readable but do not change host filesystem behavior. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Low-space and reserve access policies are recorded, but host free-space allocation still applies. |
-| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Outside vfs.generic, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Outside vfs.generic's numbered names, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs, and the kernel numbers those it adds as it starts as they are added (vfs.generic.vfsidlist is 3.0.102 on macOS 27.2 and 3.0.106 on 27.3). |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Profile application lacks full validation and confines only unstarted Mach service check-in. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | SKIP_MTIME_UPDATE still leaves modification times under host filesystem control. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
