@@ -393,6 +393,18 @@ func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply,
 				return migCode(ioReturnNotPrivileged), true
 			}
 			return ioConnectReply(nil, scalarRoom), true
+		case 15: // kPMSetDisplayPowerOn(on) (1 scalar in, 0 out, an administrator's: measured on macOS 27.2.1, tests/kernel/mach/displaypower.c)
+			if len(scalars) != 1 || scalarRoom != 0 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if p.uid != 0 {
+				return migCode(ioReturnNotPrivileged), true
+			}
+			// The power root has the display wrangler's power held up, or let down, and asks for a
+			// full wake if the machine is in a dark one (IOPMrootDomain::handleSetDisplayPowerOn).
+			// This machine is always fully awake, graphics included (System Capabilities).
+			// limit(divergence): kPMSetDisplayPowerOn changes nothing: the machine has no display wrangler (IODisplayWrangler, which a Mac has) whose power state it would set
+			return ioConnectReply(nil, scalarRoom), true
 		}
 		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
 		return migReply{refused: sendInvalidDest}, false

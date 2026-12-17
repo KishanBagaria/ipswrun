@@ -7,7 +7,7 @@ include $(ROOT)/tests/guests.mk
 $(BIN)/ipc: LIBS = -framework CoreFoundation
 $(BIN)/interest $(BIN)/matchnotify $(BIN)/matchinitial $(BIN)/matchdriver $(BIN)/matchall: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/networkstack $(BIN)/bootpolicy $(BIN)/registry $(BIN)/regroot: LIBS = -framework CoreFoundation -framework IOKit
-$(BIN)/power $(BIN)/powerset: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/power $(BIN)/powerset $(BIN)/displaypower: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/driverlookup $(BIN)/resources $(BIN)/resourcesroot $(BIN)/resourcematch: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resourcesroot: resources.c
 $(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface

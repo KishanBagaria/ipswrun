@@ -18,7 +18,7 @@ This page ranks the main blockers and describes where guest behavior differs fro
 
 ## What to fix first
 
-1. **Everyday tools on macOS 27.2.1.** [3 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` finds no container while the platform expert is busy (the kernel holds the service root busy until `kernelmanagerd` checks in, which the run does not start, and then the service the `IOUserDockChannelSerial` dext matched until the dext checks in, and no DriverKit program runs here) and `host` needs a name server.
+1. **Everyday tools on macOS 27.2.1.** [3 of 533 commands](tests/commands/known.tsv) differ. [Spotlight](#empirical-surveys) misses TextEdit, `diskutil list` needs `storagekitd` on demand and `--restore-disk` media, `diskutil apfs list` finds no container, as the run's `/dev` has no node for a disk's media (it looks for `/dev/disk1`), and `host` needs a name server.
 2. **[Release-binary startup](#empirical-surveys).** Remaining gaps include iOS sandbox registration filters, `com.apple.network.statistics` route-dependent filters and live event reports, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
 
 ## Silent divergences and deliberate exceptions
