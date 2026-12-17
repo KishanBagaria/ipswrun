@@ -293,6 +293,7 @@ reclaimring	tests/kernel/memory	macos,ios
 registered	tests/kernel/mach	macos,ios
 queuedtoken	tests/kernel/mach	macos,ios
 exitnotify	tests/kernel/mach	macos,ios
+portdestroyed	tests/kernel/mach	macos,ios
 queuelimit	tests/kernel/mach	macos,ios
 queuerights	tests/kernel/mach	macos,ios
 sendpossible	tests/kernel/mach	macos,ios

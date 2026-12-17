@@ -38,7 +38,7 @@ type port struct {
 	made      uint32 // send rights ever made from the receive right
 	armedSend bool   // a send-possible request may need delivery at the next receive
 	noSenders *port  // told when the last send right goes, if anyone asked
-	destroyed bool   // someone asked to be told of its destruction, which nothing here tells
+	pdrequest *port  // told of its destruction, and given its receive right then, if anyone asked (see destroy)
 
 	// What its owner can ask of it besides (mach_port_get_attributes).
 	onces     int    // rights to send to it once: held, in a message, or kept by the kernel for a notification
@@ -415,21 +415,34 @@ func (p *Process) giveUp(q *port) {
 }
 
 // destroy ends a port's receive right: what was queued is gone, whoever waits on it is told, and
-// so is every process that asked to know that its send rights now name nothing.
+// so is every process that asked to know that its send rights now name nothing. A port someone
+// asked to be told of the destruction of is not destroyed while that one's port is there: its
+// receive right goes to them in a port-destroyed notification, with what was queued on it and
+// every right to send to it as they were (ipc_port_destroy; as measured, macOS 27.2,
+// tests/kernel/mach/portdestroyed.c). So it is when the receive right is given up, when its
+// holder exits, and when a message that carries it is lost.
 func destroy(q *port) {
 	if q == nil || q.dead {
 		return
 	}
+	if to := q.pdrequest; to != nil {
+		q.pdrequest = nil
+		if !to.dead {
+			q.unhold()
+			body := append(le32(1), portDescriptor(0, moveReceive)...)
+			post(to, machMessage{
+				data:   append(header(bitsComplex|moveSendOnce<<8, uint32(24+len(body)), 0, notifyPortDestroyed), body...),
+				rights: []carried{{port: q, disposition: moveReceive, at: 28, in: -1}},
+				once:   true,
+			})
+			return
+		}
+		to.onces-- // the right to send once to it that the kernel kept is spent with it
+	}
 	q.dead = true
 	queue := q.queue
 	q.queue = nil
-	if owner := q.owner; owner != nil {
-		if r := owner.names[q.name]; r != nil && r.port == q {
-			r.receive = false
-			owner.forget(q.name)
-		}
-		owner.portGone(q)
-	}
+	q.unhold()
 	// Every right to send to it once is spent with it, and whoever asked is told that the name it
 	// has for the port is now dead: in the order of the names, for a run to repeat.
 	for _, other := range q.m.procs {
@@ -456,6 +469,19 @@ func destroy(q *port) {
 	for _, m := range queue {
 		q.discardMessage(m)
 	}
+}
+
+// unhold takes the receive right of q from whoever holds it: the name keeps what else it has.
+func (q *port) unhold() {
+	owner := q.owner
+	if owner == nil {
+		return
+	}
+	if r := owner.names[q.name]; r != nil && r.port == q {
+		r.receive = false
+		owner.forget(q.name)
+	}
+	owner.portGone(q)
 }
 
 // portGone is the process losing the receive right of q, to a message or for good: the port is
@@ -634,7 +660,7 @@ func machPortGetAttributes(p *Process, a []uint64) int64 {
 			}
 			return 0
 		}
-		info = []uint32{set, q.seqno, q.made, q.queueLimit(), uint32(len(q.queue)), uint32(q.onces), flag(q.sends > 0), flag(q.destroyed), flag(q.noSenders != nil), flags}
+		info = []uint32{set, q.seqno, q.made, q.queueLimit(), uint32(len(q.queue)), uint32(q.onces), flag(q.sends > 0), flag(q.pdrequest != nil), flag(q.noSenders != nil), flags}
 	case 3, 4, 5, 7, 8, 9: // the sizes of its tables, its owner, importance, more of its status, its guard, its throttling
 		p.unimplemented(fmt.Sprintf("mach_port_get_attributes flavor %d", a[2]), a)
 		return kernInvalidArg
@@ -841,8 +867,13 @@ func machPortRequestNotification(p *Process, a []uint64) int64 {
 		if to != nil && q.sends == 0 && uint64(q.made) >= a[3] {
 			release(q) // there are none already
 		}
+	case a[2] == notifyPortDestroyed && r.receive && q.pdrequest != nil && to != nil:
+		// From the source only (ipc_allow_register_pd_notification): a second request fails,
+		// with a guard exception that is not raised here.
+		p.unimplemented("mach_port_request_notification of a port's destruction a second time, which was not measured", a)
+		return kernFailure
 	case a[2] == notifyPortDestroyed && r.receive:
-		q.destroyed = keep(nil) != nil
+		q.pdrequest = keep(nil)
 	}
 	return 0
 }

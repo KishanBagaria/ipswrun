@@ -320,7 +320,7 @@ type snapPort struct {
 	Sends      int
 	Made       uint32
 	NoSenderID uint32
-	Destroyed  bool
+	PDRequest  uint32
 	Onces      int
 	Seqno      uint32
 	Enqueued   uint64
@@ -2663,7 +2663,7 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 		Sends:      q.sends,
 		Made:       q.made,
 		NoSenderID: e.portID(q.noSenders),
-		Destroyed:  q.destroyed,
+		PDRequest:  e.portID(q.pdrequest),
 		Onces:      q.onces,
 		Seqno:      q.seqno,
 		Enqueued:   q.enqueued,
@@ -5626,7 +5626,7 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 	q.sends = pt.Sends
 	q.made = pt.Made
 	q.noSenders = d.port(pt.NoSenderID)
-	q.destroyed = pt.Destroyed
+	q.pdrequest = d.port(pt.PDRequest)
 	q.onces = pt.Onces
 	q.seqno = pt.Seqno
 	q.enqueued = pt.Enqueued

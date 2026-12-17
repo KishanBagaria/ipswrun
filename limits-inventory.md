@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 807 sites across 134 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 808 sites across 134 files |
 | Structured `// limit(...)` annotations | 343 |
-| Source-comment epistemic caveats | 175 (76 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -156,7 +156,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
 | [`emulator/pageaccount.go`](emulator/pageaccount.go) | 3 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
-| [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
+| [`emulator/ports.go`](emulator/ports.go) | 5 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 6 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
@@ -1471,11 +1471,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/ports.go</code> (4)</summary>
+<summary><code>emulator/ports.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `machPortGetAttributes` | `unimplemented` | mach_port_get_attributes flavor %d |
+| `machPortRequestNotification` | `unimplemented` | mach_port_request_notification of a port's destruction a second time, which was not measured |
 | `machPortUnguard` | `unimplemented` | unguarding a port with a value that is not its guard |
 | `migPortDestroy` | `unimplemented` | mach_port_destroy of a name that is nothing, or of a guarded port |
 | `migPortSetContext` | `unimplemented` | mach_port_set_context of a strictly guarded port, which raises a fatal guard exception |
@@ -2435,7 +2436,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (76)</summary>
+<summary>From XNU source (unmeasured) (77)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2476,6 +2477,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/pipes.go`](emulator/pipes.go) | A note taken away or disabled takes its event that was not yet delivered with it, as xnu's knote_drop and knote_disable dequeue it (from the source). |
 | [`emulator/pipes.go`](emulator/pipes.go) | a named pipe answers for itself, whichever way the descriptor was opened: from the source |
 | [`emulator/pipes.go`](emulator/pipes.go) | ended is that its last writer has gone and nobody has been told so yet by a read or seen another come: select then says it can be read (from the source, not measured). |
+| [`emulator/ports.go`](emulator/ports.go) | From the source only (ipc_allow_register_pd_notification): a second request fails, with a guard exception that is not raised here. |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured (a Mac always has some). |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured. |
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |
