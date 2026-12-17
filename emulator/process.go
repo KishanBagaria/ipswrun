@@ -1040,18 +1040,44 @@ func (p *Process) discardPages(start, end uint64) {
 			}
 		}
 	}
-	for a := start; a < end; {
-		if !p.isMapped(a) {
-			a += pageSize
-			continue
+	if end <= start {
+		return
+	}
+	// Each run of resident pages goes in one unmapping. The pages are start's and each a page on
+	// below end, at start's offset in its page. A range of more pages than are resident (an
+	// allocator's reservation of gigabytes, made at every process's start) is walked by what is
+	// resident in it rather than by its pages.
+	first, offset := start/pageSize, start%pageSize
+	last := first + (end-start)/pageSize
+	if (end-start)%pageSize != 0 {
+		last++
+	}
+	var resident []uint64
+	if last-first > uint64(len(p.mapped)) {
+		for page := range p.mapped {
+			if page >= first && page < last {
+				resident = append(resident, page)
+			}
 		}
-		b := a
+		slices.Sort(resident)
+	} else {
+		for page := first; page < last; page++ {
+			if _, ok := p.mapped[page]; ok {
+				resident = append(resident, page)
+			}
+		}
+	}
+	for i := 0; i < len(resident); {
+		j := i + 1
+		for j < len(resident) && resident[j] == resident[j-1]+1 {
+			j++
+		}
 		p.usage.peak = max(p.usage.peak, len(p.mapped)) // before it has fewer
-		for ; b < end && p.isMapped(b); b += pageSize {
-			p.removePage(b / pageSize)
+		for _, page := range resident[i:j] {
+			p.removePage(page)
 		}
-		p.uc.memUnmap(a, b-a)
-		a = b
+		p.uc.memUnmap(resident[i]*pageSize+offset, (resident[j-1]+1-resident[i])*pageSize)
+		i = j
 	}
 }
 
