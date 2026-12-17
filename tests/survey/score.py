@@ -18,8 +18,11 @@ if len(sys.argv) > 2:
         native[path] = end.replace('timeout', 'wait')
 constrained = set(open(sys.argv[3]).read().split()) if len(sys.argv) > 3 else set()
 
-# No arm64 slice, or a baseline that differs only because the measuring machine is a VM.
-aside = {'displaypolicyd', 'generativelearningd', 'smcupdater', 'AppleQEMUGuestAgent', 'lightsoutmanagementd'}
+# No arm64 slice, or a baseline that differs only because of the measuring machine: it is a VM, its
+# volume already had mobileactivationd's folders, and it gave vim a file for its errors, where a
+# Mac's vim waits too with the pipe run.sh gives it.
+aside = {'displaypolicyd', 'generativelearningd', 'smcupdater', 'AppleQEMUGuestAgent', 'lightsoutmanagementd',
+         'mobileactivationd', 'vim'}
 
 
 def ending(text):
