@@ -116,3 +116,39 @@ func TestKextDeviceNodeBuffers(t *testing.T) {
 		}
 	})
 }
+
+// A disk's node removed and made again, with the same name and device, is another vnode: what
+// the old one was (a filesystem mounted on it) is not the new one's, but the device's state is
+// had of both: it is mounted on, and closing one does not close the device while the other is
+// open (kext_vnodes.go).
+func TestKextDeviceNodeRemadeIsAnotherVnode(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	const table, major = kextImageBase + 0x20000, 3
+	k.mapZero(table, pageSize, protAll)
+	k.symByName["_bdevsw"] = table
+	k.write(table+major*56+48, le32(2)) // d_type: D_DISK
+	k.devfsNodes = []*devfsNode{{Name: "disk9", Dev: major<<24 | 7, Block: true, Handle: 1}}
+
+	at, v := k.deviceNode("/dev/disk9")
+	if v == nil {
+		t.Fatal("no vnode of /dev/disk9")
+	}
+	v.mountedOn = true
+	if again, _ := k.deviceNode("/dev/disk9"); again != at {
+		t.Fatalf("the node's vnode is %#x, then %#x", at, again)
+	}
+	k.devfsNodes = []*devfsNode{{Name: "disk9", Dev: major<<24 | 7, Block: true, Handle: 1}}
+	remade, w := k.deviceNode("/dev/disk9")
+	if remade == at || w.mountedOn {
+		t.Fatalf("the node made again has vnode %#x (mounted on: %v), the removed one's is %#x", remade, w.mountedOn, at)
+	}
+	if err := k.openDevice(w, 1, 0); err != 16 {
+		t.Errorf("opening the device mounted on by its other vnode: %d, want EBUSY", err)
+	}
+	// The device switch has no close: the device being closed would stop the run.
+	v.opens, w.opens, w.usecount = 1, 1, 1
+	if err := k.closeDevice(w, 1, 0); err != 0 || w.opens != 0 {
+		t.Errorf("closing one vnode while the other is open: %d, %d opens", err, w.opens)
+	}
+}

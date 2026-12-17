@@ -669,7 +669,7 @@ func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 	case *diskFD:
 		// a disk's node is a file of devfs, whose locks are the kernel's own (MNTK_LOCK_LOCAL), as
 		// measured on macOS 27.2 of a block and a raw node
-		id = hostFile{dev: ^uint64(1), ino: uint64(td.node.Dev)<<1 | uint64(truth(td.node.Block))}
+		id = hostFile{dev: ^uint64(0) - 4, ino: uint64(td.node.Dev)<<1 | uint64(truth(td.node.Block))} // apart from the images' (lockID, imageLockID)
 	case *pipeFD, *socketFD, *shmFile, *userKqueue, *stdioFile: // as measured of a pipe, a socket, a kqueue and named memory
 		return -eNOTSUP
 	default:

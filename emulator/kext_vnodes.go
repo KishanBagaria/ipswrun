@@ -26,6 +26,7 @@ const (
 )
 
 type kextVnode struct {
+	node      *devfsNode // the node it is of: one removed and made again is another
 	name      string
 	dev       uint32
 	kind      int // vnodeBlock or vnodeChar
@@ -45,11 +46,6 @@ func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
 	if !isDev || name == "" || strings.Contains(name, "/") {
 		return 0, nil
 	}
-	for at, v := range k.vnodes {
-		if v.name == name {
-			return at, v
-		}
-	}
 	n := k.diskNode(name)
 	if n == nil {
 		return 0, nil
@@ -58,11 +54,16 @@ func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
 	if n.Block {
 		kind = vnodeBlock
 	}
+	for at, v := range k.vnodes {
+		if v.node == n {
+			return at, v
+		}
+	}
 	if k.vnodes == nil {
 		k.vnodes = map[uint64]*kextVnode{}
 	}
 	at := kextVnodeBase + uint64(len(k.vnodes)+1)<<12
-	k.vnodes[at] = &kextVnode{name: name, kind: kind, dev: n.Dev}
+	k.vnodes[at] = &kextVnode{node: n, name: name, kind: kind, dev: n.Dev}
 	return at, k.vnodes[at]
 }
 
@@ -111,12 +112,26 @@ func (v *kextVnode) mode() uint64 {
 	return modeBlock
 }
 
+// anyAlias is whether any vnode of v's device, v among them, is as is says: one node's removed
+// and made again are two vnodes of one device (specfs's v_hashchain), whose state of the device
+// is had of them all.
+//
+// limit(source-only): a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), which was not measured
+func (k *kextHost) anyAlias(v *kextVnode, is func(*kextVnode) bool) bool {
+	for _, u := range k.vnodes {
+		if u.dev == v.dev && u.kind == v.kind && is(u) {
+			return true
+		}
+	}
+	return false
+}
+
 // openDevice is spec_open: the device's own open, counted, which a block device that a
-// filesystem is mounted on refuses (vfs_mountedon).
+// filesystem is mounted on, by any of its vnodes, refuses (vfs_mountedon).
 //
 // limit(divergence): opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back
 func (k *kextHost) openDevice(v *kextVnode, mode, proc uint64) uint64 {
-	if v.kind == vnodeBlock && v.mountedOn {
+	if v.kind == vnodeBlock && k.anyAlias(v, func(u *kextVnode) bool { return u.mountedOn }) {
 		return 16 // EBUSY
 	}
 	if err := k.call(k.deviceSwitch(v, 0, 0), uint64(v.dev), mode, v.mode(), proc) & 0xFFFFFFFF; err != 0 {
@@ -217,11 +232,11 @@ func kpiVnodeClose(k *kextHost) {
 }
 
 // closeDevice is vn_close of an open of a device: the open's use reference given back, and the
-// device closed at its last close (spec_close).
+// device closed at its last close, of any of its vnodes (spec_close, vcount).
 func (k *kextHost) closeDevice(v *kextVnode, flags, proc uint64) uint64 {
 	v.usecount--
 	v.opens--
-	if v.opens != 0 {
+	if k.anyAlias(v, func(u *kextVnode) bool { return u.opens != 0 }) {
 		return 0
 	}
 	return k.call(k.deviceSwitch(v, 8, 8), uint64(v.dev), flags, v.mode(), proc) & 0xFFFFFFFF

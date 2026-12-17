@@ -134,3 +134,14 @@ func (k *kextHost) formatVarargs(format, sp uint64) string {
 	k.call(vsnprintf, buf, size, format, sp)
 	return k.cstr(buf)
 }
+
+// cloneDevfsNodes is a copy of the nodes of their own, for a snapshot and a machine made of one,
+// whose nodes each change as they are read.
+func cloneDevfsNodes(nodes []*devfsNode) []*devfsNode {
+	out := make([]*devfsNode, len(nodes))
+	for i, n := range nodes {
+		c := *n
+		out[i] = &c
+	}
+	return out
+}

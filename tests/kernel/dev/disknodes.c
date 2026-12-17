@@ -81,5 +81,11 @@ int main(void) {
 	printf("as a user of the group staff alone:\n");
 	printf("/dev/rdisk0: open to read %s\n", said(open("/dev/rdisk0", O_RDONLY)));
 	printf("/dev/disk0: open to read %s\n", said(open("/dev/disk0", O_RDONLY)));
+	// What is refused before who may open it is asked.
+	printf("/dev/rdisk0: open to read and write at once %s\n", said(open("/dev/rdisk0", O_ACCMODE)));
+	printf("/dev/rdisk0/: open to read %s\n", said(open("/dev/rdisk0/", O_RDONLY)));
+	printf("/dev/rdisk0: open as a directory %s\n", said(open("/dev/rdisk0", O_RDONLY | O_DIRECTORY)));
+	printf("/dev/rdisk0: open to make it %s\n", said(open("/dev/rdisk0", O_RDONLY | O_CREAT | O_EXCL, 0600)));
+	printf("/dev/rdisk0: open to make it as a directory %s\n", said(open("/dev/rdisk0", O_RDONLY | O_CREAT | O_DIRECTORY, 0600)));
 	return 0;
 }

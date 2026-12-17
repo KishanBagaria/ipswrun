@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 816 sites across 136 files |
-| Structured `// limit(...)` annotations | 348 |
+| Structured `// limit(...)` annotations | 349 |
 | Source-comment epistemic caveats | 176 (77 source-only, 11 sip-off, 20 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2281,6 +2281,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
+| `source-only` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), which was not measured |
 | `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a build's trailing letter (26A5288a) has no place in a key's OS version and is left out. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a container object map's table of contents grows eight entries at a time when full, as Apple's APFS reference names the increment; no full one was seen. |

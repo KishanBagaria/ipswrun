@@ -51,13 +51,36 @@ type diskFD struct {
 	fmode uint64 // what the open was, as the kernel has it (FFLAGS)
 }
 
-// openDisk opens a disk's node: what its permissions do not let who asks do is refused
-// (EACCES), and then the device's own open is asked (spec_open), with the open's flags as the
-// kernel has them (FFLAGS: FREAD and FWRITE for O_RDONLY, O_WRONLY and O_RDWR).
+func (f *diskFD) accessMode() uint64 { return uint64(f.flags & 3) }
+
+// fflag is the open file's flags as the kernel has them now (fg_flag): what it was opened for,
+// and what fcntl has set since of what it may (F_SETFL), which the device's ioctls and reads are
+// given.
+func (f *diskFD) fflag() uint64 {
+	return f.fmode&^fileSettable | uint64(f.status().flags&fileSettable)
+}
+
+// openDisk opens a disk's node: an open with an access mode that is none of the three
+// (O_ACCMODE, 3), or to make a directory, is refused (EINVAL), one of it as a directory is
+// refused (ENOTDIR), and one to make it is refused, as it is there (EEXIST), as measured on
+// macOS 27.2 and 27.3; what its
+// permissions do not let who asks do is refused (EACCES), and then the device's own open is
+// asked (spec_open), with the open's flags as the kernel has them (FFLAGS: FREAD and FWRITE for
+// O_RDONLY, O_WRONLY and O_RDWR).
 func (p *Process) openDisk(path string, flags uint64) (int64, bool) {
 	n := p.diskNodeNamed(path)
 	if n == nil {
 		return 0, false
+	}
+	switch {
+	case flags&3 == 3, flags&(oCreate|oDirectory) == oCreate|oDirectory:
+		return -eINVAL, true
+	case asDirectory(path):
+		return -eNOTDIR, true
+	case flags&(oCreate|oExcl) == oCreate|oExcl:
+		return -eEXIST, true
+	case flags&oDirectory != 0:
+		return -eNOTDIR, true
 	}
 	want := map[uint64]uint16{0: 4, 1: 2, 2: 6}[flags&3]
 	if !p.permits(diskNodeInfo(n), want) {
@@ -86,7 +109,7 @@ func (f *diskFD) drop(p *Process) {
 	}
 	k := p.m.kext
 	restore := k.callingAs(p)
-	k.closeDevice(f.vnode, f.fmode, k.bsdProcFor(p))
+	k.closeDevice(f.vnode, f.fflag(), k.bsdProcFor(p))
 	restore()
 }
 
@@ -135,7 +158,7 @@ func (f *diskFD) ioctl(p *Process, a []uint64) int64 {
 		k.write(data, le64(arg))
 	}
 	restore := k.callingAs(p)
-	err := k.call(k.deviceSwitch(f.vnode, 24, 32), uint64(f.vnode.dev), uint64(cmd), data, f.fmode&fmask, k.bsdProcFor(p)) & 0xFFFFFFFF
+	err := k.call(k.deviceSwitch(f.vnode, 24, 32), uint64(f.vnode.dev), uint64(cmd), data, f.fflag()&fmask, k.bsdProcFor(p)) & 0xFFFFFFFF
 	restore()
 	if err != 0 {
 		return -int64(err)
@@ -170,7 +193,7 @@ func (f *diskFD) readAt(p *Process, off, n uint64) ([]byte, int64) {
 		stopKind(StopUnimplemented, "kext host: the kernel's uio_create, uio_addiov, uio_resid or uio_free is not among its symbols")
 	}
 	ioflag := uint64(0)
-	if f.fmode&fnonblock != 0 {
+	if f.fflag()&fnonblock != 0 {
 		ioflag |= ioNdelay
 	}
 	defer k.callingAs(p)()
