@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -91,5 +92,33 @@ func TestNECPCardRouteFlags(t *testing.T) {
 	p.m.routes4 = p.m.routes4[:1]
 	if _, ok := p.necpCardRoute(sockaddrIn([4]byte{17, 1, 1, 1})); ok {
 		t.Errorf("a route for 17.1.1.1 with no default route")
+	}
+}
+
+// A machine with the card is not snapshotted, and says why.
+func TestCardSnapshotRefused(t *testing.T) {
+	p := newProcess(t)
+	p.m.kext = newTestKextHost(t, p)
+	p.m.kext.pcie = &pcieHost{net: &virtioNet{}}
+	if _, err := p.m.Snapshot(); err == nil || !strings.Contains(err.Error(), "network card (a virtual Mac run with --network)") {
+		t.Fatalf("snapshot of a machine with the card: %v", err)
+	}
+}
+
+// A virtual Mac run with --network has its card before the kernel's drivers have found it: it
+// is not told of the host's interface meanwhile, and its machine is not snapshotted.
+func TestCardBeforeKextHost(t *testing.T) {
+	p := newProcess(t)
+	p.m.cfg.Network = true
+	p.m.cfg.OS = map[string]string{"model": "VirtualMac2,1"}
+	if !p.m.hasCard() || p.m.outside() != nil {
+		t.Fatalf("before the kext host: card %v, outside %v", p.m.hasCard(), p.m.outside())
+	}
+	if _, err := p.m.Snapshot(); err == nil {
+		t.Fatal("snapshot of a virtual Mac run with --network")
+	}
+	p.m.cfg.OS["model"] = "Mac14,2"
+	if p.m.hasCard() {
+		t.Fatal("a model with no virtual platform's bus has the card")
 	}
 }
