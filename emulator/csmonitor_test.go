@@ -1,11 +1,24 @@
 package emulator
 
 import (
+	"bytes"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/types"
 )
+
+// withCStrings gives f a __TEXT,__cstring of strs.
+func withCStrings(f *macho.File, strs ...string) *macho.File {
+	data := []byte(strings.Join(strs, "\x00") + "\x00")
+	s := &types.Section{SectionHeader: types.SectionHeader{Name: "__cstring", Seg: "__TEXT", Size: uint64(len(data))}}
+	r := bytes.NewReader(data)
+	s.SetReaders(r, io.NewSectionReader(r, 0, int64(len(data))))
+	f.Sections = append(f.Sections, s)
+	return f
+}
 
 // sptmKernel is as much of a kernel as says it is for a machine with the page table monitor.
 func sptmKernel() *macho.File {
@@ -18,7 +31,7 @@ func sptmKernel() *macho.File {
 func TestKextCodeSigningMonitor(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
-	f := &macho.File{}
+	f := withCStrings(&macho.File{}, "code signing monitor", csMonitorDescription)
 	s := &macho.Segment{}
 	s.Name = "__DATA_SPTM"
 	f.Loads = append(f.Loads, s)
@@ -53,10 +66,26 @@ func TestKextCodeSigningMonitor(t *testing.T) {
 func TestMonitorSysctlWithoutSPTM(t *testing.T) {
 	p := newProcess(t)
 	p.m.cfg.KernelReading = func(_ string, read func([]byte) ([]byte, error)) ([]byte, error) {
-		// ARM64 MH_EXECUTE with no segments. It cannot distinguish PPL from no monitor.
+		// ARM64 MH_EXECUTE with no segments: no build evidence of a monitor or of the sysctl.
 		return read(le32(0xfeedfacf, 0x0100000c, 0, 2, 0, 0, 0, 0))
 	}
 	if _, ok := p.sysctlValue("security.codesigning.monitor"); ok {
 		t.Fatal("inferred monitor without build evidence")
+	}
+}
+
+func TestPPLMonitor(t *testing.T) {
+	ppl := &macho.Segment{}
+	ppl.Name, ppl.Memsz = "__PPLTEXT", pageSize
+	f := withCStrings(&macho.File{}, csMonitorDescription)
+	f.Loads = append(f.Loads, ppl)
+	if got, ok := kernelMonitor(f); !ok || got != csMonitorPPL {
+		t.Errorf("PPL kernel: monitor %d, known %v", got, ok)
+	}
+	// macOS 11: PPL, but no such sysctl.
+	old := withCStrings(&macho.File{}, "code signing monitor")
+	old.Loads = append(old.Loads, ppl)
+	if _, ok := kernelMonitor(old); ok {
+		t.Error("a kernel without the sysctl has a monitor")
 	}
 }

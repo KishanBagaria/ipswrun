@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
-| Structured `// limit(...)` annotations | 365 |
+| Structured `// limit(...)` annotations | 366 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2323,6 +2323,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/clone.go`](emulator/clone.go) | XNU clonefile_internal permits only root to copy ownership. Native clone tests run unprivileged. |
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | XNU netagent_ctl_getopt and netagent_ctl_setopt reject a nil session after bind without connect. |
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | ctl_setup_kctl stops the automatic search at ctl_maxunit (65536). |
+| `unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor of a PPL kernel (macOS 15) is PPL from the source; no machine with PPL was measured. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read moves the node's time of access on at once; devfs, by the source, does so at most once in a few seconds (devfs_update_needed) and marks it for later otherwise |
