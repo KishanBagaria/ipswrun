@@ -199,76 +199,77 @@ type Machine struct {
 	powerFlags          map[string]bool // published by IOPMrootDomain
 	powerSettings       map[string]any  // private settings for drivers
 	queuedSleepUUID     string
-	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
-	powerAggressiveness map[uint32]uint32        // kPMSetAggressiveness / kPMGetAggressiveness values
-	powerUserAssertions uint32                   // kPMSetUserAssertionLevels bitmask
-	powerClamshellState uint32                   // kPMSetClamshellSleepState state
-	pass                map[passKey]bool         // which directories who may search, as found until something changes (see searchable)
-	passFragile         map[passKey]bool         // of those, what a name made may change: links, and names that are no directory or not there (see changedLinks)
-	passChanges         uint64                   // how many times a mode, an owner or a name has changed
-	passSeen            uint64                   // and how many of those pass was found after
-	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
-	flags               map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
-	apfsFlags           map[hostFile]uint64      // APFS inode flags set by filesystem controls
-	diskLevels          map[string][4]uint32     // free-space thresholds in blocks by volume mount
-	purgeable           map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
-	logins              map[uint32]string        // the login names root has given sessions (setlogin), by session
-	classes             map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
-	containers          map[hostFile]bool        // the folders that are apps' containers (see containers.go)
-	acls                map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
-	packageExts         packageExtensions        // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
-	resolver            uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
-	caches              [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
-	nextEventToken      uint64                   // last subscription token assigned by launchd
-	polls               []carried                // unattributed launchd poll rights from older snapshots
-	multicastRoute      bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
-	eventID             uint32                   // how many events the kernel has told of on its event sockets: the last one's number
-	vmObjectID          uint32                   // last opaque VM object name assigned by this machine
-	pipes               uint64                   // how many pipes were ever made: the next one's number
-	psetControl         *port                    // default processor set control port
-	hostPriv            *port                    // the privileged host port, distinct from host even in a root process
-	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
-	seenAt              map[string]fileID        // the names those files were seen under (see seenNames)
-	seen                map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
-	ranges              map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
-	lockNames           map[string]uint64        // the files of the system volume that were locked whole, by name
-	imageDirCounts      map[string]int           // entry counts from the immutable system volume
-	systemWritten       int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
-	devTimes            map[string]devfsTimes    // the times of the device nodes the host answers for, once asked about or used (see devtimes.go)
-	groupSeq            uint64                   // order in which processes enter process groups
-	sendWaiters         int                      // recomputed when checking blocked Mach sends
-	waitSeq             uint64                   // wait order across processes sharing a queue
-	lockSeq             uint64                   // the last place given in a line of those that wait for such a lock
-	uniques             uint64                   // how many processes were given a number of their own, after launchd's
-	versions            uint32                   // how many versions were given, after launchd's (see lineage)
-	sfi                 forcedIdle               // selective forced idle timers and launchd policy
-	launchdCPU          time.Duration            // bootstrap dispatch time for the task ledger
-	launchdNice         int64                    // nice value of pid 1, which has no Process
-	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
-	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
-	started             uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
-	ioRoot              *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
-	utilStore           *utilStore               // the device's own storage, once opened (see avp.go)
-	ioLastID            uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
-	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
-	ioWatches           []*ioIterator            // IOServiceUserNotification registrations
-	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
-	ioPowerConns        int                      // open connections attached to IOPMrootDomain
-	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services the kernel cannot be asked of, by class
-	ioKextIterRefs      map[string]int           // live iterators referencing each kext-backed service, by class
-	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
-	cardInterfaces      []*kextIfnet             // the interfaces of the machine's network cards, as their drivers attached them (kext_ifnet.go)
-	bpfCount            int                      // how many bpf nodes have been made, past the first (bpf.go)
-	bpfs                map[int]*bpfDev          // the bpf devices open, by minor
-	interfaceOrder      []uint32                 // the interfaces' order, by their numbers, as root set it (SIOCSIFORDER)
-	routes6             []*route6                // the routes of the newer domain the kernel made of the card's addresses (cardnet6.go)
-	ndrvOpen            int                      // the network driver sockets not yet closed (ndrv.go)
-	netTimers           []netTimer               // what the network layer does at a time of its own (cardnet6.go)
-	lastIfIndex         uint32                   // the number of the last interface attached, the loopback's 1 before any
-	routes4             []*route4                // the routes of the Internet beyond the loopback, on a machine with a card (cardroute.go)
-	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
-	ioDriverIterRefs    []int                    // live iterators referencing each Config.Drivers entry
-	ioDriverConns       []int                    // open connections attached to each Config.Drivers entry
+	zoneOffset          int64                        // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
+	powerAggressiveness map[uint32]uint32            // kPMSetAggressiveness / kPMGetAggressiveness values
+	powerUserAssertions uint32                       // kPMSetUserAssertionLevels bitmask
+	powerClamshellState uint32                       // kPMSetClamshellSleepState state
+	pass                map[passKey]bool             // which directories who may search, as found until something changes (see searchable)
+	passFragile         map[passKey]bool             // of those, what a name made may change: links, and names that are no directory or not there (see changedLinks)
+	passChanges         uint64                       // how many times a mode, an owner or a name has changed
+	passSeen            uint64                       // and how many of those pass was found after
+	said                map[hostFile]uint16          // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
+	flags               map[hostFile]uint32          // the flags a file carries beside its mode, where it has any (see chflags)
+	apfsFlags           map[hostFile]uint64          // APFS inode flags set by filesystem controls
+	diskLevels          map[string][4]uint32         // free-space thresholds in blocks by volume mount
+	purgeable           map[hostFile]uint64          // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
+	logins              map[uint32]string            // the login names root has given sessions (setlogin), by session
+	classes             map[hostFile]int8            // the class of protection of the files and directories that were given one (see protection.go)
+	containers          map[hostFile]bool            // the folders that are apps' containers (see containers.go)
+	acls                map[hostFile]*acl            // the access control lists of the files that have one (see acls.go)
+	packageExts         packageExtensions            // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
+	resolver            uint32                       // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
+	caches              [2]uint32                    // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
+	nextEventToken      uint64                       // last subscription token assigned by launchd
+	polls               []carried                    // unattributed launchd poll rights from older snapshots
+	multicastRoute      bool                         // root added the route for what is sent to many on the local net (see routesocket.go)
+	trackers            map[trackerKey]*trackerEntry // the kernel's table of the domains addresses were found by (tracker.go)
+	eventID             uint32                       // how many events the kernel has told of on its event sockets: the last one's number
+	vmObjectID          uint32                       // last opaque VM object name assigned by this machine
+	pipes               uint64                       // how many pipes were ever made: the next one's number
+	psetControl         *port                        // default processor set control port
+	hostPriv            *port                        // the privileged host port, distinct from host even in a root process
+	host, clocks, pset  *port                        // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
+	seenAt              map[string]fileID            // the names those files were seen under (see seenNames)
+	seen                map[fileID]string            // where each file a guest has looked at is, by its number (see saw)
+	ranges              map[hostFile][]rangeLock     // the locks open files hold on parts of files (see rangelocks.go)
+	lockNames           map[string]uint64            // the files of the system volume that were locked whole, by name
+	imageDirCounts      map[string]int               // entry counts from the immutable system volume
+	systemWritten       int64                        // when the system volume's files were last written; -1 if the image does not say (see systemTime)
+	devTimes            map[string]devfsTimes        // the times of the device nodes the host answers for, once asked about or used (see devtimes.go)
+	groupSeq            uint64                       // order in which processes enter process groups
+	sendWaiters         int                          // recomputed when checking blocked Mach sends
+	waitSeq             uint64                       // wait order across processes sharing a queue
+	lockSeq             uint64                       // the last place given in a line of those that wait for such a lock
+	uniques             uint64                       // how many processes were given a number of their own, after launchd's
+	versions            uint32                       // how many versions were given, after launchd's (see lineage)
+	sfi                 forcedIdle                   // selective forced idle timers and launchd policy
+	launchdCPU          time.Duration                // bootstrap dispatch time for the task ledger
+	launchdNice         int64                        // nice value of pid 1, which has no Process
+	launchdUUID         *[16]byte                    // the UUID of the release's launchd, once a process has asked for it
+	launchdPlatform     *uint32                      // the Mach-O platform of the release's launchd, once a process has asked for it
+	started             uint32                       // how many processes were ever made: a pid is not given twice, whatever has ended since
+	ioRoot              *ioEntry                     // the root of the I/O Registry, once a process has asked for it (see registry.go)
+	utilStore           *utilStore                   // the device's own storage, once opened (see avp.go)
+	ioLastID            uint64                       // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
+	ioPowerID           uint64                       // registry entry ID of IOPMrootDomain
+	ioWatches           []*ioIterator                // IOServiceUserNotification registrations
+	ioPowerIterRefs     int                          // live iterators referencing IOPMrootDomain
+	ioPowerConns        int                          // open connections attached to IOPMrootDomain
+	ioKextIDs           map[string]uint64            // registry entry IDs of kext-backed services the kernel cannot be asked of, by class
+	ioKextIterRefs      map[string]int               // live iterators referencing each kext-backed service, by class
+	ioKextConns         map[string]int               // open connections attached to each kext-backed service, by class
+	cardInterfaces      []*kextIfnet                 // the interfaces of the machine's network cards, as their drivers attached them (kext_ifnet.go)
+	bpfCount            int                          // how many bpf nodes have been made, past the first (bpf.go)
+	bpfs                map[int]*bpfDev              // the bpf devices open, by minor
+	interfaceOrder      []uint32                     // the interfaces' order, by their numbers, as root set it (SIOCSIFORDER)
+	routes6             []*route6                    // the routes of the newer domain the kernel made of the card's addresses (cardnet6.go)
+	ndrvOpen            int                          // the network driver sockets not yet closed (ndrv.go)
+	netTimers           []netTimer                   // what the network layer does at a time of its own (cardnet6.go)
+	lastIfIndex         uint32                       // the number of the last interface attached, the loopback's 1 before any
+	routes4             []*route4                    // the routes of the Internet beyond the loopback, on a machine with a card (cardroute.go)
+	ioDriverIDs         []uint64                     // registry entry IDs parallel to cfg.Drivers
+	ioDriverIterRefs    []int                        // live iterators referencing each Config.Drivers entry
+	ioDriverConns       []int                        // open connections attached to each Config.Drivers entry
 	clock               *clock
 	deadline            time.Time // of the run, as every time here by the machine's clock
 	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for

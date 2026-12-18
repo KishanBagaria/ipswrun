@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 874 sites across 146 files |
-| Structured `// limit(...)` annotations | 415 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 875 sites across 147 files |
+| Structured `// limit(...)` annotations | 420 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -200,6 +200,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/terminals.go`](emulator/terminals.go) | 7 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
+| [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
 | [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
@@ -2101,6 +2102,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/tracker.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysTrackerAction` | `unimplemented` | tracker_action's dump of the table of domains |
+
+</details>
+
+<details>
 <summary><code>emulator/trustcache.go</code> (3)</summary>
 
 | Function | Kind | Message |
@@ -2427,7 +2437,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/routedump.go`](emulator/routedump.go) | a route's reference count and use (rtm_refcnt, rtm_use) are said as none; the kernel counts the sockets and packets that went by it |
 | `divergence` | [`emulator/routedump.go`](emulator/routedump.go) | no neighbour's route (an ARP or NDP entry: the router's, the subnet's broadcast address's, a group's) is there: the machine's own IP layer sends nothing by the card, its sockets going out by the host's, so the kernel would have resolved none |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
+| `divergence` | [`emulator/tracker.go`](emulator/tracker.go) | nothing looks the table up: a connection to an address in it is not marked a known tracker's, nor given its domain for the network's policy, which are not modelled |
+| `divergence` | [`emulator/tracker.go`](emulator/tracker.go) | the table is not aged: the kernel's drops an entry not used for 10 seconds (120 once a policy used it) |
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
+| `divergence` | [`emulator/udp.go`](emulator/udp.go) | a delegated socket's statistics and policy are not the other process's: neither is modelled of a socket |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `divergence` | [`emulator/wire.go`](emulator/wire.go) | the VM host's network advertises a prefix of its own (fdb2:… on the VM measured, the host's, by router advertisement), which is not known here: no router advertisement is sent, so the machine has no address of the newer domain but its link-local one |
 | `divergence` | [`emulator/wire.go`](emulator/wire.go) | the host leaves out the server's name (sname, the host's own name, as the VM measured) here |
@@ -2447,6 +2460,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
+| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine whose kernel's table of domains (tracker_action) has entries is not snapshotted: they are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
@@ -2666,6 +2680,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO group selection for recipients other than the writer, and a sender whose effective UID differs from its real UID, follow XNU. |
 | `unmeasured` | [`emulator/threadctl.go`](emulator/threadctl.go) | Explicit override resource counts and dispatch owner checks follow XNU. Thread priorities remained unchanged in threadctl.c. |
 | `unmeasured` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | The standard 10 ms quantum was measured on macOS only. |
+| `unmeasured` | [`emulator/tracker.go`](emulator/tracker.go) | tracker_action as a process entitled to the table is from xnu's source: adding to a measuring Mac's table would change its kernel until it restarts |
 | `unmeasured` | [`emulator/txm.go`](emulator/txm.go) | every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |

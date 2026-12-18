@@ -1184,6 +1184,8 @@ const (
 	optionStamp              = 0x400      // SO_TIMESTAMP: when a datagram came is told beside it
 	optionTrafficClass       = 0x1086     // SO_TRAFFIC_CLASS
 	optionRecvAnyIf          = 0x1104     // SO_RECV_ANYIF
+	optionRandomPort         = 0x1082     // SO_RANDOMPORT
+	optionDelegated          = 0x1107     // SO_DELEGATED
 	optionDelegatedUUID      = 0x1108     // SO_DELEGATED_UUID
 	optionNecpClientUUID     = 0x1111     // SO_NECP_CLIENTUUID
 	optionNecpListenUUID     = 0x1120     // SO_NECP_LISTENUUID
@@ -1335,8 +1337,10 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
 		case optionTrafficClass, optionRecvAnyIf, optionReceiveLeast, optionSendLeast:
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
-		case optionDelegatedUUID:
+		case optionDelegatedUUID, optionDelegated:
 			return nil, -eNOPROTOOPT, true
+		case optionRandomPort: // SOF_BINDRANDOMPORT, as measured
+			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 		case optionNecpClientUUID: // the client's, or sixteen bytes of nothing, as measured
 			return append([]byte(nil), u.necpUUID[:]...), 0, true
 		case optionNecpListenUUID: // of a socket with no port kept for it outside, as measured
@@ -1518,6 +1522,25 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	}
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
 		return errno
+	}
+	if a[1] == levelSocket && a[2] == optionRandomPort {
+		// SO_RANDOMPORT: whether a port the kernel chooses is to be one at random, kept as the
+		// socket's flag (SOF_BINDRANDOMPORT, 0x1000), which is what is said back. A Mac chooses
+		// every UDP port at random already (net.inet.udp.randomize_ports). As measured (macOS
+		// 27.3) of both domains: fewer than four bytes are EINVAL, more are taken, and anything
+		// but nothing sets it.
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if p.u32(a[3]) != 0 {
+			u.kept[[2]uint64{a[1], a[2]}] = 0x1000
+		} else {
+			delete(u.kept, [2]uint64{a[1], a[2]})
+		}
+		return 0
+	}
+	if a[1] == levelSocket && a[2] == optionDelegated {
+		return p.delegate(u.kept, a)
 	}
 	if a[1] == levelSocket && a[2] == 0x1109 && u.port == 0 && !u.connected && u.host == nil {
 		// SO_NECP_ATTRIBUTES, which Network.framework tells a socket it is about to use: what it
@@ -2066,4 +2089,31 @@ func (p *Process) udpConnInfo(u *udp, a []uint64) (int64, bool) {
 	le.PutUint32(b[56:], 0)
 	p.write(a[2], b)
 	return 0, true
+}
+
+// delegate is SO_DELEGATED (so_set_effective_pid): the socket is said to be used on behalf of
+// another process, whose number is kept for it, or of none when it is the caller's. As measured
+// (macOS 27.3) of both domains, as a user and as root: fewer than four bytes are EINVAL and more
+// are taken; 0 is EINVAL; another's number is EACCES but to root or a process entitled to
+// delegate a socket; a number no process has (a negative one too) is then ESRCH. What is said of
+// the socket by the network's statistics and policy on the other's behalf is not modelled.
+// limit(divergence): a delegated socket's statistics and policy are not the other process's: neither is modelled of a socket
+func (p *Process) delegate(kept map[[2]uint64]uint32, a []uint64) int64 {
+	if a[4] < 4 {
+		return -eINVAL
+	}
+	pid := int32(p.u32(a[3]))
+	switch {
+	case pid == 0:
+		return -eINVAL
+	case uint32(pid) != p.pid && p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.network.socket-delegate"):
+		return -eACCES
+	case pid < 0 || uint32(pid) != launchdPID && p.m.process(uint32(pid)) == nil:
+		return -eSRCH
+	case uint32(pid) == p.pid:
+		delete(kept, [2]uint64{levelSocket, optionDelegated})
+	default:
+		kept[[2]uint64{levelSocket, optionDelegated}] = uint32(pid)
+	}
+	return 0
 }

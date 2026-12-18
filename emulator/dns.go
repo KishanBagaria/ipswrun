@@ -14,7 +14,10 @@ import (
 // macOS 27.2.1), answering connection_request (1), query_request (8, used by libsystem_info's
 // getaddrinfo, and by DNSServiceQueryRecord for a record of any kind), addrinfo_request (15), release_request (18), and cancel_request (63) via the
 // host's resolver (hostLookup), whose addresses and how long each holds are passed on. Without
-// --network, /var/run/mDNSResponder does not exist and libinfo resolves only /etc/hosts.
+// --network, /var/run/mDNSResponder does not exist and libinfo resolves only /etc/hosts. On a
+// machine with the network card, where launchd listens there for the release's mDNSResponder (a
+// virtual Mac with --identity), it is that which answers, through the card's network's name
+// server (localsockets.go), and this stand-in is not used.
 
 const (
 	dnssdVersion = 1

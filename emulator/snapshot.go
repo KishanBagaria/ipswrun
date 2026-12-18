@@ -1780,6 +1780,10 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 		// limit(snapshot): a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved
 		return nil, errors.New("cannot snapshot a machine with a network card (a virtual Mac run with --network): its interface's addresses, groups and routes, the bpf devices, the network layer's timers and the wire's lease are not saved")
 	}
+	if len(m.trackers) != 0 {
+		// limit(snapshot): a machine whose kernel's table of domains (tracker_action) has entries is not snapshotted: they are not saved
+		return nil, errors.New("cannot snapshot a machine whose table of the domains addresses were found by has entries")
+	}
 	if m.ndrvOpen != 0 {
 		// limit(snapshot): a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved
 		return nil, errors.New("cannot snapshot a machine with a network driver socket open")

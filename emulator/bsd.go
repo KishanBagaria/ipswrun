@@ -113,7 +113,7 @@ func init() {
 		"stack_snapshot_with_config": {3, refused("stack_snapshot_with_config", ePERM, true)},
 		"microstackshot":             {3, refused("microstackshot", ePERM, true)},
 		"grab_pgo_data":              {4, refused("grab_pgo_data", ePERM, true)},
-		"tracker_action":             {3, refused("tracker_action", ePERM, true)},
+		"tracker_action":             {3, sysTrackerAction},
 		"graftdmg":                   {4, refused("graftdmg", ePERM, true)},
 		"ungraftdmg":                 {2, refused("ungraftdmg", ePERM, true)},
 

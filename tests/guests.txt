@@ -410,6 +410,8 @@ trusted	tests/kernel/system	macos
 ifaddr	tests/kernel/sockets	macos	--root
 # cardnet looks at the network configd sets up over a virtual Mac's network card, which a run with --network gives it.
 cardnet	tests/kernel/sockets	macos	--device VirtualMac2,1 --identity --network
+# cardnames resolves names through mDNSResponder over a virtual Mac's network card: it needs a way out, and example.com to be found.
+cardnames	tests/kernel/sockets	macos	--device VirtualMac2,1 --identity --network
 nstat	tests/kernel/sockets	macos
 threadid	tests/kernel/system	macos	--root
 threadspawn	tests/kernel/system	macos	--root
@@ -610,3 +612,4 @@ reuseshared	tests/kernel/system	macos,ios
 fileledger	tests/kernel/system	macos,ios
 nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios
+udpdelegate	tests/kernel/sockets	macos

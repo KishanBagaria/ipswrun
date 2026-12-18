@@ -412,9 +412,19 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		return -eISCONN
 	}
 	if p.m.cfg.Network && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
-		return p.dnsConnect(s)
+		// Names are answered by the release's mDNSResponder, where launchd listens for it, on a
+		// machine with the network card, whose name server its queries reach; otherwise by
+		// the stand-in (dns.go).
+		// Only where nothing is at the name: another failure (no permission, not a socket) is
+		// the caller's to see.
+		if !p.m.hasCard() {
+			return p.dnsConnect(s)
+		}
 	}
 	to, errno := p.localSocketAt(path)
+	if errno == -eNOENT && p.m.cfg.Network && p.m.hasCard() && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
+		return p.dnsConnect(s)
+	}
 	if errno != 0 {
 		return errno
 	}

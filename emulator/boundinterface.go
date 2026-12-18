@@ -39,6 +39,13 @@ func (p *Process) setBoundInterface(s *socket, a []uint64, six, mapped, outbound
 		return -eFAULT
 	}
 	index := p.u32(a[3])
+	if u, ok := s.proto.(*udp); ok && index > 1 && p.m.cardIndexed(index) != nil {
+		// The card's interface, by which everything the machine sends beyond it goes, and
+		// which it takes all it receives by: a datagram to the loopback is still sent and
+		// taken there, as measured (macOS 27.3).
+		u.kept[u.interfaceKey()] = index
+		return 0
+	}
 	if index > 1 && index == p.m.outsideIndex() || index == 1 && outbound {
 		p.unimplemented("binding an Internet socket to an interface across the host network boundary", a)
 		return -eNOSYS
