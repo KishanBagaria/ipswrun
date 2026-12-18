@@ -77,6 +77,7 @@ type kextIfnet struct {
 	// What the network layer above it keeps (cardnet.go).
 	metric    uint32          // if_metric
 	protocols map[uint32]bool // the families attached to it (proto_plumb)
+	promisc   int             // how many ask for promiscuous mode (bpf.go)
 	in4       []cardAddr4     // its addresses of the Internet
 	in6       []cardAddr6     // its addresses of the newer domain (cardnet6.go)
 	addrSeq   int             // how many addresses it has been given, which orders them
@@ -552,8 +553,17 @@ func kpiIfnetInputExtended(k *kextHost) {
 		return
 	}
 	for m := head; m != 0; {
-		next := k.mbufAt(m, "ifnet_input_extended").nextpkt
+		mb := k.mbufAt(m, "ifnet_input_extended")
+		next := mb.nextpkt
 		frame := k.mbufBytes(m)
+		// The frame's header is where the driver said (mbuf_pkthdr_setheader), before its data
+		// where the driver has taken it off, as Ethernet drivers do for ether_demux.
+		if data := mb.buf + mb.off; mb.header != data {
+			if mb.header == 0 || mb.header > data || data-mb.header != uint64(i.hdrlen) {
+				stopKind(StopUnimplemented, "kext %s receives a packet whose frame header (%#x) is not the interface's header length before its data (%#x)", i, mb.header, data)
+			}
+			frame = append(k.read(mb.header, data-mb.header), frame...)
+		}
 		k.freeChain(m)
 		k.m.received(i, frame)
 		m = next
@@ -564,6 +574,7 @@ func kpiIfnetInputExtended(k *kextHost) {
 // received is a frame the interface received: a network driver socket's whose spec takes its
 // ether type (ndrv.go). Nothing else on the machine takes frames.
 func (m *Machine) received(i *kextIfnet, frame []byte) {
+	m.bpfTap(i, frame, false)
 	if len(frame) >= 14 && m.ndrvReceived(i, frame) {
 		return
 	}

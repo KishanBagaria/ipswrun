@@ -176,6 +176,7 @@ func (p *Process) deviceNames() []string {
 	if p.m.kext != nil {
 		names = append(names, p.m.kext.diskNodeNames()...)
 	}
+	names = append(names, p.bpfNames()...)
 	return names
 }
 

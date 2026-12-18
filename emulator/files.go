@@ -2437,6 +2437,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 	if n, ok := p.openTerminal(path, flags); ok {
 		return n
 	}
+	if n, ok := p.openBPF(path, flags); ok {
+		return n
+	}
 	if n, ok := p.openDisk(path, flags); ok {
 		return n
 	}
@@ -6066,6 +6069,9 @@ func (p *Process) devfsDevice(path string) (fileInfo, bool) {
 	}
 	if n := p.diskNodeNamed(path); n != nil {
 		return diskNodeInfo(n), true
+	}
+	if n := p.bpfNamed(path); n >= 0 {
+		return bpfInfo(p.absolute(path), n), true
 	}
 	return fileInfo{}, false
 }

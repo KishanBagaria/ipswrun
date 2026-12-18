@@ -258,6 +258,8 @@ type Machine struct {
 	ioKextIterRefs      map[string]int           // live iterators referencing each kext-backed service, by class
 	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
 	cardInterfaces      []*kextIfnet             // the interfaces of the machine's network cards, as their drivers attached them (kext_ifnet.go)
+	bpfCount            int                      // how many bpf nodes have been made, past the first (bpf.go)
+	bpfs                map[int]*bpfDev          // the bpf devices open, by minor
 	routes6             []*route6                // the routes of the newer domain the kernel made of the card's addresses (cardnet6.go)
 	ndrvOpen            int                      // the network driver sockets not yet closed (ndrv.go)
 	netTimers           []netTimer               // what the network layer does at a time of its own (cardnet6.go)

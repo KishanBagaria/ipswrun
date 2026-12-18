@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 858 sites across 143 files |
-| Structured `// limit(...)` annotations | 394 |
-| Source-comment epistemic caveats | 177 (75 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 868 sites across 144 files |
+| Structured `// limit(...)` annotations | 396 |
+| Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -81,6 +81,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
+| [`emulator/bpf.go`](emulator/bpf.go) | 9 | stopKind, unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
 | [`emulator/cardnet.go`](emulator/cardnet.go) | 5 | unimplemented |
 | [`emulator/cardnet6.go`](emulator/cardnet6.go) | 4 | unimplemented |
@@ -113,7 +114,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
-| [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | 7 | stopKind |
+| [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | 8 | stopKind |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
 | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
@@ -423,6 +424,23 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.setBoundInterface` | `unimplemented` | binding an Internet socket to an interface across the host network boundary |
+
+</details>
+
+<details>
+<summary><code>emulator/bpf.go</code> (9)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `bpfDev.noTimer` | `stopKind` | a poll or select on a bpf device that is not immediate and has a read timeout, whose timer was not modelled |
+| `bpfFD.filtered` | `stopKind` | a kqueue on a bpf device that is not immediate and has a read timeout, whose timer was not modelled |
+| `bpfFD.ioctl` | `unimplemented` | a bpf device bound to an interface other than the network card's |
+| `bpfFD.ioctl` | `unimplemented` | a bpf device that signals what it catches (FIOASYNC) |
+| `bpfFD.ioctl` | `unimplemented` | a bpf read timeout longer than itimerfix takes |
+| `bpfFD.ioctl` | `unimplemented` | ioctl %#x of a bpf device |
+| `bpfFD.ioctl` | `unimplemented` | the link type of a bpf device on an interface that is not Ethernet |
+| `bpfFD.write` | `unimplemented` | a frame longer than the interface's MTU written to a bpf device |
+| `bpfFD.write` | `unimplemented` | a frame shorter than an Ethernet header written to a bpf device |
 
 </details>
 
@@ -873,7 +891,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_ifnet.go</code> (7)</summary>
+<summary><code>emulator/kext_ifnet.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -883,6 +901,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of a native Skywalk interface (%s%d), which is not modelled |
 | `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of an interface that is polled for what it receives (%s%d), which is not modelled |
 | `kpiIfnetDetach` | `stopKind` | kext ifnet_detach of %s%d, which is not modelled |
+| `kpiIfnetInputExtended` | `stopKind` | kext %s receives a packet whose frame header (%#x) is not the interface's header length before its data (%#x) |
 | `kpiIfnetIoctl` | `stopKind` | kext ifnet_ioctl %#x of %s for the protocol %d, whose ioctls are not modelled |
 
 </details>
@@ -2425,6 +2444,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured. |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads, zero here, was not found in the host, which keeps what it was given at its start and takes no write, nor read of a virtual Mac |
+| `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | a bpf node's inode and times are not measured; it has those of any device node here |
+| `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | the driver is not told of promiscuous mode (SIOCSIFFLAGS), nor the routing sockets |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a path whose letters differ in case from the file's own name, on a volume that does not mind case, is taken as written as its own name |
@@ -2618,12 +2639,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (75)</summary>
+<summary>From XNU source (unmeasured) (76)</summary>
 
 | File | Comment |
 | --- | --- |
 | [`emulator/acls.go`](emulator/acls.go) | evaluateACL is what a file's list says of rights a process asks for, as the kernel's kauth_acl_evaluate has it (from the source and not measured): entries only for handing down are passed over; one that denies any right asked for denies… |
 | [`emulator/acls.go`](emulator/acls.go) | from the source, not measured: a link is made without what is handed down |
+| [`emulator/bpf.go`](emulator/bpf.go) | bpf_movein: more than the MTU and BPF_WRITE_LEEWAY, from xnu's source |
 | [`emulator/bsd.go`](emulator/bsd.go) | An iPhone's kernel is built without audit (ENOSYS, from the source). |
 | [`emulator/bsd.go`](emulator/bsd.go) | From the source, not measured: memory that may be run is EPERM, and memory inherited at a fork stays ENOTSUP whatever is written to it since. |
 | [`emulator/bsd.go`](emulator/bsd.go) | sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first; with no room, how many, and with too little EINVAL (from the source). |

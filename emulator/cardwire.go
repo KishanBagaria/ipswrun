@@ -6,13 +6,15 @@ package emulator
 // up (ifnet_input) is the machine's to take. The card's other side is the wire, the network
 // a VM's card is attached to (Virtualization's NAT: vmnet's shared network), as wire.go has it.
 
-// cardSend puts the frame on the interface's send queue and tells the driver to start, as soon
-// as no kernel code is running (at once, from a system call).
+// cardSend puts the frame on the interface's send queue, seen first by the bpf devices that see
+// what it sends, and tells the driver to start, as soon as no kernel code is running (at once,
+// from a system call).
 func (m *Machine) cardSend(i *kextIfnet, frame []byte) {
 	k := m.kext
 	if i.start == 0 {
 		stopf("the network layer sends by %s, whose driver takes each packet by its output, which is not modelled", i)
 	}
+	m.bpfTap(i, frame, true)
 	_, mhlen, _ := k.mbufSizes()
 	at := k.newMbuf(mbufTypeData, true)
 	if n := uint64(len(frame)); n > mhlen {
