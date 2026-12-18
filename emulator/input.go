@@ -363,8 +363,11 @@ func (m *Machine) waitInput(at time.Time) bool {
 }
 
 // displayStill is how many of a display's pixels in a million may change and it still be
-// still: what a caret's blinking changes of a 1920 by 1080 display, some thirty pixels.
-const displayStill = 100
+// still: some sixty of a 1920 by 1080 display, more than a caret's blinking changes (32 pixels
+// of a password field's, 48 where it is put between two columns, as measured of macOS 27.2.1's
+// login window) and fewer than a turn of the login's progress spinner does (75 to 92), which
+// is shown, and goes on turning, until the user's session is up.
+const displayStill = 29
 
 // waitStill waits until the display has shown a picture, not of one colour, that changed by
 // no more than displayStill pixels in a million for a while of the machine's time, looking at

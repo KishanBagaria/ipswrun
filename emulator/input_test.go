@@ -200,9 +200,11 @@ func TestLiveSecret(t *testing.T) {
 }
 
 // TestDisplayStill: a picture of one colour is not taken to be shown, and a caret's few pixels
-// do not stop a picture from being still where a window's would.
+// do not stop a 1920 by 1080 picture from being still where a turn of the login's spinner, or
+// a window, would (sizes as measured of macOS 27.2.1's login window).
 func TestDisplayStill(t *testing.T) {
-	plain := make([]byte, 4*1000*1000)
+	const width, height = 1920, 1080
+	plain := make([]byte, 4*width*height)
 	if !oneColour(plain) {
 		t.Error("a black picture is of more than one colour")
 	}
@@ -211,19 +213,26 @@ func TestDisplayStill(t *testing.T) {
 	if oneColour(picture) {
 		t.Error("a picture with a pixel of its own is taken to be of one colour")
 	}
-	caret := slices.Clone(picture)
-	for i := range 32 {
-		caret[4*(1000*i+7)] = 0xff
-		caret[4*(1000*i+7)+3] = 0x80 // the fourth byte is not shown
+	still := func(n int) bool { return n*1_000_000 <= displayStill*len(picture)/4 }
+	changed := func(columns, rows int) int {
+		b := slices.Clone(picture)
+		for y := range rows {
+			for x := range columns {
+				b[4*(width*(900+y)+900+x)] = 0xff
+				b[4*(width*(900+y)+900+x)+3] = 0x80 // the fourth byte is not shown
+			}
+		}
+		return changedPixels(picture, b)
 	}
-	if n := changedPixels(picture, caret); n != 32 || n*1_000_000 > displayStill*len(caret)/4 {
-		t.Errorf("a caret changes %d pixels, which is not still", n)
+	for _, caret := range []int{2, 3} {
+		if n := changed(caret, 16); n != caret*16 || !still(n) {
+			t.Errorf("a caret %d columns wide changes %d pixels, which is not still", caret, n)
+		}
 	}
-	window := slices.Clone(picture)
-	for i := range 200 {
-		window[4*i+2] = 0x40
+	if n := 75; still(n) {
+		t.Errorf("the login's spinner's turn of %d pixels is taken to be still", n)
 	}
-	if n := changedPixels(picture, window); n*1_000_000 <= displayStill*len(window)/4 {
+	if n := changed(200, 1); still(n) {
 		t.Errorf("a window's %d pixels are taken to be still", n)
 	}
 }
