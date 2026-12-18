@@ -4,7 +4,7 @@ import "testing"
 
 func TestLaunchdPlistValues(t *testing.T) {
 	p := newProcess(t)
-	p.uid = 501
+	p.uid, p.initialDomain = 501, bootstrapUser
 	raw := map[string]any{
 		"Label": "test.agent", "LimitLoadToSessionType": "Background",
 		"StartInterval": uint64(45), "ExitTimeOut": int64(13), "Umask": "027",
@@ -54,9 +54,22 @@ func TestLaunchdPlistValues(t *testing.T) {
 	}
 
 	// A daemon can run under a service account in the system domain.
-	p.plist = &Job{Label: "test.daemon", plist: &launchdJob{}}
+	p.plist, p.initialDomain = &Job{Label: "test.daemon", plist: &launchdJob{}}, bootstrapSystem
 	check(3, int64(0))
 	check(6, "System")
+	// So can a program a daemon runs as a user (sudo -u, createhomedir's userInit): the domain
+	// is the system's, and launchd says so (macOS 27.2, measured from a job of the system's).
+	p.plist = nil
+	check(3, int64(0))
+	check(6, "System")
+	// And root in the user's domain (sudo in a user's session, launchctl asuser) is told the
+	// user's, Aqua and the user's uid (macOS 27.2, measured).
+	if p.m.user.uid == 0 {
+		t.Fatal("the test machine's user is root")
+	}
+	p.uid, p.initialDomain = 0, bootstrapUser
+	check(3, int64(p.m.user.uid))
+	check(6, "Aqua")
 }
 
 func TestJobValueUnsupportedRequests(t *testing.T) {

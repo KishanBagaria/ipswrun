@@ -37,15 +37,19 @@ func (p *Process) jobValue(request, reply *xpcDictionary) bool {
 			reply.set("out", "LoginWindow")
 		case job != nil && job.inLaunchDomain(2):
 			reply.set("out", "Background")
-		case !p.userSession && (p.uid == 0 || job != nil && !job.Agent):
+		case !p.inUserDomain():
+			// The domain's, whoever the process has become since: a job of the system's that
+			// runs a program as a user (sudo -u) is told System and uid 0 (macOS 27.2, measured).
 			reply.set("out", "System")
 		default:
 			reply.set("out", "Aqua")
 		}
 	case jobManagerUID:
-		uid := p.uid
-		if job != nil && !job.Agent && !p.userSession {
-			uid = 0
+		// The domain's too: root in the user's domain (sudo, launchctl asuser) is told the
+		// user's uid (macOS 27.2, measured).
+		var uid uint32
+		if p.inUserDomain() {
+			uid = p.m.user.uid
 		}
 		reply.set("out", int64(uid))
 	case jobManagerPID:

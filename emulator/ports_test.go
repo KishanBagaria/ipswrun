@@ -204,7 +204,7 @@ func TestPorts(t *testing.T) {
 			}
 			return d
 		}
-		// Asked which of its domains a process is in, launchd says the user's, or for root the system's.
+		// Asked which of its domains a process is in, launchd says the user's, or the system's.
 		domain := func() string {
 			reply := allocate()
 			request, _ := xpcEncode((&xpcDictionary{}).set("get", true).set("self", true).set("outgsk", uint64(jobManagerName)))
@@ -214,12 +214,14 @@ func TestPorts(t *testing.T) {
 			d, _ := xpcDecode(payload, ports)
 			return d.string("out")
 		}
+		saved := p.initialDomain
+		p.initialDomain = bootstrapUser
 		user := domain()
-		p.uid = 0
+		p.uid, p.initialDomain = 0, bootstrapSystem
 		if system := domain(); user != "Aqua" || system != "System" {
 			t.Errorf("launchd's domains: %q for the user, %q for root", user, system)
 		}
-		p.uid = guestUID
+		p.uid, p.initialDomain = guestUID, saved
 		// The login window asks for the domain of its prompt, and once it has logged the user
 		// in to be moved to the user's, where it has launchd start the desktop's agents by label.
 		asked := func(routine uint32, request *xpcDictionary) *xpcDictionary {

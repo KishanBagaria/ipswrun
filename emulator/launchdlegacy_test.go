@@ -286,7 +286,7 @@ func TestLaunchdLegacyUserValues(t *testing.T) {
 	job := &Job{Label: "test.values", Program: "/bin/test", Agent: true, legacy: true, KeepAlive: true, plist: &launchdJob{}}
 	for _, status := range []int64{0, 768} {
 		child := siblingProcess(t, parent, 501)
-		child.plist = job
+		child.plist, child.initialDomain = job, bootstrapUser
 		query := (&xpcDictionary{}).set("pid", int64(child.pid))
 		if reply := askLaunchdDictionary(t, parent, routineServiceAttrs, query); reply.values["error"] != int64(144) || reply.values["attrs"] != nil {
 			t.Fatalf("submitter received %v", reply)
