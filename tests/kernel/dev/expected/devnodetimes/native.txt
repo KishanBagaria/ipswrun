@@ -1,0 +1,20 @@
+made at a second no later than the boot's: 1
+modified when made: 1
+born: 0
+/dev/zero: device 3,3, on /dev's volume 1, of I/O in 65536 bytes
+read: accessed then 1, modified as before 1, changed as before 1
+read again in that second: accessed when asked 1
+asked again: the same 1
+write: modified then 1, changed with it 1, accessed as before 1
+written again in that second: modified when asked 1, changed with it 1
+stat and lstat of /dev/null at once: the same 1
+/dev/null, a read of nothing: 0 errno 0, moved then 1
+a read where it is open only to be written: -1 errno 9, moved then 0
+a write of nothing: 0 errno 0, moved then 0
+a write where it is open only to be read: -1 errno 9, moved then 0
+pread at -1: 0 errno 0, moved then 1
+pwrite at -1: -1 errno 22, moved then 0
+/dev/zero, readv of two pieces: 8 errno 0, moved then 1
+preadv of two pieces: 8 errno 0, moved then 1
+writev of two pieces: 8 errno 0, moved then 1
+pwritev of two pieces: 8 errno 0, moved then 1

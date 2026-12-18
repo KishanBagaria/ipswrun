@@ -29,7 +29,7 @@ func (p *Process) diskNodeNamed(path string) *devfsNode {
 // (MAXPHYSIO), the time it was made as when it was last written and changed, and as when it was
 // last read until it is, and no time it was born, as measured on macOS 27.2.
 //
-// limit(unmeasured): a read moves the node's time of access on at once; devfs, by the source, does so at most once in a few seconds (devfs_update_needed) and marks it for later otherwise
+// limit(divergence): a read moves the node's time of access on at once; devfs does so only where that time is of an earlier second, and leaves it for when the node is next asked about otherwise (as devtimes.go has it of the nodes the host answers for, measured of /dev/zero)
 func diskNodeInfo(n *devfsNode) fileInfo {
 	kind := uint16(syscall.S_IFCHR)
 	if n.Block {

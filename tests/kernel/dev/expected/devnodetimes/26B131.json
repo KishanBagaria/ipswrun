@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "made at a second no later than the boot's: 1\nmodified when made: 1\nborn: 0\n/dev/zero: device 3,3, on /dev's volume 1, of I/O in 65536 bytes\nread: accessed then 1, modified as before 1, changed as before 1\nread again in that second: accessed when asked 1\nasked again: the same 1\nwrite: modified then 1, changed with it 1, accessed as before 1\nwritten again in that second: modified when asked 1, changed with it 1\nstat and lstat of /dev/null at once: the same 1\n/dev/null, a read of nothing: 0 errno 0, moved then 1\na read where it is open only to be written: -1 errno 9, moved then 0\na write of nothing: 0 errno 0, moved then 0\na write where it is open only to be read: -1 errno 9, moved then 0\npread at -1: 0 errno 0, moved then 1\npwrite at -1: -1 errno 22, moved then 0\n/dev/zero, readv of two pieces: 8 errno 0, moved then 1\npreadv of two pieces: 8 errno 0, moved then 1\nwritev of two pieces: 8 errno 0, moved then 1\npwritev of two pieces: 8 errno 0, moved then 1\n",
+  "version": "27.2.1"
+}

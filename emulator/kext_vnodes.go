@@ -116,7 +116,7 @@ func (v *kextVnode) mode() uint64 {
 // and made again are two vnodes of one device (specfs's v_hashchain), whose state of the device
 // is had of them all.
 //
-// limit(source-only): a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), which was not measured
+// limit(source-only): a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), and cannot be measured: a Mac refuses to detach or eject a disk while a node of it is open (Resource busy), so it never makes the node again beside an open one
 func (k *kextHost) anyAlias(v *kextVnode, is func(*kextVnode) bool) bool {
 	for _, u := range k.vnodes {
 		if u.dev == v.dev && u.kind == v.kind && is(u) {

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 829 sites across 139 files |
-| Structured `// limit(...)` annotations | 374 |
+| Structured `// limit(...)` annotations | 377 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2269,6 +2269,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
+| `divergence` | [`emulator/devtimes.go`](emulator/devtimes.go) | a change of these nodes' times or owner is refused as of any file the host has (EPERM); a Mac lets root give them times, a user that may write them make them now, and a user chown them to the owner they have (their mode a Mac refuses to change, as here) |
+| `divergence` | [`emulator/devtimes.go`](emulator/devtimes.go) | a snapshot keeps these times as of kern.boottime, a whole second, and the restored machine has them as of its own, so one moved within the second before the snapshot may be as much as a second off the restored time of day |
+| `divergence` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read moves the node's time of access on at once; devfs does so only where that time is of an earlier second, and leaves it for when the node is next asked about otherwise (as devtimes.go has it of the nodes the host answers for, measured of /dev/zero) |
 | `divergence` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read of a disk's block node, which the kernel reads through its buffer cache in the device's blocks, stops the run; its raw node is read as a Mac's is |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | after unlink, file-ID lookup misses surviving hard links outside the known names. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class. |
@@ -2330,7 +2333,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
-| `source-only` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), which was not measured |
+| `source-only` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), and cannot be measured: a Mac refuses to detach or eject a disk while a node of it is open (Resource busy), so it never makes the node again beside an open one |
 | `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a build's trailing letter (26A5288a) has no place in a key's OS version and is left out. |
 | `unmeasured` | [`apfsdisk/volume.go`](apfsdisk/volume.go) | a container object map's table of contents grows eight entries at a time when full, as Apple's APFS reference names the increment; no full one was seen. |
@@ -2373,7 +2376,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor of a PPL kernel (macOS 15) is PPL from the source; no machine with PPL was measured. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
-| `unmeasured` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read moves the node's time of access on at once; devfs, by the source, does so at most once in a few seconds (devfs_update_needed) and marks it for later otherwise |
+| `unmeasured` | [`emulator/devtimes.go`](emulator/devtimes.go) | an iPhone's devfs is taken to keep these nodes' times as a Mac's does, and to number their devices as macOS 27.2.1 does (darwinCharRdev) |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |

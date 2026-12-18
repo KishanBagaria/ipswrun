@@ -416,12 +416,23 @@ func (f *hostFileFD) isDirectory() bool {
 	return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFDIR
 }
 
-func (f *hostFileFD) device() bool {
-	switch f.path {
-	case "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom":
-		return true
+func (f *hostFileFD) device() bool { return hostDevice(f.path) }
+
+// devfsUsed tells the machine's devfs of a read, or a write of n bytes, of what a descriptor is
+// open on, where it is a device node the host answers for (devfsspec_read, devfsspec_write): once
+// a call however many pieces it has, and only past the check of the descriptor's mode
+// (preparefileread, preparefilewrite); a read of nothing moves the time of access and a write
+// of nothing moves none, as measured of /dev/null and /dev/zero on macOS 27.2
+// (tests/kernel/dev/devnodetimes.c).
+func (p *Process) devfsUsed(f fd, write bool, n uint64) {
+	hf, ok := f.(*hostFileFD)
+	if !ok || !hf.device() || write && n == 0 {
+		return
 	}
-	return false
+	if mode := hf.accessMode(); write && mode == syscall.O_RDONLY || !write && mode == syscall.O_WRONLY {
+		return
+	}
+	p.m.deviceUsed(hf.path, p.m.clock.wall(), write)
 }
 
 func (f *hostFileFD) drop(p *Process) { p.hostClose(f) }
@@ -488,12 +499,8 @@ func (f *hostFileFD) write(p *Process, a []uint64) int64 {
 }
 
 func (f *hostFileFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
-	var all uint64
-	for i := uint64(0); i < iovcnt; i++ {
-		all += min(p.u64(iovAddr+16*i+8), 1<<62)
-	}
 	at, _ := syscall.Seek(f.host, 0, 1)
-	room, errno := p.fileRoom(f.host, at, all)
+	room, errno := p.fileRoom(f.host, at, p.iovLength(iovAddr, iovcnt))
 	if errno != 0 {
 		return errno, true
 	}
@@ -1925,7 +1932,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 		}
 	}
 	switch {
-	case path == "/dev/null" || path == "/dev/zero" || path == "/dev/urandom" || path == "/dev/random":
+	case hostDevice(path):
 		return target{kind: hostFD, host: path}, true
 	case under(p.cacheDir, path):
 		return p.onTheWay(path), true
@@ -2928,7 +2935,7 @@ func sysGuardedOpenDprotected(p *Process, a []uint64) int64 {
 func sysGuardedClose(p *Process, a []uint64) int64 { return sysClose(p, a[:1]) }
 func sysGuardedWrite(p *Process, a []uint64) int64 { return sysWrite(p, []uint64{a[0], a[2], a[3]}) }
 func sysGuardedPwrite(p *Process, a []uint64) int64 {
-	return sysPwrite(p, []uint64{a[0], a[2], a[3], a[4]})
+	return pwriteFD(p, []uint64{a[0], a[2], a[3], a[4]})
 }
 func sysGuardedWritev(p *Process, a []uint64) int64 {
 	if errno := p.checkGuard(a[0], a[1]); errno != 0 {
@@ -3064,6 +3071,15 @@ func sysClose(p *Process, a []uint64) int64 {
 	return r
 }
 
+// iovLength is how many bytes the pieces of an iovec array come to, each taken as at most 2^62.
+func (p *Process) iovLength(iovAddr, iovcnt uint64) uint64 {
+	var all uint64
+	for i := uint64(0); i < iovcnt; i++ {
+		all += min(p.u64(iovAddr+16*i+8), 1<<62)
+	}
+	return all
+}
+
 // hostBuffer bounds a guest-supplied length before it becomes a host allocation.
 func hostBuffer(n uint64) []byte { return make([]byte, min(n, 1<<30)) }
 
@@ -3072,6 +3088,7 @@ func sysRead(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
+	p.devfsUsed(f, false, a[2])
 	return f.read(p, a)
 }
 
@@ -3083,6 +3100,12 @@ func sysPread(p *Process, a []uint64) int64 {
 	if _, isShm := f.(*shmFile); isShm {
 		return -eSPIPE
 	}
+	p.devfsUsed(f, false, a[2])
+	return preadInto(p, f, a)
+}
+
+// preadInto is pread of a descriptor that may be read at an offset, into guest memory.
+func preadInto(p *Process, f fd, a []uint64) int64 {
 	data, errno := f.pread(p, a[3], a[2])
 	if errno != 0 {
 		return errno
@@ -3100,6 +3123,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
+	p.devfsUsed(f, true, a[2])
 	return f.write(p, a)
 }
 
@@ -3226,10 +3250,14 @@ func sysReadv(p *Process, a []uint64) int64 {
 		if r, handled := f.readv(p, into); handled {
 			return r
 		}
+		p.devfsUsed(f, false, 0)
 	}
 	var got int64
 	for _, s := range into {
-		n := sysRead(p, []uint64{a[0], s.addr, s.size})
+		n := int64(-eBADF)
+		if f != nil {
+			n = f.read(p, []uint64{a[0], s.addr, s.size})
+		}
 		switch {
 		case n < 0 && got == 0:
 			return n
@@ -3254,6 +3282,7 @@ func sysWritev(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	if f != nil {
+		p.devfsUsed(f, true, p.iovLength(a[1], uint64(iovcnt)))
 		if r, handled := f.writev(p, a[1], uint64(iovcnt)); handled {
 			return r
 		}
@@ -3261,7 +3290,10 @@ func sysWritev(p *Process, a []uint64) int64 {
 	var written int64
 	for i := uint64(0); i < uint64(iovcnt); i++ {
 		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
-		n := sysWrite(p, []uint64{a[0], base, length})
+		n := int64(-eBADF)
+		if f != nil {
+			n = f.write(p, []uint64{a[0], base, length})
+		}
 		switch {
 		case n < 0 && written == 0:
 			return n
@@ -3275,11 +3307,22 @@ func sysWritev(p *Process, a []uint64) int64 {
 	return written
 }
 
+// sysPwrite is pwrite, which refuses an offset of -1 before it looks at the descriptor
+// (pwrite_nocancel, measured of /dev/null).
 func sysPwrite(p *Process, a []uint64) int64 {
+	if int64(a[3]) == -1 {
+		return -eINVAL
+	}
+	return pwriteFD(p, a)
+}
+
+// pwriteFD is pwrite of a descriptor at an offset it has not refused (guarded_pwrite_np's too).
+func pwriteFD(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	if f == nil {
 		return -eBADF
 	}
+	p.devfsUsed(f, true, a[2])
 	return f.pwrite(p, a)
 }
 
@@ -3299,10 +3342,14 @@ func sysPreadv(p *Process, a []uint64) int64 {
 	if iovcnt == 0 {
 		return -eINVAL
 	}
+	if _, isShm := f.(*shmFile); isShm {
+		return -eSPIPE
+	}
+	p.devfsUsed(f, false, 0)
 	var got int64
 	for i := uint64(0); i < uint64(iovcnt); i++ {
 		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
-		n := sysPread(p, []uint64{a[0], base, length, uint64(off)})
+		n := preadInto(p, f, []uint64{a[0], base, length, uint64(off)})
 		switch {
 		case n < 0 && got == 0:
 			return n
@@ -3334,10 +3381,11 @@ func sysPwritev(p *Process, a []uint64) int64 {
 	if iovcnt == 0 {
 		return -eINVAL
 	}
+	p.devfsUsed(f, true, p.iovLength(a[1], uint64(iovcnt)))
 	var written int64
 	for i := uint64(0); i < uint64(iovcnt); i++ {
 		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
-		n := sysPwrite(p, []uint64{a[0], base, length, uint64(off)})
+		n := f.pwrite(p, []uint64{a[0], base, length, uint64(off)})
 		switch {
 		case n < 0 && written == 0:
 			return n

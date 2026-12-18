@@ -117,6 +117,7 @@ detach	tests/kernel/proc	macos
 # dev is devnames, devzero, devfd, devfdlist and devfdpaths, each a part of it (tests/suite.h).
 dev	tests/kernel/dev	macos,ios
 devspace	tests/kernel/dev	macos,ios
+devnodetimes	tests/kernel/dev	macos,ios
 # disknodes reads the restore disk's nodes as root, which the disk's driver made, and opens them as a user.
 disknodes	tests/kernel/dev	macos	--device VirtualMac2,1 --identity --restore-disk --root
 everyday	tests/kernel/files	macos,ios

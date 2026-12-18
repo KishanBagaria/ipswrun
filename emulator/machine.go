@@ -234,6 +234,7 @@ type Machine struct {
 	lockNames           map[string]uint64        // the files of the system volume that were locked whole, by name
 	imageDirCounts      map[string]int           // entry counts from the immutable system volume
 	systemWritten       int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
+	devTimes            map[string]devfsTimes    // the times of the device nodes the host answers for, once asked about or used (see devtimes.go)
 	groupSeq            uint64                   // order in which processes enter process groups
 	sendWaiters         int                      // recomputed when checking blocked Mach sends
 	waitSeq             uint64                   // wait order across processes sharing a queue

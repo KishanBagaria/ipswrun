@@ -109,6 +109,12 @@ func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inod
 		if kind == hostFD && st.Mode&syscall.S_IFMT == syscall.S_IFCHR && under(path, "/dev") && p.madeUp(0) != nil {
 			info.owner = &Owner{} // a device is root's, as measured of a Mac's /dev/null, zero, random and urandom
 		}
+		if kind == hostFD && st.Mode&syscall.S_IFMT == syscall.S_IFCHR && hostDevice(path) {
+			// The machine's devfs's node, of the device's number and times (see devtimes.go).
+			info.dev, info.rdev = devfsID, darwinCharRdev(path)
+			info.times = p.m.deviceTimes(path, p.m.clock.wall())
+			info.mtime = info.times[1] / 1e9
+		}
 		info.flags = p.m.flags[id]
 		if info.flags&flagVault != 0 && p.uid != 0 && !p.vaultPassed && !p.keepsVault(path) {
 			// A user is told nothing of a data vault, its own folder's among them: lstat,

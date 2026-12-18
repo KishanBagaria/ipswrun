@@ -1570,6 +1570,7 @@ type snapshotMachine struct {
 	Ranges         []snapHostFileKV[[]snapRangeLock]
 	LockNames      map[string]uint64
 	SystemWritten  int64
+	DevTimes       map[string]devfsTimes // as of the reported boot (rebasedDevTimes)
 	LockSeq        uint64
 	Uniques        uint64
 	Versions       uint32
@@ -2152,6 +2153,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Seen:              map[snapFileID]string{},
 		LockNames:         maps.Clone(m.lockNames),
 		SystemWritten:     m.systemWritten,
+		DevTimes:          rebasedDevTimes(m.devTimes, -m.clock.reportedBoot().UnixNano()),
 		LockSeq:           m.lockSeq,
 		Uniques:           m.uniques,
 		Versions:          m.versions,
@@ -4488,6 +4490,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		seen:                 map[fileID]string{},
 		lockNames:            maps.Clone(s.state.LockNames),
 		systemWritten:        s.state.SystemWritten,
+		devTimes:             rebasedDevTimes(s.state.DevTimes, clk.reportedBoot().UnixNano()),
 		lockSeq:              s.state.LockSeq,
 		uniques:              s.state.Uniques,
 		versions:             s.state.Versions,
