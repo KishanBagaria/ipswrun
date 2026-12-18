@@ -190,6 +190,14 @@ type kextHost struct {
 	devices           []kextDeviceRange       // devices whose registers kexts map (kext_mmio.go)
 	creds             map[uint64]*kextCred    // the credentials kexts hold (kext_cred.go)
 	vnodes            map[uint64]*kextVnode   // the device nodes kexts hold vnodes of (kext_vnodes.go)
+	mbufs             map[uint64]*kextMbuf    // the packet buffers made for kexts (kext_mbuf.go)
+	mbufNext          uint64                  // the number of the last made
+	mbufMLen          uint64                  // the kernel's MLEN, as mbuf_get_mlen says
+	mbufMHLen         uint64                  // its MHLEN, as mbuf_get_mhlen says
+	mbufMinCl         uint64                  // its MINCLSIZE, as mbuf_get_minclsize says
+	ifnets            map[uint64]*kextIfnet   // the network interfaces made for kexts (kext_ifnet.go)
+	ifnetNames        map[*kextIfnet]uint64   // where each one's name is
+	ifnetStarts       []uint64                // those whose drivers asked to be told to start
 	devfsNodes        []*devfsNode            // the nodes the kernel's drivers made in its devfs (kext_devfs.go)
 	devfsMakings      map[uint64]devfsMaking  // devfs_make_node calls not yet returned, by their stack
 	devfsMade         uint64                  // where devfs_make_node returns to (kpiDevfsMadeNode)
@@ -1686,6 +1694,9 @@ func (k *kextHost) runPending() bool {
 		ran = true
 	}
 	if k.takeInterrupt() {
+		ran = true
+	}
+	if k.runIfnetStarts() {
 		ran = true
 	}
 	return k.runKernelThreads() || ran

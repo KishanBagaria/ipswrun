@@ -5,6 +5,8 @@ package emulator
 func (k *kextHost) hookKernelFacts() {
 	k.sizeVnodes()
 	k.hookDevfs()
+	k.hookMbufs()
+	k.hookIfnets()
 	k.patchSymbol("_kernel_sysctlbyname", kpiKernelSysctlByName)
 	k.patchSymbol("__get_commpage_priv_address", kpiCommpagePrivAddress)
 	k.patchSymbol("_vnode_open", kpiVnodeOpen)

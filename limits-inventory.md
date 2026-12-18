@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
-| Structured `// limit(...)` annotations | 368 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 828 sites across 139 files |
+| Structured `// limit(...)` annotations | 374 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -77,6 +77,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 9 | stopKind |
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
+| [`emulator/avp_net.go`](emulator/avp_net.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
@@ -110,10 +111,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
+| [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | 7 | stopKind |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
 | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
+| [`emulator/kext_mbuf.go`](emulator/kext_mbuf.go) | 3 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
@@ -355,6 +358,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `virtioHID.command` | `stopKind` | command %d for service %d (%s), which is not modelled |
+
+</details>
+
+<details>
+<summary><code>emulator/avp_net.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `virtioNet.notified` | `stopKind` | the machine sends a frame of %d bytes (%x...), and the network's side of the wire is not modelled |
 
 </details>
 
@@ -829,6 +841,21 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kext_ifnet.go</code> (7)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.received` | `stopKind` | kext %s%d receives a frame of %d bytes (%x...), and nothing on the machine takes frames |
+| `kextHost.ifnetAt` | `stopKind` | kext %s of %#x, which is not an interface the host made |
+| `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of a native Skywalk interface (%s%d), which is not modelled |
+| `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of an interface that is polled for what it receives (%s%d), which is not modelled |
+| `kpiIfnetDetach` | `stopKind` | kext ifnet_detach of %s%d, which is not modelled |
+| `kpiIfnetFreeMulticastList` | `stopKind` | kext ifnet_free_multicast_list of a list with groups in it, which the host never makes |
+| `kpiIfnetIoctl` | `stopKind` | kext ifnet_ioctl %#x of %s for the protocol %d, whose ioctls are not modelled |
+
+</details>
+
+<details>
 <summary><code>emulator/kext_interest.go</code> (3)</summary>
 
 | Function | Kind | Message |
@@ -912,6 +939,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.addDrivers` | `stopKind` | kext host: personalities are to be put in the kernel's catalogue, and IOCatalogue::addDrivers or the catalogue was not found |
 | `kextHost.catalogueDevice` | `stopKind` | kext host: loading %s, whose %s matches %s: %v |
 | `kextHost.startDriversOver` | `stopKind` | kext host: loading %s, whose %s is on a %s: %v |
+
+</details>
+
+<details>
+<summary><code>emulator/kext_mbuf.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.mbufAt` | `stopKind` | kext %s of %#x, which is not an mbuf the host made |
+| `kextHost.mbufSizes` | `stopKind` | kext an mbuf is made, and the kernel's %s, which says how much data one holds, is not among its symbols |
+| `kpiMbufSetFlags` | `stopKind` | kext mbuf_setflags gives an mbuf a packet header or takes its away (m_reinit), which is not modelled |
 
 </details>
 
@@ -2241,6 +2279,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | of the kernel's device nodes the guest's /dev has those of disks alone; the others the kernel makes (console, klog, oslog and the drivers' own) are not there, and /dev/null, zero, random, urandom, tty and the terminals are answered by the host |
+| `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | an interface is in no multicast group, nothing on the machine joining one through it |
+| `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | an interface is numbered after the loopback, the interfaces a Mac's kernel makes of itself at start (gif0, stf0 and the like) not being there, where a virtual Mac's card is the interface 5 |
+| `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | the kernel's netif and flowswitch (Skywalk) are not put on an interface, so ifconfig -v shows neither |
+| `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | what an interface has sent and received is not counted |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | a program's wait of 41 seconds or more for a busy service to be quiet stops the run: what the kernel does when it times out (its log of what is busy, a spin dump and the timeout extended) is not done |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
@@ -2283,6 +2325,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
+| `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have made a network interface or hold packet buffers is not snapshotted: neither is kept in a snapshot |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
@@ -2300,6 +2343,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
+| `unmeasured` | [`emulator/avp_net.go`](emulator/avp_net.go) | the offloads Virtualization's network offers depend on what it is attached |
 | `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured. |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads, zero here, was not found in the host, which keeps what it was given at its start and takes no write, nor read of a virtual Mac |

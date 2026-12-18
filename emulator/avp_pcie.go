@@ -45,6 +45,7 @@ type pcieHost struct {
 	funcs  map[uint64]*pciFunction // bus 0's, by device<<3 | function
 	disk   *virtioBlock            // the machine's disk, where the run was given one
 	hid    *virtioHID              // its keyboard and trackpad (avp_hid.go)
+	net    *virtioNet              // its network card (avp_net.go), which none has yet
 }
 
 func newPCIeHost(k *kextHost, layout avpPCIeLayout) *pcieHost {
@@ -404,6 +405,7 @@ type virtioPCI struct {
 	config                      []byte
 	blk                         *virtioBlock
 	hid                         *virtioHID
+	net                         *virtioNet
 }
 
 // newVirtioPCI makes the function a virtio device of that type (the PCI IDs 0x1af4 and
@@ -667,6 +669,9 @@ func (v *virtioPCI) setStatus(s uint8) {
 		if v.hid != nil {
 			v.hid.reset()
 		}
+		if v.net != nil {
+			v.net.fill()
+		}
 		return
 	case s&virtioFeaturesOK != 0 && v.status&virtioFeaturesOK == 0:
 		if v.driverFeatures&^v.deviceFeatures != 0 || v.driverFeatures&virtioFeatVersion1 == 0 {
@@ -826,6 +831,10 @@ func (v *virtioPCI) notify(qi int) {
 	}
 	if v.hid != nil {
 		v.hid.notified(qi)
+		return
+	}
+	if v.net != nil {
+		v.net.notified(qi)
 		return
 	}
 	old := q.usedIdx
