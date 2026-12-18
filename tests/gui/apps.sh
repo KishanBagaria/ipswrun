@@ -20,8 +20,8 @@
 # ended by a signal is named. The pictures are the rest: look at them. Places on the display are
 # fractions of a 1920x1080 one. Seen on 26B131: Calculator does its sum (12+30=42), Finder opens
 # a folder and makes and names one, System Settings shows its panes, Terminal runs a command
-# and shows what it says, and TextEdit saves what was typed; what TextEdit and System Settings do not do yet is in limits.md
-# (Desktop and apps).
+# and shows what it says, and TextEdit saves what was typed under the name typed in its save
+# panel; what System Settings does not do yet is in limits.md (Desktop and apps).
 set -uo pipefail
 
 if [ $# -lt 3 ]; then
@@ -232,8 +232,15 @@ for app in "${apps[@]}"; do
 	EOF
 	case $app in
 	textedit)
+		# Saved under the name typed into the save panel (hello), which the panel's service takes.
 		found=$(grep -l -r 'Hello from ipswrun' "$volume/Users/demo" 2>/dev/null | head -1)
-		[ -n "$found" ] && echo "apps.sh: textedit: saved ${found#"$volume"}" >&2 || fail "no document with what was typed"
+		if [ -z "$found" ]; then
+			fail "no document with what was typed"
+		elif [ "${found##*/}" != hello.rtf ]; then
+			fail "the document was saved as ${found#"$volume"}, not under the name typed (hello.rtf)"
+		else
+			echo "apps.sh: textedit: saved ${found#"$volume"}" >&2
+		fi
 		;;
 	terminal)
 		[ "$(cat "$volume/Users/demo/Desktop/terminal.txt" 2>/dev/null)" = "made in Terminal" ] || fail "no ~/Desktop/terminal.txt"

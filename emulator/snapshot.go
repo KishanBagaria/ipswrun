@@ -885,6 +885,7 @@ type snapService struct {
 	Given      bool
 	Active     bool
 	Hidden     bool
+	Quiet      bool
 }
 
 type snapEventJob struct {
@@ -1708,6 +1709,7 @@ func (e *snapEncoder) service(svc *service) snapService {
 	return snapService{
 		ProviderID: e.procID(svc.provider), Demanded: svc.demanded, First: svc.first, PortID: e.portID(svc.port),
 		HolderID: e.procID(svc.holder), NoPort: svc.noPort, Given: svc.given, Active: svc.active, Hidden: svc.hidden,
+		Quiet: svc.quiet,
 	}
 }
 
@@ -4264,6 +4266,7 @@ func (d *snapDecoder) service(svc snapService) *service {
 	return &service{
 		provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
 		holder: d.proc(svc.HolderID), noPort: svc.NoPort, given: svc.Given, active: svc.Active, hidden: svc.Hidden,
+		quiet: svc.Quiet,
 	}
 }
 
@@ -4664,7 +4667,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 
 	for i, domain := range []map[string]*service{m.services, m.userServices} {
 		for name, s := range domain {
-			if s.first != "" && s.provider == nil && s.port != nil && !s.port.dead {
+			if s.first != "" && s.provider == nil && s.port != nil && !s.port.dead && !s.quiet {
 				m.armFirstMessage(s, name, i == 1, nil)
 			} else if s.provider != nil && s.provider.exited && s.canRestart(name) && s.port != nil && !s.port.dead && s.port.owner == nil {
 				m.watchService(s)

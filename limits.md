@@ -216,7 +216,6 @@ iOS lacks the display and GPU drivers needed by SpringBoard and backboardd. macO
 | Preview, Safari, App Store | Missing `com.apple.ContainerMigrationService`, missing cryptex app, and connection failure respectively. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
 | System Settings | About omits the chip. The search finds no pane (Appearance, Displays, About). |
-| TextEdit | A name typed into the save panel (from [`tests/gui/apps.sh`](tests/gui/apps.sh)) is not taken, and the document is saved as `Untitled.rtf`: the panel's field takes clicks and key equivalents (Command-A, Return as the default button) but no key that goes to text input (letters, arrows, Delete, Tab), though the text cursor's input view (`CursorUIViewService`) and the input source switcher it asks for now run. |
 
 ## Out of reach under the current rules
 

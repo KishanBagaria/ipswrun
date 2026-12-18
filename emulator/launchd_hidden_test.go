@@ -1,6 +1,9 @@
 package emulator
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A service its plist hides until check-in is told apart from the job's others, whatever the
 // case of the key.
@@ -161,6 +164,11 @@ func TestLaunchdNonLaunching(t *testing.T) {
 			t.Fatalf("non-launching listener: %v", claimed)
 		}
 		unknown()
+		// A lookup that says it knows the name is not launching finds it once it is checked in.
+		known := askLaunchdDictionary(t, p, routineLookUpLegacy, request().set("flags", uint64(512)))
+		if r := p.names[known.port("port")]; r == nil || r.port != q || !known.bool("non-launching") {
+			t.Errorf("lookup of a non-launching name with flags 512: %v", known)
+		}
 		if reply := claim(); reply.uint("error") != eALREADY {
 			t.Errorf("duplicate check-in: %v", reply)
 		}
@@ -216,6 +224,139 @@ func TestLaunchdStreamAndServiceShareName(t *testing.T) {
 		p.reap()
 		if !stream.dead {
 			t.Fatal("returned port survived the end of its job")
+		}
+	})
+}
+
+// A lookup with flags 512 finds a non-launching name of a job that runs before the job checks it
+// in, and the job's check-in then takes that port; routine 207 never finds it (macOS 27.2,
+// measured).
+func TestLaunchdNonLaunchingLookups(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const name = "test.quiet"
+		j := &Job{Label: name, plist: &launchdJob{Label: name, MachServices: map[string]any{name: map[string]any{"_ExperimentalNonLaunching": true}}}}
+		g := &Guest{Job: j, Services: []string{name}}
+		m.cfg.Launch = func(string, bool) (*Guest, error) { return g, nil }
+		lookUp := func(routine uint32, flags uint64) *xpcDictionary {
+			return askLaunchdDictionary(t, p, routine, (&xpcDictionary{}).set("type", uint64(7)).set("name", name).set("handle", uint64(0)).set("flags", flags))
+		}
+		m.reserveServices(g, false, "")
+		child := siblingProcess(t, p, 501)
+		child.plist = j
+		m.services[name].provider = child
+		if reply := lookUp(routineLookUp, 512); reply.uint("error") != unknownService {
+			t.Errorf("routine 207 with flags 512: %v", reply)
+		}
+		known := lookUp(routineLookUpLegacy, 512)
+		r := p.names[known.port("port")]
+		if r == nil || r.port != m.services[name].port || !known.bool("non-launching") || m.services[name].active {
+			t.Fatalf("lookup with flags 512 before check-in: %v", known)
+		}
+		claimed := askLaunchdDictionary(t, child, routineCheckIn, (&xpcDictionary{}).set("type", uint64(6)).set("name", name).set("handle", uint64(0)).set("flags", uint64(512)))
+		if q := child.names[claimed.port("port")]; q == nil || q.port != r.port {
+			t.Errorf("check-in after a lookup with flags 512: %v", claimed)
+		}
+
+		// A process's own service of the same name is not said to be non-launching.
+		p.appServices = map[string]*service{name: {port: m.newServicePort()}}
+		own := askLaunchdDictionary(t, p, routineLookUpLegacy, (&xpcDictionary{}).set("type", uint64(5)).set("name", name).set("handle", uint64(p.pid)).set("flags", uint64(512)))
+		if r := p.names[own.port("port")]; r == nil || r.port != p.appServices[name].port || own.values["non-launching"] != nil {
+			t.Errorf("lookup with flags 512 of the process's own service: %v", own)
+		}
+		p.appServices = nil
+
+		// What was not measured, or is not done, stops.
+		p.survey = true
+		stops := func(want string, request *xpcDictionary) {
+			t.Helper()
+			before := len(p.missing)
+			body, _ := xpcEncode(request)
+			if p.m.launchd(p, message{bits: 0x1513, id: 0x40000000 | routineLookUpLegacy}, append(header(0x1513, uint32(24+len(body)), 0, 0x40000000|routineLookUpLegacy), body...)) || len(p.missing) != before+1 || !strings.Contains(p.missing[before].name, want) {
+				t.Errorf("%v did not stop with %q: %v", request, want, p.missing)
+			}
+		}
+		stops("flags 512 and others", (&xpcDictionary{}).set("type", uint64(7)).set("name", name).set("handle", uint64(0)).set("flags", uint64(520)))
+	})
+}
+
+// An agent's non-launching name is launchd's from the job's load: a lookup with flags 512 is given
+// its port without the job being started, and an ordinary lookup is not; what is sent to it waits
+// and starts nothing, and the job, started for its other name, takes the port and what waits by a
+// check-in with flags 512, or gets a port of its own by one without, the queue staying launchd's
+// past the job's end (macOS 27.2, measured of an agent of a probe's).
+func TestLaunchdNonLaunchingBeforeItsJob(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const name, other = "test.idle", "test.idle.go"
+		j := &Job{Label: name, Agent: true, plist: &launchdJob{Label: name, MachServices: map[string]any{name: map[string]any{"_ExperimentalNonLaunching": true}, other: true}}}
+		g := &Guest{Job: j, Services: []string{name, other}}
+		m.cfg.Launch = func(string, bool) (*Guest, error) { return g, nil }
+		p.initialDomain = bootstrapUser
+		lookUp := func(of string, flags uint64) *xpcDictionary {
+			return askLaunchdDictionary(t, p, routineLookUpLegacy, (&xpcDictionary{}).set("type", uint64(7)).set("name", of).set("handle", uint64(0)).set("flags", flags))
+		}
+		if reply := lookUp(name, 0); reply.uint("error") != unknownService {
+			t.Errorf("ordinary lookup before the job runs: %v", reply)
+		}
+		known := lookUp(name, 512)
+		s := m.userServices[name]
+		r := p.names[known.port("port")]
+		if s == nil || r == nil || r.port != s.port || !known.bool("non-launching") {
+			t.Fatalf("lookup with flags 512 before the job runs: %v", known)
+		}
+		q := s.port
+		enqueue(q, 0x13, 4242, nil, 0)
+		if len(m.deferred) != 0 || len(m.activationDue) != 0 {
+			t.Fatal("a message to a non-launching name started its job")
+		}
+		if reply := lookUp(name, 0); reply.uint("error") != unknownService {
+			t.Errorf("ordinary lookup after a lookup with flags 512: %v", reply)
+		}
+		enqueue(p.names[lookUp(other, 0).port("port")].port, 0x13, 7, nil, 0)
+		if len(m.deferred) != 1 {
+			t.Fatal("a message to the job's other name did not start it")
+		}
+		child := siblingProcess(t, p, 501)
+		child.plist, child.demanded = j, true
+		s.provider, m.userServices[other].provider = child, child
+		checkIn := func(flags uint64) *xpcDictionary {
+			return askLaunchdDictionary(t, child, routineCheckIn, (&xpcDictionary{}).set("type", uint64(6)).set("name", name).set("handle", uint64(0)).set("flags", flags))
+		}
+		if own := child.names[checkIn(0).port("port")]; own == nil || own.port == q || len(q.queue) != 1 {
+			t.Errorf("check-in without flags 512 took the held port")
+		}
+		m.returnJobPorts(child, true)
+		if q.dead || len(q.queue) != 1 {
+			t.Fatal("the held port went with a job that did not take it")
+		}
+		claimed := checkIn(512)
+		if c := child.names[claimed.port("port")]; c == nil || c.port != q || len(q.queue) != 1 || !claimed.bool("non-launching") {
+			t.Errorf("check-in with flags 512: %v", claimed)
+		}
+	})
+}
+
+// A job a lookup of its non-launching name has held is still started when it is loaded to run
+// at once.
+func TestLaunchdNonLaunchingHeldThenLoaded(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const name = "test.loaded"
+		j := &Job{Label: name, Agent: true, plist: &launchdJob{Label: name, MachServices: map[string]any{name: map[string]any{"_ExperimentalNonLaunching": true}}}}
+		g := &Guest{Job: j, Services: []string{name}}
+		m.cfg.Launch = func(string, bool) (*Guest, error) { return g, nil }
+		p.initialDomain = bootstrapUser
+		askLaunchdDictionary(t, p, routineLookUpLegacy, (&xpcDictionary{}).set("type", uint64(7)).set("name", name).set("handle", uint64(0)).set("flags", uint64(512)))
+		if m.userServices[name] == nil || len(m.deferred) != 0 {
+			t.Fatal("the lookup did not hold the name, or started the job")
+		}
+		m.onDemand(name, true, true)
+		if len(m.deferred) != 1 {
+			t.Error("a held job loaded to run at once was not started")
 		}
 	})
 }

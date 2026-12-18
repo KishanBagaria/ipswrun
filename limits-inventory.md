@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 839 sites across 141 files |
-| Structured `// limit(...)` annotations | 385 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 840 sites across 141 files |
+| Structured `// limit(...)` annotations | 387 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -130,7 +130,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 51 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 52 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 4 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
@@ -1138,7 +1138,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (51)</summary>
+<summary><code>emulator/launchd.go</code> (52)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1190,6 +1190,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
 | `Machine.launchd` | `unimplemented` | launchd event stream check-in with unknown domain, handle or empty name |
+| `Machine.launchd` | `unimplemented` | launchd lookup of a non-launching name with flags 512 and others: not measured |
 | `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
 | `Machine.registerName` | `unimplemented` | bootstrap_register of a right to send carried by disposition %d, which libxpc does not make |
 | `Process.mayRegister` | `unimplemented` | sandbox mach-register for <name>: <call> |
@@ -2449,6 +2450,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kqfs.go`](emulator/kqfs.go) | Daemon and iOS mount triggers follow the Mac agent. Disabled watches and mask changes follow XNU. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a framework's service bundle of the user's (CursorUIViewService) is told 125 as a plist agent is; what launchd tells one was not measured |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a lookup with flags 512 of a daemon's non-launching name before the daemon runs answers 1102 here, the name not being held |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a program's registration with a port was measured over ssh, of names no plist has and of a daemon's and agents' names, and one of a dead name of those and of an agent's; one of a right to receive or to send once is answered as an agent's |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
@@ -2460,6 +2462,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other, and of an extension that says which of its endpoints are managed only those (an assumption: one such, System Settings' panes, was seen and not measured): read from what runningboardd makes of the answer, the answer to it not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to hold a service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two) |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to 1012 of an endpoint of a user's agent that does not run is taken to be the agent's handle, as a Mac's runningboardd starting the agent implies; the message was not read |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to _spawn_via_launchd (routine 817) is read from libxpc's use of it, not measured: that a job already running is answered with its pid, and the answer for a label of no job or from any process but the login window after a login, were not found |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen |

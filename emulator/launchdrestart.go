@@ -58,7 +58,9 @@ func (m *Machine) returnJobPorts(p *Process, exiting bool) {
 				continue
 			}
 			if !s.canRestart(name) {
-				if exiting && q != nil && q.owner == nil && !s.active && !q.dead {
+				// launchd keeps a non-launching name's port, and what waits on it, past the
+				// end of a job that did not take it (macOS 27.2, measured).
+				if exiting && q != nil && q.owner == nil && !s.active && !q.dead && !s.quiet {
 					destroy(q)
 				}
 				continue

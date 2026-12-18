@@ -915,7 +915,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			s.first = ""
 			s.provider = p
 		} else {
-			services[name] = &service{provider: p}
+			// Not reserved first: what the job's plist says of the name holds all the same.
+			base := strings.TrimSuffix(name, g.instance)
+			services[name] = &service{provider: p, hidden: g.Job.hides(base), quiet: g.Job.serviceOptions(base).quiet}
 		}
 	}
 	defer guard(&err)

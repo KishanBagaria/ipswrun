@@ -124,6 +124,7 @@ type service struct {
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
 	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
+	quiet    bool     // its plist says it is not launching: a message to it never starts the job (see onDemand)
 }
 
 // registerName is bootstrap_register of a name by an agent of a user's or by a program launchd
@@ -289,7 +290,8 @@ func (j *Job) serviceOptions(name string) machServiceOptions {
 }
 
 // HideUntilCheckIn refuses lookup until the job checks in. A non-launching
-// name stays unavailable even after check-in (macOS 27.2.1).
+// name stays unavailable even after check-in (macOS 27.2.1), except to a
+// lookup with flags 512 (see launchd).
 func (j *Job) hides(name string) bool {
 	o := j.serviceOptions(name)
 	return o.hidden || o.quiet
@@ -434,22 +436,35 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	}
 	s := m.serviceIn(name, user)
-	if s != nil && s.hidden && (routine == routineLookUp || routine == routineLookUpLegacy) {
-		if !s.active || s.provider != nil && s.provider.plist.serviceOptions(name).quiet {
+	// A name its job's plist says is not launching is found only by bootstrap_look_up's routine
+	// with flags 512, as BackBoardServices' endpoint provider asks for WindowServer's
+	// com.apple.backboard.hid-services.xpc, whether or not the job has checked it in yet, and the
+	// answer says so; routine 207 with flags 512 is told 1102 (macOS 27.2, measured of
+	// WindowServer's, of running agents' and of an agent of a probe's that never checks in).
+	lookUp := routine == routineLookUp || routine == routineLookUpLegacy
+	flags := request.uint("flags")
+	knowsQuiet := routine == routineLookUpLegacy && flags&512 != 0
+	nonLaunching := false
+	if s != nil && s.hidden && lookUp {
+		switch {
+		case s.quiet && knowsQuiet && flags != 512:
+			p.unimplemented("launchd lookup of a non-launching name with flags 512 and others: not measured", []uint64{flags})
+			return false
+		case s.quiet && knowsQuiet:
+			nonLaunching = true
+		case !s.active || s.quiet:
 			s = nil
 		}
 	}
 	// The process's own domain (pid/<pid>), where the lookup a connection makes looks first:
 	// the Application service bundles of the images it loaded (see serviceBundles). A process
 	// started to provide one checks it in there.
-	if routine == routineLookUp || routine == routineLookUpLegacy {
+	if lookUp {
 		if own := m.appService(p, name, request); own != nil {
-			s = own
+			s, nonLaunching = own, false
 		}
-	}
-	if routine == routineLookUp || routine == routineLookUpLegacy {
 		if of := m.instanceService(p, name, request); of != nil {
-			s = of
+			s, nonLaunching = of, false
 		}
 	}
 	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name+p.appInstance] != nil {
@@ -1244,8 +1259,19 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 					}
 				})
 				if of == nil && idle {
-					p.unimplemented("launchd 1012 (the job of an endpoint) of a service whose job does not run: its handle is not kept", nil)
-					return false
+					// A name launchd holds for a user's agent that does not run, as a
+					// non-launching one is from the job's load: the agent's handle, by which
+					// runningboardd starts it (1013 and 1006), as a Mac's runningboardd was seen
+					// to start com.apple.AccessibilityUIServer for universalaccessd, which holds
+					// its non-launching name's port (macOS 27.2).
+					// limit(unmeasured): launchd's answer to 1012 of an endpoint of a user's agent that does not run is taken to be the agent's handle, as a Mac's runningboardd starting the agent implies; the message was not read
+					label := m.idleAgentOf(r.port)
+					if label == "" {
+						p.unimplemented("launchd 1012 (the job of an endpoint) of a service whose job does not run: its handle is not kept", nil)
+						return false
+					}
+					reply.set("job-handle", m.labelHandle(label))
+					break
 				}
 			}
 		} else {
@@ -1600,6 +1626,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		s.active = true
 		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
 	default:
+		if nonLaunching {
+			reply.set("non-launching", true)
+		}
 		reply.set("port", xpcPort{xpcSend, p.sendRight(s.port)})
 	}
 	p.answerLaunchd(msg, routine, request, reply, bare)
@@ -1996,17 +2025,6 @@ func (m *Machine) onDemand(name string, user, atLoad bool) {
 	if m.cfg.Launch == nil || name == "" {
 		return
 	}
-	// A non-launching name is unavailable by lookup even while the
-	// job runs. RunAtLoad is independent of service visibility.
-	if user && !atLoad && m.cfg.ServiceOwner != nil {
-		owner, err := away(m.clock, func() (ServiceOwner, error) { return m.cfg.ServiceOwner(name) })
-		if err != nil {
-			stopf("looking for the build's provider of %s: %v", name, err)
-		}
-		if owner == QuietAgents {
-			return
-		}
-	}
 	launch := func(system bool) *Guest {
 		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, system) })
 		if err != nil {
@@ -2015,10 +2033,18 @@ func (m *Machine) onDemand(name string, user, atLoad bool) {
 		return g
 	}
 	var g *Guest
-	if user && !m.askedOfUser[name] {
+	// A job whose names a lookup has held (see reserveServices), and that has not started, is
+	// started all the same when it is loaded to run at once: a non-launching name looked up
+	// first would otherwise leave it never started.
+	idle := atLoad && m.userServices[name] != nil && m.userServices[name].demanded && m.userServices[name].provider == nil
+	if user && (!m.askedOfUser[name] || idle) {
 		m.askedOfUser[name] = true
 		if g = launch(false); g != nil && g.Job != nil && g.Job.Agent {
-			if !atLoad && g.Job.hides(name) { // looked up, and not a job started as it is loaded (startLoaded)
+			// A name hidden until check-in, looked up, and not of a job started as it is loaded
+			// (startLoaded), is left. A non-launching name's port is launchd's from the job's
+			// load, as the job's other names are: a lookup of it holds the job's names, and
+			// never starts the job (see reserveServices).
+			if !atLoad && g.Job.hides(name) && !g.Job.serviceOptions(name).quiet {
 				return
 			}
 			m.registerJob(name, g, true, atLoad)
@@ -2032,6 +2058,7 @@ func (m *Machine) onDemand(name string, user, atLoad bool) {
 	if g == nil || g.Job != nil && g.Job.Agent {
 		g = launch(true)
 	}
+	// limit(unmeasured): a lookup with flags 512 of a daemon's non-launching name before the daemon runs answers 1102 here, the name not being held
 	if g != nil && (atLoad || !g.Job.hides(name)) {
 		m.registerJob(name, g, false, atLoad)
 	}
@@ -2047,6 +2074,10 @@ func (m *Machine) registerJob(name string, g *Guest, user, atLoad bool) {
 
 // Reserving all names lets clients send to any service of the same job.
 // A launch by any trigger disarms them together before the deferred start.
+// A message to a non-launching name never starts the job: it waits on the port
+// for the job, started for another name, to check the name in with flags 512
+// (macOS 27.2, measured of an agent of a probe's, which also found that a
+// check-in without them gets a port of its own and leaves the queue to the next).
 func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 	services, asked := m.services, m.asked
 	if user {
@@ -2055,12 +2086,15 @@ func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 	for _, provided := range g.Services {
 		asked[provided] = true
 		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
-			at = &service{demanded: true, hidden: g.Job.hides(provided)}
+			quiet := g.Job.serviceOptions(provided).quiet
+			at = &service{demanded: true, hidden: g.Job.hides(provided), quiet: quiet}
 			services[provided] = at
 			if first != "" {
 				at.first = first
 				at.port = m.newServicePort()
-				m.armFirstMessage(at, provided, user, g)
+				if !quiet {
+					m.armFirstMessage(at, provided, user, g)
+				}
 			}
 		} else if first == "" && at.first != "" {
 			at.first = ""
@@ -2430,6 +2464,27 @@ func newJobHandle() (h xpcUUIDValue) {
 	_, _ = rand.Read(h[:])
 	h[6], h[8] = h[6]&0x0F|0x40, h[8]&0x3F|0x80
 	return h
+}
+
+// idleAgentOf is the label of the user's agent whose name launchd holds by the port while the
+// agent does not run, or "" if there is none.
+func (m *Machine) idleAgentOf(q *port) string {
+	for name, s := range m.userServices {
+		if s.port != q || s.provider != nil && !s.provider.exited || m.cfg.Launch == nil {
+			continue
+		}
+		if s.provider != nil && s.provider.plist != nil && s.provider.plist.Agent {
+			return s.provider.plist.Label
+		}
+		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, false) })
+		if err != nil {
+			stopf("looking for the build's provider of %s: %v", name, err)
+		}
+		if g != nil && g.Job != nil && g.Job.Agent {
+			return g.Job.Label
+		}
+	}
+	return ""
 }
 
 // labelHandle is the handle of a user's agent by its label (routine 1005), which is the one its
