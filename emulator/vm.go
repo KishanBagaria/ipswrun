@@ -1049,6 +1049,14 @@ func onCtx(ctx *vmContext, fn func()) {
 			c.waitOutOfGuest(nil, true)
 			continue
 		}
+		// A worker that asks of a context a vCPU that runs no guests has loaded (the kexts',
+		// after the spare ran them for the coordinator) has it given back to RAM, at once, and
+		// not each register sent for: a kext call saves some seventy of them, each a round
+		// trip to that vCPU's thread, with the machine's lock held.
+		if self := vmCurrentVCPU(); self != nil && self.inWorker.Load() {
+			c.do(func() { detachCtx(ctx) })
+			continue
+		}
 		c.do(fn)
 		return
 	}
