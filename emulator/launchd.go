@@ -120,29 +120,55 @@ type service struct {
 	first    string // name that selected an idle job awaiting its first message
 	port     *port
 	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
+	noPort   bool     // a name registered with no port, held for good (see registerName)
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
 	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
 }
 
-// registerName is bootstrap_register by an agent of a user's: as measured of agents of ours in
-// gui/501 (macOS 27.2), launchd keeps a right to send to the port (the agent's own receive
-// right is not told there are no senders when it lets its own send right go), as a service of
-// the user's domain by that name, which the agent and any other process then find, and which
-// launchctl lists as unmanaged (TextInputSwitcher gives com.apple.tiswitcher.fromuiserver so).
-// The name is the agent's while its port lives (see heldName): asked again by it, with that port
-// or another, launchd says the name is taken (1101); by another agent, while a process that
-// checked the name in lives, or of a name a plist of launchd's has, that it may not be had
-// (1100); once the holder's port is gone, another has it. A dead name is no right to give (17).
-// A right to receive or to send once, as libxpc carries one (xpc_mach_recv_create,
-// xpc_mach_send_once_create), is not taken: launchd says there is no such service (1102), lets
-// the right go, and keeps no name. libxpc carries a right to send as made, copied or moved alike
-// (all answered 0), and will not carry another kind of right as one to send.
-func (m *Machine) registerName(p *Process, msg message, raw []byte, request, reply *xpcDictionary) bool {
+// registerName is bootstrap_register of a name by an agent of a user's or by a program launchd
+// did not start, in the user's domain (user) or the system's: as measured of agents of ours in
+// gui/501 and of a user's program and root's over ssh (macOS 27.2), launchd keeps a right to send to the port (the process's own receive right is
+// not told there are no senders when it lets its own send right go), as a service by that name,
+// which the process and any other process then find, and which launchctl lists as unmanaged
+// (TextInputSwitcher gives com.apple.tiswitcher.fromuiserver so). The name is the process's while
+// its port lives (see heldName): asked again by it, with that port or another, launchd says the
+// name is taken (1101); by another, while a process that checked the name in lives, or of a name
+// a plist of launchd's has, that it may not be had (1100); once the holder's port is gone, another
+// has it. A dead name is no right to give (17). A right to receive or to send once, as libxpc
+// carries one (xpc_mach_recv_create, xpc_mach_send_once_create), is not taken: launchd says there
+// is no such service (1102), lets the right go, and keeps no name. libxpc carries a right to send
+// as made, copied or moved alike (all answered 0), and will not carry another kind of right as one
+// to send.
+//
+// No port at all (MACH_PORT_NULL) is taken as well (0), and the name is then held for good, since
+// no port is there to go: by an agent and a program alike, and after either has ended, a lookup
+// finds the name and is given no port (0, a right named 0), the lookup a connection makes is
+// refused (1100), another process's check-in or registration of it is refused (1100), and the
+// holder's own check-in is told the service is active (1103) and its registration again, with no
+// port or one, that the name is taken (1101). Root's lookups over ssh, in the same domain, find it,
+// and those of root's own domain (launchctl asuser 0) do not (1102), with a port or none; and
+// there a name the user's domain holds may be registered (0).
+// limit(unmeasured): of the null-port registration only an agent's and a program's in the user's domain were measured, of names no plist has and a program's of an agent's name (1100); one of another name a service has is refused (1100) as with a port
+// limit(unmeasured): a program's registration with a port was measured over ssh, of names no plist has and of a daemon's and agents' names, and one of a dead name of those and of an agent's; one of a right to receive or to send once is answered as an agent's
+func (m *Machine) registerName(p *Process, msg message, raw []byte, request, reply *xpcDictionary, user bool) bool {
 	name, right := request.string("name"), request.port("port")
+	held := m.heldName(name, user)
+	taken := func() bool { return m.serviceIn(name, user) != nil || m.plistHas(name) }
+	domain := m.services
+	if user {
+		domain = m.userServices
+	}
 	if right == 0 {
-		p.unimplemented("bootstrap_register of no port by an agent: launchd took it and kept the name after the agent ended, which is not done here", nil)
-		return false
+		switch {
+		case held != nil && held.holder == p:
+			reply.set("error", int64(1101))
+		case taken():
+			reply.set("error", int64(1100))
+		default:
+			domain[name] = &service{holder: p, noPort: true, active: true}
+		}
+		return true
 	}
 	kind, _ := request.values["port"].(xpcPort)
 	disposition := xpcDisposition(msg.bits, raw, right, copySend)
@@ -151,7 +177,6 @@ func (m *Machine) registerName(p *Process, msg message, raw []byte, request, rep
 		return false
 	}
 	c := p.takeIn(right, disposition)
-	held := m.heldName(name, true)
 	switch {
 	case kind.kind != xpcSend:
 		reply.set("error", int64(unknownService))
@@ -160,10 +185,10 @@ func (m *Machine) registerName(p *Process, msg message, raw []byte, request, rep
 	case held != nil && held.holder == p:
 		// limit(unmeasured): bootstrap_register by an agent of a name it checked in (not registered) is answered as one it registered (1101)
 		reply.set("error", int64(1101))
-	case m.userServices[name] != nil || m.services[name] != nil || m.plistHas(name):
+	case taken():
 		reply.set("error", int64(1100))
 	default:
-		m.userServices[name] = &service{port: c.port, holder: p, active: true}
+		domain[name] = &service{port: c.port, holder: p, active: true}
 		return true
 	}
 	discard(machMessage{rights: []carried{c}})
@@ -182,7 +207,7 @@ func (m *Machine) heldName(name string, user bool) *service {
 		domains = []map[string]*service{m.userServices, m.services}
 	}
 	for _, domain := range domains {
-		if s := liveService(domain, name); s != nil && s.holder != nil && s.provider == nil {
+		if s := liveService(domain, name); s != nil && (s.holder != nil || s.noPort) && s.provider == nil {
 			return s
 		}
 	}
@@ -433,7 +458,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	if p.appClient == nil && p.appInstance != "" && (routine == routineCheckIn || routine == routineCheckInMach) && m.services[name+p.appInstance] != nil {
 		s = m.services[name+p.appInstance] // an instance of a daemon (see instanceService)
 	}
-	if s != nil && s.port == nil {
+	if s != nil && s.port == nil && !s.noPort {
 		s.port = m.newServicePort()
 	}
 	checkIn := routine == routineCheckIn || routine == routineCheckInMach
@@ -647,20 +672,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		bare = true // as measured: neither the process nor its execution is named
 	case routine == routineRegister && request.uint("type") == 7 && request.uint("handle") == 0 && request.string("name") != "" && request.uint("flags") <= 1:
-		// bootstrap_register, a port of the process's own given a name: as measured on macOS
-		// 27.2 (in a virtual machine, of a user's program, of root's and of a daemon alike),
-		// launchd takes it, whatever the name, one a service of the system's has too, and says
-		// so with nothing; a second time by the same name it says the service is there (1103).
-		// The process that then looks the name up is told there is none (1102), which is what
-		// a lookup of a name nobody provides says here; whether another process finds it was
-		// not measured, and none does.
-		// Of an agent of a user's it is otherwise (see registerName).
-		if p.plist != nil && p.plist.Agent && !p.cache.Platform.Embedded() {
-			if !m.registerName(p, msg, raw, request, reply) {
+		// bootstrap_register, a port of the process's own given a name. Of an agent of a user's,
+		// and of a program launchd did not start, the name is held as registerName has it, in
+		// the user's domain or the program's; a program is refused an agent's name (1100), as
+		// over ssh (macOS 27.2) of com.apple.cfprefsd.agent, com.apple.dock.server and
+		// com.apple.tccd, which a plist has (see registerName).
+		agent := p.plist != nil && p.plist.Agent
+		program := p.plist == nil && !m.job(p)
+		if owner := m.nameOwner(request.string("name"), s); !p.cache.Platform.Embedded() && (agent || program && owner != Daemons && owner != QuietAgents) {
+			if !m.registerName(p, msg, raw, request, reply, agent || p.inUserDomain()) {
 				return false
 			}
 			break
 		}
+		// Of a daemon's name by a program, as measured on macOS 27.2 over ssh of
+		// com.apple.cfprefsd.daemon, launchd takes it and says so with nothing.
+		// limit(unmeasured): bootstrap_register of a daemon's name by a program, and any by a daemon or on iOS, is answered 0 and then 1103 by the same process, and its lookup finds the daemon's; what launchd does with the name after was not measured
 		if p.bootstrapNames[request.string("name")] {
 			reply.set("error", int64(1103))
 		} else {
@@ -1541,6 +1568,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		bare = true // as read of launchd's own answers: the port or the error, and nothing else
+	case !checkIn && s != nil && s.noPort && request.uint("flags")&8 != 0:
+		reply.set("error", int64(1100)) // the lookup a connection makes, of a name with no port (see registerName)
+	case !checkIn && s != nil && s.noPort:
+		reply.set("port", xpcPort{xpcSend, 0})
+	case s != nil && s.noPort:
+		p.unimplemented("a check-in by a job of launchd's of "+name+", which a process registered with no port: not measured", nil)
+		return false
 	case !checkIn && (s == nil || s.port.dead):
 		// A lookup of a name nobody has, as launchd's own answer was read on macOS 27.2.1 (the
 		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
@@ -1677,21 +1711,7 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 	if allowed, ok := p.mayRegister(name, reply); !allowed {
 		return ok
 	}
-	owner := NoJobs
-	switch {
-	case s != nil && s.provider != nil && s.provider.plist.serviceOptions(name).quiet:
-		owner = QuietAgents
-	case s != nil && s.provider != nil && s.provider.uid == 0:
-		owner = Daemons
-	case s != nil && s.provider != nil:
-		owner = Agents
-	case m.cfg.ServiceOwner != nil:
-		var err error
-		if owner, err = m.cfg.ServiceOwner(name); err != nil {
-			stopf("looking for the build's provider of %s: %v", name, err)
-		}
-	}
-	switch owner {
+	switch m.nameOwner(name, s) {
 	case Agents:
 		reply.set("error", int64(1100))
 	case Daemons, QuietAgents:
@@ -1700,6 +1720,25 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 		return m.checkInHeld(p, name, s, m.services, p.inUserDomain(), reply)
 	}
 	return true
+}
+
+// nameOwner is whose a Mach service is, of the job that provides s or of the build's plists.
+func (m *Machine) nameOwner(name string, s *service) ServiceOwner {
+	switch {
+	case s != nil && s.provider != nil && s.provider.plist.serviceOptions(name).quiet:
+		return QuietAgents
+	case s != nil && s.provider != nil && s.provider.uid == 0:
+		return Daemons
+	case s != nil && s.provider != nil:
+		return Agents
+	case m.cfg.ServiceOwner != nil:
+		owner, err := m.cfg.ServiceOwner(name)
+		if err != nil {
+			stopf("looking for the build's provider of %s: %v", name, err)
+		}
+		return owner
+	}
+	return NoJobs
 }
 
 // checkInHeld is bootstrap_check_in of a name no plist has, by a process that is not its job: the

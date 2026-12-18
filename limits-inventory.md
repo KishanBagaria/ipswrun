@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
-| Structured `// limit(...)` annotations | 360 |
-| Source-comment epistemic caveats | 176 (75 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 363 |
+| Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -1078,6 +1078,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.armFirstMessage` | `stopKind` | launchd could not restore the provider of |
 | `Machine.armFirstMessage` | `stopKind` | launchd has no loader for the first message to |
 | `Machine.checkInHeld` | `unimplemented` | a check-in of the service <name>, which is another guest's |
+| `Machine.launchd` | `unimplemented` | a check-in by a job of launchd's of <name>, which a process registered with no port: not measured |
 | `Machine.launchd` | `unimplemented` | launchd %d of a handle that was not given for a label: not measured |
 | `Machine.launchd` | `stopKind` | launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
@@ -1125,7 +1126,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd event stream check-in with unknown domain, handle or empty name |
 | `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
 | `Machine.registerName` | `unimplemented` | bootstrap_register of a right to send carried by disposition %d, which libxpc does not make |
-| `Machine.registerName` | `unimplemented` | bootstrap_register of no port by an agent: launchd took it and kept the name after the agent ended, which is not done here |
 | `Process.mayRegister` | `unimplemented` | sandbox mach-register for <name>: <call> |
 
 </details>
@@ -2361,12 +2361,14 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kqfs.go`](emulator/kqfs.go) | Daemon and iOS mount triggers follow the Mac agent. Disabled watches and mask changes follow XNU. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a framework's service bundle of the user's (CursorUIViewService) is told 125 as a plist agent is; what launchd tells one was not measured |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a program's registration with a port was measured over ssh, of names no plist has and of a daemon's and agents' names, and one of a dead name of those and of an agent's; one of a right to receive or to send once is answered as an agent's |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an extension submitted again with a service that says other than the first did is from then on started as the later says; whether launchd takes the later or keeps the first could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an instance of a daemon with MultipleInstances is told of its job what the daemon itself is (its label, its XPC_SERVICE_NAME), which was not read of a real instance; an agent's instances were not measured and are not made. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | bootstrap_register by an agent of a name it checked in (not registered) is answered as one it registered (1101) |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | bootstrap_register of a daemon's name by a program, and any by a daemon or on iOS, is answered 0 and then 1103 by the same process, and its lookup finds the daemon's; what launchd does with the name after was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other, and of an extension that says which of its endpoints are managed only those (an assumption: one such, System Settings' panes, was seen and not measured): read from what runningboardd makes of the answer, the answer to it not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to hold a service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two) |
@@ -2379,6 +2381,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1012 is from libxpc's code, not measured: 113 of a port that is no service's of a job that runs is what that code expects of a port launchd has no job for |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1005, 1013 and 1006 are from the code that reads them and a Mac's log of what it read, not from the messages: no probe may hold the entitlement that manages jobs. What it says of a label that is no agent's, of a handle it does not have, of any domain but the user's at the screen, and of the start of a job that runs or was not found by its label, was not found, and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1007 and 1010, and to 1006 of an extension, are from the code that reads them and a Mac's log and launchctl's account of the jobs, not from the messages: no probe may hold the entitlement that manages jobs. An extension whose process has ended is kept as a job that does not run (launchctl, of the aerials extension killed in a virtual Mac), and its start then is taken to run it again, which was not seen. An instance with a profile, an environment or a constraint of its own, the start of a job that runs or that takes instances, and a host that has ended, were not seen and each stops the run |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | of the null-port registration only an agent's and a program's in the user's domain were measured, of names no plist has and a program's of an agent's name (1100); one of another name a service has is refused (1100) as with a port |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the port an agent is given for a name no plist has is taken to have a queue of two, as a program's has |
@@ -2620,7 +2623,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (68)</summary>
+<summary>Other unmeasured (67)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2658,7 +2661,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | stopIfWatched stops for a change of a kind that was not measured, if it is to a watched file. |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | the call, if what it tells was not measured |
 | [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
-| [`emulator/launchd.go`](emulator/launchd.go) | The process that then looks the name up is told there is none (1102), which is what a lookup of a name nobody provides says here; whether another process finds it was not measured, and none does. |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | root's domain is there on a Mac running, but whether it is by then was not measured |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |

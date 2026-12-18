@@ -880,6 +880,7 @@ type snapService struct {
 	Demanded   bool
 	PortID     uint32
 	HolderID   uint32
+	NoPort     bool
 	Given      bool
 	Active     bool
 	Hidden     bool
@@ -1699,6 +1700,15 @@ func (e *snapEncoder) portID(q *port) uint32 { return assignID(e.portIDs, q, &e.
 
 func (e *snapEncoder) sharedID(s *sharedMemory) uint32 { return assignID(e.sharedIDs, s, nil) }
 
+// service is a service of launchd's domains as it is saved. A name held with no port stays so
+// once its holder, which is then not saved, has ended.
+func (e *snapEncoder) service(svc *service) snapService {
+	return snapService{
+		ProviderID: e.procID(svc.provider), Demanded: svc.demanded, First: svc.first, PortID: e.portID(svc.port),
+		HolderID: e.procID(svc.holder), NoPort: svc.noPort, Given: svc.given, Active: svc.active, Hidden: svc.hidden,
+	}
+}
+
 func (e *snapEncoder) spanID(sp *span) uint32 {
 	if sp != nil {
 		if _, ok := e.spanIDs[sp]; !ok {
@@ -2269,28 +2279,10 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 
 	// Services.
 	for name, svc := range m.services {
-		sm.Services[name] = snapService{
-			ProviderID: e.procID(svc.provider),
-			Demanded:   svc.demanded,
-			First:      svc.first,
-			PortID:     e.portID(svc.port),
-			HolderID:   e.procID(svc.holder),
-			Given:      svc.given,
-			Active:     svc.active,
-			Hidden:     svc.hidden,
-		}
+		sm.Services[name] = e.service(svc)
 	}
 	for name, svc := range m.userServices {
-		sm.UserServices[name] = snapService{
-			ProviderID: e.procID(svc.provider),
-			Demanded:   svc.demanded,
-			First:      svc.first,
-			PortID:     e.portID(svc.port),
-			HolderID:   e.procID(svc.holder),
-			Given:      svc.given,
-			Active:     svc.active,
-			Hidden:     svc.hidden,
-		}
+		sm.UserServices[name] = e.service(svc)
 	}
 
 	// Polls.
@@ -4251,6 +4243,14 @@ func (d *snapDecoder) port(id uint32) *port { return d.ports[id] } // 0 is never
 
 func (d *snapDecoder) shared(id uint32) *sharedMemory { return d.shareds[id] } // 0 is never an id
 
+// service is a saved service of launchd's domains (see snapEncoder.service).
+func (d *snapDecoder) service(svc snapService) *service {
+	return &service{
+		provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
+		holder: d.proc(svc.HolderID), noPort: svc.NoPort, given: svc.Given, active: svc.Active, hidden: svc.Hidden,
+	}
+}
+
 func (d *snapDecoder) remapHF(orig snapHostFile, loc hostFileLoc) hostFile {
 	ohf := fromSnapHostFile(orig)
 	if nid, ok := d.baseRemap[ohf]; ok {
@@ -5100,16 +5100,10 @@ func (d *snapDecoder) decode() error {
 		m.jobMonitors[d.proc(pid)] = list
 	}
 	for name, svc := range sm.Services {
-		m.services[name] = &service{
-			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
-			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
-		}
+		m.services[name] = d.service(svc)
 	}
 	for name, svc := range sm.UserServices {
-		m.userServices[name] = &service{
-			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
-			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
-		}
+		m.userServices[name] = d.service(svc)
 	}
 	for _, c := range sm.Polls {
 		m.polls = append(m.polls, d.decodeCarried(c))

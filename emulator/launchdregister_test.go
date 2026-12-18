@@ -303,3 +303,160 @@ func TestLaunchdHeldNameInBothDomains(t *testing.T) {
 		}
 	})
 }
+
+// lookUpName asks launchd for the look-up of a name by p, with flags (8 is a connection's): the
+// error it is told, whether the answer had a port, and the name it has for it.
+func lookUpName(t *testing.T, p *Process, name string, flags uint64) (int64, bool, uint32) {
+	t.Helper()
+	reply := askLaunchdDictionary(t, p, routineLookUp, (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0)).set("flags", flags).set("name", name))
+	_, has := reply.values["port"]
+	return int64(reply.uint("error")), has, reply.port("port")
+}
+
+// bootstrap_register of no port, by an agent and by a program, as measured over ssh and of agents
+// of ours in gui/501 (macOS 27.2): taken, and the name held for good, its lookup given no port
+// and a connection's refused, its holder told it is taken or active, anyone else refused. And a
+// program's registration with a port, which is held as an agent's is, and a program is refused
+// an agent's name.
+func TestLaunchdRegisterNoPort(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		m.cfg.ServiceOwner = func(name string) (ServiceOwner, error) {
+			if name == "test.agents" {
+				return Agents, nil
+			}
+			return NoJobs, nil
+		}
+		asAgent(p, p, "test.first")
+		second := siblingProcess(t, p, p.uid)
+		asAgent(p, second, "test.second")
+		program := siblingProcess(t, p, p.uid)
+		other := siblingProcess(t, p, p.uid)
+		for _, q := range []*Process{p, second, program, other} {
+			q.userSession = true // a user's, as over ssh
+		}
+
+		for name, holder := range map[string]*Process{"test.null.agent": p, "test.null.program": program} {
+			if err := register(t, holder, name, nil); err != 0 {
+				t.Fatalf("%s: register of no port: %d", name, err)
+			}
+			if err := register(t, holder, name, nil); err != 1101 {
+				t.Errorf("%s: again by its holder: %d", name, err)
+			}
+			if err := register(t, holder, name, holder.newReceive()); err != 1101 {
+				t.Errorf("%s: with a port by its holder: %d", name, err)
+			}
+			if err, _ := checkInName(t, holder, name); err != 1103 {
+				t.Errorf("%s: the holder's check-in: %d", name, err)
+			}
+			holder.exited = true // the name outlives its holder
+			for _, asker := range []*Process{second, other} {
+				if err, has, port := lookUpName(t, asker, name, 0); err != 0 || !has || port != 0 {
+					t.Errorf("%s: lookup: error %d, port %v %#x", name, err, has, port)
+				}
+				if err, _, _ := lookUpName(t, asker, name, 8); err != 1100 {
+					t.Errorf("%s: a connection's lookup: %d", name, err)
+				}
+				if err, q := checkInName(t, asker, name); err != 1100 || q != nil {
+					t.Errorf("%s: another's check-in: %d", name, err)
+				}
+				if err := register(t, asker, name, nil); err != 1100 {
+					t.Errorf("%s: another's register of no port: %d", name, err)
+				}
+				if err := register(t, asker, name, asker.newReceive()); err != 1100 {
+					t.Errorf("%s: another's register: %d", name, err)
+				}
+			}
+			holder.exited = false
+		}
+
+		// A program's registration with a port.
+		q := program.newReceive()
+		if err := register(t, program, "test.program", q); err != 0 {
+			t.Fatalf("a program's register: %d", err)
+		}
+		if err := register(t, program, "test.program", q); err != 1101 {
+			t.Errorf("a program's register again: %d", err)
+		}
+		if err, has, port := lookUpName(t, other, "test.program", 0); err != 0 || !has || other.names[port] == nil || other.names[port].port != q {
+			t.Errorf("another's lookup of a program's name: %d", err)
+		}
+		if err, _ := checkInName(t, other, "test.program"); err != 1100 {
+			t.Errorf("another's check-in of a program's name: %d", err)
+		}
+		q.dead = true
+		if err, _, _ := lookUpName(t, other, "test.program", 0); err != unknownService {
+			t.Errorf("a lookup once the program's port is gone: %d", err)
+		}
+		if err := register(t, program, "test.agents", program.newReceive()); err != 1100 {
+			t.Errorf("a program's register of an agent's name: %d", err)
+		}
+		if err := register(t, program, "test.agents", nil); err != 1100 {
+			t.Errorf("a program's register of no port of an agent's name: %d", err)
+		}
+		// A right moved with it is let go, and a dead name is no right, of an agent's name too.
+		moved := other.newReceive()
+		name := program.sendRight(moved)
+		if err, _ := registerRight(t, program, "test.agents", xpcPort{xpcSend, name}, moveSend); err != 1100 || moved.sends != 0 || program.names[name] != nil {
+			t.Errorf("a program's register of an agent's name, moving its right: %d, %d rights to send", err, moved.sends)
+		}
+		gone := program.newReceive()
+		gone.dead = true
+		if err := register(t, program, "test.agents", gone); err != 17 {
+			t.Errorf("a program's register of a dead name for an agent's name: %d", err)
+		}
+
+		// The user's domain is not root's own: what a program of the user's registers, with a port
+		// or none, is not found there, and there a name it holds may be registered.
+		root := siblingProcess(t, p, 0)
+		for _, name := range []string{"test.program", "test.null.program"} {
+			if name == "test.program" {
+				q := program.newReceive()
+				if err := register(t, program, name, q); err != 0 {
+					t.Fatalf("a program's register again, once its port was gone: %d", err)
+				}
+			}
+			if err, _, _ := lookUpName(t, root, name, 0); err != unknownService {
+				t.Errorf("%s: root's lookup in its own domain: %d", name, err)
+			}
+			if err := register(t, root, name, root.newReceive()); err != 0 {
+				t.Errorf("%s: root's register in its own domain: %d", name, err)
+			}
+		}
+		// And a name an agent held, once its port is gone, is root's to register.
+		agents := p.newReceive()
+		if err := register(t, p, "test.gone", agents); err != 0 {
+			t.Fatalf("an agent's register: %d", err)
+		}
+		agents.dead = true
+		if err := register(t, root, "test.gone", root.newReceive()); err != 0 {
+			t.Errorf("root's register of a name whose agent's port is gone: %d", err)
+		}
+	})
+}
+
+// A name registered with no port stays held after a snapshot that does not keep its holder.
+func TestLaunchdRegisterNoPortSnapshot(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		holder := siblingProcess(t, p, p.uid)
+		holder.userSession, p.userSession = true, true
+		if err := register(t, holder, "test.null", nil); err != 0 {
+			t.Fatalf("register of no port: %d", err)
+		}
+		e := &snapEncoder{m: m, procIDs: map[*Process]uint32{}, portIDs: map[*port]uint32{}}
+		d := &snapDecoder{m: m, procs: map[uint32]*Process{}, ports: map[uint32]*port{}}
+		m.userServices["test.null"] = d.service(e.service(m.userServices["test.null"]))
+		if err, has, port := lookUpName(t, p, "test.null", 0); err != 0 || !has || port != 0 {
+			t.Errorf("lookup: error %d, port %v %#x", err, has, port)
+		}
+		if err := register(t, p, "test.null", nil); err != 1100 {
+			t.Errorf("another's register of no port: %d", err)
+		}
+		if err, _ := checkInName(t, p, "test.null"); err != 1100 {
+			t.Errorf("another's check-in: %d", err)
+		}
+	})
+}
