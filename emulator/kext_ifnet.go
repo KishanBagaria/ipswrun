@@ -561,8 +561,12 @@ func kpiIfnetInputExtended(k *kextHost) {
 	k.setX(0, 0)
 }
 
-// received is a frame the interface received. Nothing on the machine takes frames.
+// received is a frame the interface received: a network driver socket's whose spec takes its
+// ether type (ndrv.go). Nothing else on the machine takes frames.
 func (m *Machine) received(i *kextIfnet, frame []byte) {
+	if len(frame) >= 14 && m.ndrvReceived(i, frame) {
+		return
+	}
 	stopKind(StopUnimplemented, "kext %s%d receives a frame of %d bytes (%x...), and nothing on the machine takes frames", i.name, i.unit, len(frame), frame[:min(len(frame), 32)])
 }
 

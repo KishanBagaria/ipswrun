@@ -383,6 +383,9 @@ func sysSocket(p *Process, a []uint64) int64 {
 			if kind == socketRaw && p.uid != 0 {
 				return -ePERM
 			}
+			if domain == domainNDRV && kind == socketRaw { // any protocol, as measured of 0 and 77 (see ndrv.go)
+				return p.ndrvSocket()
+			}
 			p.unimplemented("PF_NDRV/PF_KEY socket", a)
 			return -eNOSYS
 		case 34: // PF_PPP / PF_NATM

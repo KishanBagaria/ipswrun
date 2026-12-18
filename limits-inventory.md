@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 843 sites across 142 files |
-| Structured `// limit(...)` annotations | 393 |
-| Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 858 sites across 143 files |
+| Structured `// limit(...)` annotations | 394 |
+| Source-comment epistemic caveats | 177 (75 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -149,6 +149,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
+| [`emulator/ndrv.go`](emulator/ndrv.go) | 15 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 3 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
@@ -1411,6 +1412,29 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/ndrv.go</code> (15)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `linkGroupOf` | `unimplemented` | a group of the link given a network driver socket that is not a link-level address with one, which was not measured |
+| `linkGroupOf` | `unimplemented` | a group of the link given a network driver socket that is not an Ethernet address |
+| `ndrvSock.bind` | `unimplemented` | a network driver socket bound by a name that is not a sockaddr_ndrv, which was not measured |
+| `ndrvSock.bind` | `unimplemented` | a network driver socket bound by a name that is not ended |
+| `ndrvSock.bind` | `unimplemented` | a network driver socket bound to an interface other than the network card's |
+| `ndrvSock.getsockopt` | `unimplemented` | getsockopt of a network driver socket at its own level |
+| `ndrvSock.getsockopt` | `unimplemented` | getsockopt of a network driver socket that was not measured |
+| `ndrvSock.ioctl` | `unimplemented` | ioctl of a network driver socket that was not measured |
+| `ndrvSock.sendFrame` | `unimplemented` | a frame longer than the interface's MTU sent by a network driver socket, which was not measured |
+| `ndrvSock.sendFrame` | `unimplemented` | a frame shorter than an Ethernet header sent by a network driver socket, which panics a Mac's kernel where it is received |
+| `ndrvSock.sendFrame` | `unimplemented` | a send of a network driver socket that is not bound to an interface |
+| `ndrvSock.sendFrame` | `unimplemented` | a send of a network driver socket with flags |
+| `ndrvSock.setSpec` | `unimplemented` | a network driver socket's spec of an 802.2 SAP or SNAP, which is not modelled |
+| `ndrvSock.setsockopt` | `unimplemented` | setsockopt of a network driver socket that was not measured |
+| `ndrvSock.shutdown` | `unimplemented` | shutdown of a network driver socket |
+
+</details>
+
+<details>
 <summary><code>emulator/necp.go</code> (5)</summary>
 
 | Function | Kind | Message |
@@ -2373,6 +2397,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |
+| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
@@ -2733,7 +2758,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (67)</summary>
+<summary>Other unmeasured (69)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2776,6 +2801,8 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |
 | [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
+| [`emulator/ndrv.go`](emulator/ndrv.go) | A frame shorter than an Ethernet header sent by one such socket to another interface's panics that kernel (an mbuf of length -1 where it is received, measured once, by accident); it is not measured further, and stops here. |
+| [`emulator/ndrv.go`](emulator/ndrv.go) | linkGroupOf is the address of a link-level group as copy_and_normalize reads it: of AF_LINK, the link-level address it carries. One of AF_UNSPEC (the six bytes after the family) was not measured, and stops. |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |

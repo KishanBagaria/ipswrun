@@ -259,6 +259,7 @@ type Machine struct {
 	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
 	cardInterfaces      []*kextIfnet             // the interfaces of the machine's network cards, as their drivers attached them (kext_ifnet.go)
 	routes6             []*route6                // the routes of the newer domain the kernel made of the card's addresses (cardnet6.go)
+	ndrvOpen            int                      // the network driver sockets not yet closed (ndrv.go)
 	netTimers           []netTimer               // what the network layer does at a time of its own (cardnet6.go)
 	lastIfIndex         uint32                   // the number of the last interface attached, the loopback's 1 before any
 	routes4             []*route4                // the routes of the Internet beyond the loopback, on a machine with a card (cardroute.go)

@@ -1779,6 +1779,10 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 		// limit(snapshot): a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved
 		return nil, errors.New("cannot snapshot a machine with a network card")
 	}
+	if m.ndrvOpen != 0 {
+		// limit(snapshot): a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved
+		return nil, errors.New("cannot snapshot a machine with a network driver socket open")
+	}
 	if len(m.extensions) != 0 {
 		// limit(snapshot): a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved
 		return nil, errors.New("cannot snapshot a machine in which launchd has an app extension's job")
