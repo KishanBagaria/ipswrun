@@ -278,7 +278,8 @@ func TestMountWithinMountListing(t *testing.T) {
 		}
 	}
 	// A mount two levels within the home, where the home has no directory between them.
-	p := testMountsProcess(t, "", []Mount{{Guest: GuestHome, Host: t.TempDir()}, {Guest: GuestHome + "/work/proj", Host: t.TempDir()}, {Guest: "/Users", Host: users}})
+	home := t.TempDir()
+	p := testMountsProcess(t, "", []Mount{{Guest: GuestHome, Host: home}, {Guest: GuestHome + "/work/proj", Host: t.TempDir()}, {Guest: "/Users", Host: users}})
 	list := func(dir string, want ...string) {
 		t.Helper()
 		fdn := p.doOpen(dir, 0, 0)
@@ -301,6 +302,36 @@ func TestMountWithinMountListing(t *testing.T) {
 			t.Errorf("stat %s: %d", path, errno)
 		}
 	}
+	// The directory between them is the home's, which what is made in it is made in.
+	if info, err := os.Stat(filepath.Join(home, "work")); err != nil || !info.IsDir() {
+		t.Errorf("the home has no directory work: %v", err)
+	}
+	if errno := p.doMkdir(GuestHome+"/work", 0o755); errno != -eEXIST {
+		t.Errorf("mkdir %s/work: %d, want EEXIST", GuestHome, errno)
+	}
+	if errno := p.doMkdir(GuestHome+"/work/sub", 0o755); errno != 0 {
+		t.Errorf("mkdir %s/work/sub: %d", GuestHome, errno)
+	}
+	if fdn := p.doOpen(GuestHome+"/work/file", 0x201, 0o644); fdn < 0 { // O_WRONLY|O_CREAT
+		t.Errorf("create %s/work/file: %d", GuestHome, fdn)
+	}
+	list(GuestHome+"/work", ".", "..", "file", "proj", "sub")
+	// What a mount is within is not empty: not removed by rmdir, nor by a rename over it.
+	for _, name := range []string{"sub", "file"} {
+		p.doUnlink(GuestHome+"/work/"+name, name == "sub")
+	}
+	if errno := p.doMkdir(GuestHome+"/other", 0o755); errno != 0 {
+		t.Fatalf("mkdir other: %d", errno)
+	}
+	for what, c := range map[string]struct{ got, want int64 }{
+		"rmdir work":           {p.doUnlink(GuestHome+"/work", true), -66},
+		"rename other to work": {p.doRename(GuestHome+"/other", GuestHome+"/work"), -66},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %d, want %d", what, c.got, c.want)
+		}
+	}
+	list(GuestHome+"/work", ".", "..", "proj")
 
 	// A mount within Preboot's Cryptexes, which the image and dyld cache supply.
 	mt, err := prebootMount(t.TempDir(), "")

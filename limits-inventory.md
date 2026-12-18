@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 828 sites across 139 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 829 sites across 139 files |
 | Structured `// limit(...)` annotations | 374 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -93,7 +93,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/disknodes.go`](emulator/disknodes.go) | 3 | stopKind, unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
@@ -607,11 +607,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (16)</summary>
+<summary><code>emulator/files.go</code> (17)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.doMknod` | `unimplemented` | mknod of type %#o as root |
+| `Process.doRename` | `unimplemented` | rename of a directory a mount is within |
 | `Process.fcntlCaching` | `unimplemented` | changing cache flags on an inherited host file |
 | `Process.fcntlCaching` | `unimplemented` | syncing a symlink whose original vnode cannot be opened |
 | `Process.fcntlCaching` | `unimplemented` | syncing a symlink without a backing directory |

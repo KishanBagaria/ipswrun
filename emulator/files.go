@@ -1870,9 +1870,10 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	if f, ok := p.cachePaths[path]; ok {
 		return target{kind: cacheFD, cache: f}, true
 	}
-	// A directory on the way to a mount is the one of the mount it is in when that has it (the
-	// home in the data volume's /Users lists the users beside it), and made up when nothing has.
-	onTheWay := slices.ContainsFunc(p.mounts, func(o mounted) bool { return o.guest != path && under(o.guest, path) })
+	// A directory on the way to a mount is the one of the mount it is in (the home in the data
+	// volume's /Users lists the users beside it), which makes it if it has none (makeWay), and
+	// made up when no mount has it.
+	onTheWay := p.mountWithin(path)
 	for i, m := range p.mounts {
 		switch {
 		case m.isPreboot() && under(path, preboot+"/Cryptexes"):
@@ -1880,6 +1881,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 		case under(path, m.guest):
 			rel := m.rel(path)
 			p.m.populate(&p.mounts[i], rel, materialize)
+			p.makeWay(&p.mounts[i], rel)
 			t := target{kind: hostFD, root: m.root, mt: &p.mounts[i], rel: rel, dataOn: m.dataOn}
 			if onTheWay {
 				if st := (syscall.Stat_t{}); hostErrno(t.statRaw(false, &st)) == -eNOENT {
@@ -1972,6 +1974,39 @@ func (p *Process) coveredDirectory(path string) uint64 {
 		return inode.ObjectID
 	}
 	return 0
+}
+
+// makeWay makes the directories of a mount that are on the way from it to a mount within it, as
+// far as rel goes into it, where the mount has none: as a Mac's volume has the directory another
+// is mounted on and those on the way there, so that what is made in them is made (a home with a
+// mount two levels within it that has no directory between them).
+func (p *Process) makeWay(mt *mounted, rel string) {
+	if rel == "." || !p.mountWithin(mt.guest) {
+		return
+	}
+	dir := ""
+	for name := range strings.SplitSeq(rel, "/") {
+		dir = pathpkg.Join(dir, name)
+		path := pathpkg.Join(mt.guest, dir)
+		if !p.mountWithin(path) {
+			return
+		}
+		t := target{kind: hostFD, root: mt.root, mt: mt, rel: dir}
+		if st := (syscall.Stat_t{}); hostErrno(t.statRaw(false, &st)) != -eNOENT {
+			continue
+		}
+		if t.ensureParentUpper(p) != nil || mt.root.Mkdir(dir, modeDir&0o777) != nil {
+			return // what is there is made up (see onTheWay)
+		}
+		if mt.hasOverlay() {
+			mt.setOpaque(dir)
+		}
+	}
+}
+
+// mountWithin is whether a mount is within a directory, not on it.
+func (p *Process) mountWithin(path string) bool {
+	return slices.ContainsFunc(p.mounts, func(o mounted) bool { return o.guest != path && under(o.guest, path) })
 }
 
 // onTheWay is a directory that is answered here without the system volume being asked whether
@@ -4005,6 +4040,9 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 	if errno := p.mayTake(t, t.path); errno != 0 {
 		return errno
 	}
+	if dir && p.mountWithin(t.path) { // which has the directory a mount is on, as measured
+		return hostErrno(syscall.ENOTEMPTY)
+	}
 	defer p.aclParentWrite(t)()
 	forget := p.forgetting(t)
 	if t.mt.hasOverlay() {
@@ -4518,6 +4556,15 @@ func (p *Process) doRename(from, to string) int64 {
 				return errno
 			}
 		}
+	}
+	switch {
+	case errOver == nil && over.IsDir() && p.mountWithin(t2.path): // which has the directory a mount is on, as measured
+		return hostErrno(syscall.ENOTEMPTY)
+	case isDir && p.mountWithin(t1.path):
+		// A Mac's mount goes with a directory it is within (measured): the mounts here are
+		// not moved.
+		p.unimplemented("rename of a directory a mount is within", nil)
+		return -eNOSYS
 	}
 	defer p.aclParentWrite(t1)()
 	defer p.aclParentWrite(t2)()
