@@ -16,6 +16,7 @@ type kextCred struct {
 	refs         int
 	label        uint64
 	entitlements uint64 // the OSEntitlements AMFI made for the label (its dictionary on macOS 11), if any
+	der          uint64 // the DER the entitlements were made of, which they read in place, as long as they are
 	audit        uint64 // the audit session it points to (cr_audit.as_aia_p)
 	auditSession uint32
 	auditMasks   [2]uint32
@@ -42,7 +43,7 @@ func (k *kextHost) newCred(p *Process) uint64 {
 		k.labels[cred.label] = map[uint32]uint64{}
 		k.write(c+off, le64(cred.label))
 		if p != nil {
-			cred.entitlements = k.labelEntitlements(p, cred.label)
+			cred.entitlements, cred.der = k.labelEntitlements(p, cred.label)
 		}
 		cred.audit = k.credAudit(p, c+off+8)
 	}
@@ -132,40 +133,45 @@ func (k *kextHost) amfiFor(p *Process) {
 }
 
 // labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
-// process's signature, when AMFI is loaded.
-func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
+// process's signature, when AMFI is loaded, and says too where the DER they were made of is:
+// AMFI's entitlements read it where it is (CoreEntitlements' query context is of the bytes it
+// was given), as a Mac's read the code signature's blob, which is let go only after them.
+// Scribbled over after the entitlements were made, a process's entitlements are not found
+// (dscl's authentication through opendirectoryd fails, eDSAuthMethodNotSupported); let go at
+// once, the memory is the next allocation's by the time AMFI reads them.
+func (k *kextHost) labelEntitlements(p *Process, label uint64) (entitlements, der uint64) {
 	with, slot := k.symByName[amfiWithEntitlements], k.symByName["_amfi_mac_slot"]
 	if !k.inited[amfiBundle] {
-		return 0
+		return 0, 0
 	}
 	// An AMFI with a class of entitlements and no withEntitlements (macOS 15.0's) makes them
 	// only of a signature it has validated (OSEntitlements::withValidationResult), and reads
 	// the slot as that class: a dictionary there is not what it reads.
 	if xml := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]; with == 0 && k.symByName["__ZTV14OSEntitlements"] == 0 && slot != 0 && xml != 0 {
-		return k.labelEntitlementsList(p, label, xml, k.u32(slot))
+		return k.labelEntitlementsList(p, label, xml, k.u32(slot)), 0
 	}
 	if with == 0 || slot == 0 {
 		if k.isIOS || p.entitlements != "" || len(p.entitlementsDER) != 0 {
 			stopKind(StopUnimplemented, "kext host: how AMFI makes entitlements of DER (OSEntitlements::withEntitlements) was not found, and %s's are asked for", p.name)
 		}
-		return 0
+		return 0, 0
 	}
 	k.startAMFI(p)
 	if len(p.entitlementsDER) == 0 {
 		if p.entitlements != "" {
 			stopKind(StopUnimplemented, "kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation)", p.name)
 		}
-		return 0
+		return 0, 0
 	}
-	der := k.malloc(uint64(len(p.entitlementsDER)))
+	der = k.malloc(uint64(len(p.entitlementsDER)))
 	k.write(der, p.entitlementsDER)
 	obj := k.call(with, der, uint64(len(p.entitlementsDER)))
-	k.free(der)
 	if obj == 0 {
+		k.free(der)
 		stopKind(StopUnimplemented, "kext host: AMFI made no entitlements of %s's signature", p.name)
 	}
 	k.labels[label][k.u32(slot)] = obj // amfi_cslot_set
-	return obj
+	return obj, der
 }
 
 // labelEntitlementsList is labelEntitlements where AMFI has no class of its own for entitlements
@@ -308,6 +314,9 @@ func (k *kextHost) unrefCred(at uint64) {
 			}
 			delete(k.labels, c.label)
 			k.free(c.label)
+		}
+		if c.der != 0 {
+			k.free(c.der)
 		}
 		if c.audit != 0 {
 			k.free(c.audit)

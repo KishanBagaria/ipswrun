@@ -524,6 +524,7 @@ type snapKextCred struct {
 	Refs         int
 	Label        uint64
 	Entitlements uint64
+	DER          uint64
 	Audit        uint64
 	AuditSession uint32
 	AuditMasks   [2]uint32
@@ -885,6 +886,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 				Refs:         c.refs,
 				Label:        c.label,
 				Entitlements: c.entitlements,
+				DER:          c.der,
 				Audit:        c.audit,
 				AuditSession: c.auditSession,
 				AuditMasks:   c.auditMasks,
@@ -1277,6 +1279,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 			refs:         c.Refs,
 			label:        c.Label,
 			entitlements: c.Entitlements,
+			der:          c.DER,
 			audit:        c.Audit,
 			auditSession: c.AuditSession,
 			auditMasks:   c.AuditMasks,
