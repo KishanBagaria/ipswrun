@@ -154,11 +154,17 @@ boot 600 "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatf
 	--input "$out/login.input" --screenshot "$out/desktop.png" $release system:/bin/sleep 900
 [ -s "$out/desktop.png" ] || fail "no picture (see $out/$step.log)"
 # ipswrun names the processes running at the end, and each that ended while the guest ran: the
-# desktop's are to be among the first and none of them among the second.
+# desktop's are to be among the first and none of them among the second. A program launchd
+# started for a service it was asked for comes and goes as it will, and ipswrun says nothing of
+# its end; but it names a second process of a program by the program's name and its pid (Dock,
+# then Dock.4321), so the processes of each program it names are those it started. Each of the
+# desktop's is to have been started once.
 for p in WindowServer loginwindow Dock Finder SystemUIServer WallpaperAgent ControlCenter MenuBarAgent; do
 	grep -a -q -E "^  running: $p(\.[0-9]+)? \(pid" "$out/$step.log" || fail "$p was not running at the end (see $out/$step.log)"
 	ended=$(grep -a -m1 -E "^ipswrun: $p(\.[0-9]+)? (\(pid [0-9]+\) ended by signal|exited with status)" "$out/$step.log") || true
 	[ -z "$ended" ] || fail "${ended#ipswrun: } (see $out/$step.log)"
+	again=$(grep -a -o -E "^  running: $p\.[0-9]+ \(pid" "$out/$step.log" | sed -E 's/^  running: (.*) \(pid$/\1/' | paste -s -d ' ' -) || true
+	[ -z "$again" ] || fail "$p was started more than once: $again is running, a process of $p started after the first (see $out/$step.log)"
 done
 # The menu bar is drawn: its menus and its status items (a picture with the wallpaper and the
 # Dock and an empty bar has been seen with all of the processes above running).
