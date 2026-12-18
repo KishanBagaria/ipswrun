@@ -484,7 +484,7 @@ func gprWrites(w uint32) uint32 {
 		switch hint := w >> 5 & 0x7F; {
 		case w&0xFFE00000 == 0xD5200000:
 			return regs(rt)
-		case w&0xFFFFF01F != 0xD503201F: // not a hint
+		case !isHint(w):
 		case hint == 7, hint >= 24 && hint <= 31: // xpaclri, paciaz to autibsp
 			return 1 << 30
 		case hint == 8, hint == 10, hint == 12, hint == 14: // pacia1716, pacib1716, autia1716, autib1716
@@ -572,12 +572,15 @@ func gprWrites(w uint32) uint32 {
 	return all
 }
 
+// isHint is whether an A64 instruction is a hint (nop, bti, pacibsp, autia1716 and their kin).
+func isHint(w uint32) bool { return w&0xFFFFF01F == 0xD503201F }
+
 // addressWrites is the registers whose address an instruction changes: those it writes, but for
 // signing a pointer, authenticating it or stripping its signature (pacda, autia, xpaci and the
 // rest of data processing's one-source pointer authentication, and the hints paciasp,
 // autia1716, xpaclri and their kin), which leave the address it is.
 func addressWrites(w uint32) uint32 {
-	if w&0xFFFF0000 == 0xDAC10000 || w&0xFFFFF01F == 0xD503201F {
+	if w&0xFFFF0000 == 0xDAC10000 || isHint(w) {
 		return 0
 	}
 	return gprWrites(w)
@@ -1733,28 +1736,36 @@ func (s *strippedIdx) resolveCoreBoot() {
 			if i > 0 && isPrologueStart(w) {
 				break
 			}
+			rd, page, loaded := w&31, uint64(0), uint64(0) // what rd is after, of a page or of a load from where
 			switch {
 			case w&0x9F000000 == 0x90000000:
-				rd, page, _ := decodeADRP(cur, w)
-				regs[rd] = page
+				_, page, _ = decodeADRP(cur, w)
 			case w&0xFFC00000 == 0xF9400000:
-				rd, rn, off, _ := decodeLDRU64(w)
+				_, rn, off, _ := decodeLDRU64(w)
 				if regs[rn] != 0 {
-					lastLDR[rd] = regs[rn] + off
+					loaded = regs[rn] + off
 				}
 			case w&0xFFFFFC1F == 0x9101B000: // ADD X0, Xn, #0x6c (CommandLine)
 				rn := (w >> 5) & 0x1F
 				if !k.checkingShapes {
 					if ptrAddr := lastLDR[rn]; ptrAddr != 0 && s.mapped8(ptrAddr) && k.u64(ptrAddr) == 0 {
 						k.write(ptrAddr, le64(k.mallocZero(pageSize)))
-						break
 					}
 				}
 			case w&0xFF800000 == 0x91000000:
-				rd, rn, imm, _ := decodeADDImm(w)
+				_, rn, imm, _ := decodeADDImm(w)
 				if regs[rn] != 0 {
-					regs[rd] = regs[rn] + imm
+					page = regs[rn] + imm
 				}
+			}
+			m := addressWrites(w)
+			forget(&regs, m, 0)
+			forget(&lastLDR, m, 0)
+			if page != 0 {
+				regs[rd] = page
+			}
+			if loaded != 0 {
+				lastLDR[rd] = loaded
 			}
 		}
 
@@ -1814,6 +1825,7 @@ func (s *strippedIdx) resolveCoreBoot() {
 		for j := uint64(1); j <= 12; j++ {
 			cur := pc + j*4
 			w := s.u32(cur)
+			forget(&regs, addressWrites(w), 0)
 			if w>>26 == 0x25 && makePlane == 0 {
 				_, _, makePlane = decodeBranch(cur, w)
 			} else if makePlane != 0 && w&0x9F000000 == 0x90000000 {
@@ -2344,15 +2356,15 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				if isReturnInsn(w) {
 					break
 				}
-				if rd, page, ok := decodeADRP(pc, w); ok {
-					regs[rd] = page
-				} else if rd, rn, off, ok := decodeLDRU64(w); ok {
-					globals[rd] = 0
+				rd, page, global := w&31, uint64(0), uint64(0) // what rd is after: a page, or the value of a global from where
+				if _, at, ok := decodeADRP(pc, w); ok {
+					page = at
+				} else if _, rn, off, ok := decodeLDRU64(w); ok {
 					if regs[rn] != 0 {
-						globals[rd] = regs[rn] + off
+						global = regs[rn] + off
 					}
 				} else if w&0xffe0ffe0 == 0xaa0003e0 { // mov xd, xn
-					globals[w&31] = globals[w>>16&31]
+					global = globals[w>>16&31]
 				} else if w == 0x52881084 {
 					saw4084 = true
 				} else if isBL, _, dst := decodeBranch(pc, w); isBL {
@@ -2376,6 +2388,15 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 						k.patchAddr(dst, "_kmem_realloc_guard_stripped", kpiKmemReallocGuard)
 						saw4084 = false
 					}
+				}
+				m := addressWrites(w)
+				forget(&regs, m, 0)
+				forget(&globals, m, 0)
+				if page != 0 {
+					regs[rd] = page
+				}
+				if global != 0 {
+					globals[rd] = global
 				}
 			}
 			return true
