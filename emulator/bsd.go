@@ -3700,6 +3700,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	if len(mib) >= 5 && mib[0] == 4 && mib[1] == 17 && (mib[4] == netRouteList || mib[4] == netRouteList2) { // CTL_NET, PF_ROUTE: the interfaces there are
 		return p.sysctlInterfaces(mib, oldp, oldlenp, newp, a)
 	}
+	if len(mib) >= 5 && mib[0] == 4 && mib[1] == 17 && (mib[4] == netRouteDump || mib[4] == netRouteFlags || mib[4] == netRouteDump2) && p.m.answersRouteDump() { // CTL_NET, PF_ROUTE: the routing table
+		return p.sysctlRoutes(mib, oldp, oldlenp, newp, a)
+	}
 	if len(mib) >= 3 && mib[0] == 3 && mib[1] == fsTypeNFS && mib[2] == 1 && p.hasVFSTable() {
 		return p.nfsClientStats(mib[3:], oldp, oldlenp, newp, a)
 	}

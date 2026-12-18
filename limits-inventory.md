@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 872 sites across 145 files |
-| Structured `// limit(...)` annotations | 408 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 873 sites across 146 files |
+| Structured `// limit(...)` annotations | 414 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -183,6 +183,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
+| [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
@@ -1859,6 +1860,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/routedump.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.sysctlRoutes` | `unimplemented` | sysctl of the routing table written to as root |
+
+</details>
+
+<details>
 <summary><code>emulator/routesocket.go</code> (8)</summary>
 
 | Function | Kind | Message |
@@ -2413,6 +2423,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/ports.go`](emulator/ports.go) | a second request of a port's destruction raises a guard exception (ipc_allow_register_pd_notification), which is not raised here |
 | `divergence` | [`emulator/power.go`](emulator/power.go) | kPMSetDisplayPowerOn changes nothing: the machine has no display wrangler (IODisplayWrangler, which a Mac has) whose power state it would set |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
+| `divergence` | [`emulator/routedump.go`](emulator/routedump.go) | a route's reference count and use (rtm_refcnt, rtm_use) are said as none; the kernel counts the sockets and packets that went by it |
+| `divergence` | [`emulator/routedump.go`](emulator/routedump.go) | no neighbour's route (an ARP or NDP entry: the router's, the subnet's broadcast address's, a group's) is there: the machine's own IP layer sends nothing by the card, its sockets going out by the host's, so the kernel would have resolved none |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
@@ -2630,6 +2642,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/routedump.go`](emulator/routedump.go) | NET_RT_FLAGS (arp -a's dump) is from xnu's source and was not measured |
+| `unmeasured` | [`emulator/routedump.go`](emulator/routedump.go) | configd's 224.0.0.0/24 by the loopback is dumped as the kernel told of it taken away (macOS 27.2), with RTF_UP and not RTF_CONDEMNED or RTF_DONE; its dump was not measured |
+| `unmeasured` | [`emulator/routedump.go`](emulator/routedump.go) | the loopback's routes are those of a Mac (macOS 27.2); an iPhone's were not measured |
+| `unmeasured` | [`emulator/routedump.go`](emulator/routedump.go) | the routes a user's program is not shown (the VM's kernel shows an ad-hoc signed program as a user no route cloned of another, where netstat as a user is shown them) are not told apart, none being cloned here |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a generic token with the flag 4, taken by a process that has put a profile on, is EINVAL before nowhere for the number is looked at |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a token issued with the flag 0x4000 (saidFlag) is held under the same number as one without it of the same file, as the flags but prefixMatch are taken not to tell held tokens apart; whether a Mac's kernel holds them apart was not measured |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | kinds 4 to 6 are EPERM to a user's process with no entitlement, after the class, the name, the flags and the pid are looked at (macOS 27.3); which entitlement or user may have them is not known, so they stop |

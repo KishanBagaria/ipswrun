@@ -8,8 +8,7 @@ import (
 )
 
 // RTM_GET of an address of the card's subnet with no route of its own is answered by the
-// subnet's route, not cloned, as the VM's en0 answered one (macOS 27.2): but for the flags,
-// whose STATIC the VM's route has of configd, and its expiry.
+// subnet's route, not cloned, as the VM's en0 answered one (macOS 27.2).
 func TestCardRouteGet(t *testing.T) {
 	p := newProcess(t)
 	mac, _ := hex.DecodeString("a2f49bb0a068")
@@ -17,14 +16,13 @@ func TestCardRouteGet(t *testing.T) {
 	p.m.kext = newTestKextHost(t, p)
 	p.m.kext.pcie = &pcieHost{net: &virtioNet{}}
 	p.m.cardInterfaces = []*kextIfnet{i}
-	p.m.routes4 = []*route4{{dst: [4]byte{192, 168, 64}, mask: [4]byte{255, 255, 255}, gateway: cardLink(i), flags: rtfUp | rtfCloning | rtfStatic, ifp: i, ifa: [4]byte{192, 168, 64, 3}}}
+	p.m.routes4 = []*route4{{dst: [4]byte{192, 168, 64}, mask: [4]byte{255, 255, 255}, gateway: cardLink(i), flags: rtfUp | rtfCloning | rtfStatic, ifp: i, ifa: [4]byte{192, 168, 64, 3}, expire: 0x6b24da8b}}
 	req := routeMessageHead(108, 4, 0, rtaDst|rtaIfp|rtaIfa)
 	req = append(req, inetAddress(192, 168, 64, 200)...)
 	got, errno, ok := p.cardRouteGet(req, req[92:], rtaDst|rtaIfp|rtaIfa)
-	// As measured, but for who asked, the number they gave it and the route's expiry.
+	// As measured, but for who asked and the number they gave it.
 	want, _ := hex.DecodeString("ac000504050000004109000037000000030600001600000000000000000000000000000000000000dc050000000000008bda246b0000000000000000000000000000000000000000000000000000000000000000000000000000000010020000c0a840000000000000000000141205000600000000000000000000000000000007ffffffffffff001412050006030600656e30a2f49bb0a06800000010020000c0a840030000000000000000")
 	clear(want[16:24])
-	clear(want[48:52])
 	if !ok || errno != 0 || !bytes.Equal(got, want) {
 		t.Fatalf("RTM_GET = %v %d\n%x\nwant\n%x", ok, errno, got, want)
 	}
