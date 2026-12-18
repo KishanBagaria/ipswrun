@@ -92,6 +92,41 @@ func (m *Machine) mcEnterKext() func() {
 	}
 }
 
+// mcUnlocked runs work, host work for the caller that touches nothing of the machine's (a read
+// of the restore image), with the machine's lock let go, so that the other processors go on
+// while the host reads, and says whether it did: on one processor, or before the processors
+// start, it does not run work and says no, and the caller does it as before. Its vCPU is parked
+// meanwhile as for a kext's reply (mcWaitKextReply), and the caller's thread and the machine's
+// running process are as they were after. The machine's clock goes on meanwhile, as it does for
+// the processors that run: the time is the calling thread's to wait, as for a Mac's disk. Caller
+// holds m.mu.
+func (m *Machine) mcUnlocked(caller *Process, work func()) bool {
+	c := vmCurrentVCPU()
+	if !m.multiCore() || m.schedCond == nil || c == nil {
+		return false
+	}
+	c.detachLoaded()
+	savedRunning, wasStepping := m.running, m.stepping
+	var savedThread *thread
+	if caller != nil {
+		savedThread = caller.current
+	}
+	m.stepping = false
+	m.activeCores--
+	m.schedCond.Broadcast()
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.activeCores++
+		if caller != nil {
+			caller.bindCurrent(savedThread)
+		}
+		m.running, m.stepping = savedRunning, wasStepping
+	}()
+	work()
+	return true
+}
+
 // mcWaitKextReply parks the calling vCPU while other vCPUs run daemons (e.g. fairplayd) to reply
 // on replyPort during a synchronous kext->userland Mach RPC. Caller holds m.mu.
 func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage, bool) {

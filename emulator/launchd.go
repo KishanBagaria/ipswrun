@@ -1200,7 +1200,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				return false
 			}
 		}
-		g, known, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+		g, known, err := m.agent(p, label)
 		if err != nil {
 			stopf("looking for the build's agent %s: %v", label, err)
 		}
@@ -1381,7 +1381,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				if !bytes.Equal(h[:], handle) {
 					continue
 				}
-				g, _, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+				g, _, err := m.agent(p, label)
 				if err != nil {
 					stopf("looking for the build's agent %s: %v", label, err)
 				}
@@ -1422,7 +1422,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.unimplemented(fmt.Sprintf("launchd 817 asked by uid %d with %v: only the login window's own call, once it has logged the guests' user in, was read", p.uid, request), nil)
 			return false
 		}
-		g, known, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+		g, known, err := m.agent(p, label)
 		if err != nil {
 			stopf("looking for the build's agent %s: %v", label, err)
 		}
@@ -2868,4 +2868,14 @@ func (m *Machine) plistAttrs(job *launchdJob, target *Process) (*xpcDictionary, 
 		attrs.set("XPCServiceEndpoints", endpoints)
 	}
 	return attrs, ""
+}
+
+// agent is the build's agent of that label, read from the restore image (its plist) with the
+// machine's lock let go where there are processors to go on meanwhile (see mcUnlocked): the
+// login window's start of the desktop's agents had all four wait tens of milliseconds for it.
+func (m *Machine) agent(caller *Process, label string) (g *Guest, known bool, err error) {
+	if !m.mcUnlocked(caller, func() { g, known, err = m.cfg.Agent(label) }) {
+		g, known, err = away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+	}
+	return g, known, err
 }
