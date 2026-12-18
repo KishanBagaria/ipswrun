@@ -291,6 +291,7 @@ procctl	tests/kernel/proc	macos,ios
 # procinfo is built against a header the iOS SDK does not have.
 procinfo	tests/kernel/proc	macos
 procs	tests/kernel/proc	macos,ios
+pidinfoperm	tests/kernel/proc	macos,ios	--root
 # procwatch has its child become /bin/sleep, which an iPhone does not have.
 procwatch	tests/kernel/proc	macos
 # profiles asks for a profile a Mac's kernel has by name, which is no iPhone's.

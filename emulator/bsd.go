@@ -3248,11 +3248,20 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 		return -eNOSYS
 	}
 	pid := uint32(a[1])
+	// Of the kernel, before anything else, as the source has it and as measured on macOS 27.2 of
+	// every size, as root and as a user (tests/kernel/proc/pidinfoperm.c): it has no workqueue,
+	// and its regions are nobody's to ask.
+	if pid == 0 && flavor == pidWorkqueueInfo {
+		return -eINVAL
+	}
+	if pid == 0 && (flavor == pidRegionInfo || flavor == pidRegionPathInfo || flavor == pidRegionPathInfo2 || flavor == pidRegionPathInfo3 || flavor == pidRegionPath) {
+		return -ePERM
+	}
 	// proc_pidinfo checks buffer sizes before proc_find and the identity
 	// comparison, even for a missing PID (extidflags.c).
 	size = uint64(uint32(size))
 	minimum := pidInfoMinimum[flavor]
-	if buf == 0 && (flavor == pidListFDs || flavor == pidListFileports || flavor == pidListDynKqueues) {
+	if buf == 0 && pidInfoSizeQuery[flavor] {
 		minimum = 0
 	}
 	if size < minimum {
@@ -3264,11 +3273,11 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	if pid == 0 && match.another(lineage{}) || pid == launchdPID && match.another(launchdLineage) {
 		return -eSRCH
 	}
+	if (pid == 0 || pid == launchdPID) && !p.mayInspect(0, flavor) {
+		return -ePERM
+	}
 	if (pid == 0 || pid == launchdPID) && (flavor == pidListThreads || flavor == pidListThreadIDs) {
-		if p.uid != 0 {
-			return -ePERM
-		}
-		p.unimplemented(fmt.Sprintf("proc_pidinfo thread list of pid %d as root", pid), a)
+		p.unimplemented(fmt.Sprintf("proc_pidinfo thread list of pid %d by one that may ask", pid), a)
 		return -eNOSYS
 	}
 	if pid == launchdPID {
@@ -3288,6 +3297,11 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 		p.write(buf, le32(0)) // PLATFORM_UNKNOWN for kernel_task, measured on macOS 27.2.1
 		return 4
 	}
+	// Where the kernel's program is, it has none (ESRCH, as measured); nothing else of it is answered.
+	if pid == 0 && flavor != pidPathInfo {
+		p.unimplemented(fmt.Sprintf("proc_pidinfo of the kernel, flavor %d", flavor), a)
+		return -eNOSYS
+	}
 	about := p.m.process(pid)
 	if about == nil && flavor == pidPlatformInfo {
 		if e := p.m.ended(pid); e != nil && e.unwaited() {
@@ -3296,6 +3310,9 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	}
 	if about == nil || match.another(about.lineage) {
 		return -eSRCH
+	}
+	if !p.mayInspect(about.uid, flavor) {
+		return -ePERM
 	}
 	if (flavor == pidUniqueInfo || flavor == pidBSDInfoUnique) && about.uuid == [16]byte{} {
 		p.unimplemented("proc_pidinfo's unique record of a program with no UUID", a)
@@ -3359,6 +3376,26 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	return -eNOSYS
 }
 
+// mayInspect is whether the process may ask proc_pidinfo's flavor of a process that runs as uid
+// (proc_security_policy): of its own user's, as root, or with the privilege of asking of anyone's,
+// and of the flavours anyone may ask (where a program is, the short record, the unique one, the
+// coalitions and the platform) always. Anything else is refused (EPERM), after the sizes and the
+// process were looked at, as measured on macOS 27.2 of every flavour, of the kernel's, launchd's
+// and a root daemon's as a user's program, of a user's as root and as nobody (tests/kernel/proc/pidinfoperm.c).
+// A flavour whose size is not known here (see pidInfoMinimum) is not refused, since its size
+// would be checked first: those the kernel does not have (0, 16, above 35), and 35, which a Mac
+// refuses too but which the kernel's source does not have.
+// limit(unmeasured): the privilege of asking of anyone's is taken to be that of the entitlement com.apple.private.kernel.global-proc-info (PRIV_GLOBAL_PROC_INFO, which a policy grants); a probe with it is killed on a Mac with SIP on
+func (p *Process) mayInspect(uid uint32, flavor uint64) bool {
+	switch _, sized := pidInfoMinimum[flavor]; {
+	case !sized:
+		return true
+	case flavor == pidPathInfo, flavor == pidShortBSDInfo, flavor == pidUniqueInfo, flavor == pidCoalitionInfo, flavor == pidPlatformInfo:
+		return true
+	}
+	return p.uid == 0 || p.uid == uid || p.hasBoolEntitlement("com.apple.private.kernel.global-proc-info")
+}
+
 // kernelCoalitions is proc_pidinfo's flavour 20 of the kernel and of launchd, which are in the
 // kernel's own two coalitions (see newCoalitions).
 func (p *Process) kernelCoalitions(buf uint64) int64 {
@@ -3366,7 +3403,9 @@ func (p *Process) kernelCoalitions(buf uint64) int64 {
 	return 40
 }
 
-// Minimum buffer sizes of supported PROC_INFO_CALL_PIDINFO records.
+// The least room proc_pidinfo takes for each flavour's record, said (ENOMEM) before anything
+// else: as the kernel's source sizes them (proc_info.c), and as measured on macOS 27.2 with one
+// byte less and with that many of each, of another user's process (tests/kernel/proc/pidinfoperm.c).
 var pidInfoMinimum = map[uint64]uint64{
 	pidListFDs: 8, pidTaskAllInfo: 232, pidBSDInfo: 136, pidTaskInfo: 96,
 	pidVnodePathInfo: 2352, pidPathInfo: 1024, pidWorkqueueInfo: 16,
@@ -3374,7 +3413,14 @@ var pidInfoMinimum = map[uint64]uint64{
 	pidBSDInfoUnique: 192, pidArchInfo: 8, pidCoalitionInfo: 40,
 	pidRegionPathInfo2: 1272, pidListDynKqueues: 8, pidPlatformInfo: 4,
 	pidRegionPath: 1040, pidListThreads: 8, pidListThreadIDs: 8,
+	pidThreadInfo: 112, pidRegionInfo: 96, pidRegionPathInfo: 1272, pidThreadPathInfo: 1288,
+	pidThreadID64Info: 112, pidNoteExit: 4, pidRegionPathInfo3: 1272, pidExitReasonInfo: 32,
+	pidExitReasonBasicInfo: 24, pidListUPtrs: 8, pidVMRTFaultInfo: 56, pidIPCTableInfo: 8,
+	pidThreadSchedInfo: 8, pidThreadCounts: 8,
 }
+
+// The flavours that, given no buffer, take no room: they then say how much they would need.
+var pidInfoSizeQuery = map[uint64]bool{pidListFDs: true, pidListFileports: true, pidListUPtrs: true, pidListDynKqueues: true, pidVMRTFaultInfo: true}
 
 // The flavours of proc_pidinfo that are answered.
 const (
@@ -3397,6 +3443,22 @@ const (
 	pidListThreadIDs   = 28 // PROC_PIDLISTTHREADIDS: thread IDs
 	pidPlatformInfo    = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)
 	pidRegionPath      = 31 // PROC_PIDREGIONPATH: {address, length, path}
+
+	// Those that are not answered, of which only the size is known (see pidInfoMinimum).
+	pidThreadInfo          = 5  // PROC_PIDTHREADINFO
+	pidRegionInfo          = 7  // PROC_PIDREGIONINFO
+	pidRegionPathInfo      = 8  // PROC_PIDREGIONPATHINFO
+	pidThreadPathInfo      = 10 // PROC_PIDTHREADPATHINFO
+	pidThreadID64Info      = 15 // PROC_PIDTHREADID64INFO
+	pidNoteExit            = 21 // PROC_PIDNOTEEXIT
+	pidRegionPathInfo3     = 23 // PROC_PIDREGIONPATHINFO3
+	pidExitReasonInfo      = 24 // PROC_PIDEXITREASONINFO
+	pidExitReasonBasicInfo = 25 // PROC_PIDEXITREASONBASICINFO
+	pidListUPtrs           = 26 // PROC_PIDLISTUPTRS
+	pidVMRTFaultInfo       = 29 // PROC_PIDVMRTFAULTINFO
+	pidIPCTableInfo        = 32 // PROC_PIDIPCTABLEINFO
+	pidThreadSchedInfo     = 33 // PROC_PIDTHREADSCHEDINFO
+	pidThreadCounts        = 34 // PROC_PIDTHREADCOUNTS
 
 	procInfoLP64 = 0x10       // PROC_FLAG_LP64
 	procInfoExec = 0x4000     // PROC_FLAG_EXEC: it was started as, or has become, a program
@@ -3526,8 +3588,6 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		}
 		p.write(buf, info)
 		return 56
-	case (flavor == pidTaskAllInfo || flavor == pidBSDInfo || flavor == pidTaskInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs || flavor == pidVnodePathInfo || flavor == pidListFileports || flavor == pidRegionPathInfo2) && p.uid != 0:
-		return -ePERM
 	case flavor == pidBSDInfo:
 		p.write(buf, full())
 		return 136

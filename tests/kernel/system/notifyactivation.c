@@ -6,9 +6,22 @@
 #include <string.h>
 #include <unistd.h>
 
-// The iOS SDK omits libproc.h.
+// The iOS SDK omits libproc.h and sys/proc_info.h.
 extern int proc_listpids(uint32_t, uint32_t, void *, int);
-extern int proc_name(int, void *, uint32_t);
+extern int proc_pidinfo(int, int, uint64_t, void *, int);
+
+// short_name is a process's name as its short record has it (PROC_PIDT_SHORTBSDINFO, struct
+// proc_bsdshortinfo), which anyone may ask, of root's daemons too: proc_name asks for the full
+// record, which is refused (EPERM) of another user's process.
+static int short_name(int pid, char *name, size_t size) {
+	struct {
+		uint32_t pid, ppid, pgid, status;
+		char comm[16];
+		uint32_t flags, uid, gid, ruid, rgid, svuid, svgid, rfu;
+	} info;
+	if (proc_pidinfo(pid, 13, 0, &info, sizeof info) != (int)sizeof info) return 0;
+	return snprintf(name, size, "%.*s", (int)sizeof info.comm, info.comm);
+}
 
 static int subscriber(const char *process) {
 	pid_t pids[1024];
@@ -16,7 +29,7 @@ static int subscriber(const char *process) {
 	if (bytes <= 0 || bytes >= (int)sizeof pids) return -1;
 	for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
 		char name[64] = "";
-		if (pids[i] > 1 && proc_name(pids[i], name, sizeof name) > 0 && !strcmp(name, process))
+		if (pids[i] > 1 && short_name(pids[i], name, sizeof name) > 0 && !strcmp(name, process))
 			return pids[i];
 	}
 	return 0;

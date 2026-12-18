@@ -1251,3 +1251,47 @@ func TestMemorystatusManaged(t *testing.T) {
 		}
 	})
 }
+
+// proc_pidinfo of another user's process, as measured on macOS 27.2: too little room is said
+// before the refusal of a flavour that is not answered, the kernel's regions and workqueue are
+// refused before the size is looked at, and a flavour whose size is not known, or one of the
+// kernel's that is not answered, stops rather than being refused or not found.
+func TestProcPidInfoSizeBeforeRefusal(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		procInfo := number(t, "proc_info")
+		other := siblingProcess(t, p, 0)
+		p.uid = 501
+		ask := func(pid, flavor, size uint64) (uint64, bool) {
+			x0, carry, _ := p.trap(procInfo, 2, pid, flavor, 0, dataAddr, size)
+			return x0, carry
+		}
+		for flavor, least := range map[uint64]uint64{pidThreadInfo: 112, pidRegionPathInfo3: 1272, pidExitReasonInfo: 32, pidExitReasonBasicInfo: 24, pidThreadCounts: 8} {
+			if x0, carry := ask(uint64(other.pid), flavor, least-1); !carry || x0 != eNOMEM {
+				t.Errorf("flavor %d of %d bytes: carry:%v x0:%d, want ENOMEM", flavor, least-1, carry, x0)
+			}
+			if x0, carry := ask(uint64(other.pid), flavor, least); !carry || x0 != ePERM {
+				t.Errorf("flavor %d of %d bytes: carry:%v x0:%d, want EPERM", flavor, least, carry, x0)
+			}
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(other.pid), pidListUPtrs, 0, 0, 0); !carry || x0 != ePERM {
+			t.Errorf("flavor 26 with no buffer: carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		if x0, carry := ask(0, pidRegionInfo, 0); !carry || x0 != ePERM {
+			t.Errorf("the kernel's regions: carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		if x0, carry := ask(0, pidWorkqueueInfo, 0); !carry || x0 != eINVAL {
+			t.Errorf("the kernel's workqueue: carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		if x0, carry := ask(0, pidPathInfo, 1024); !carry || x0 != eSRCH {
+			t.Errorf("where the kernel's program is: carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		p.survey = true
+		for _, c := range []struct{ pid, flavor uint64 }{{uint64(other.pid), 35}, {0, 35}, {0, 16}, {0, pidShortBSDInfo}} {
+			p.missing = nil
+			if x0, carry := ask(c.pid, c.flavor, 4096); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+				t.Errorf("flavor %d of pid %d: carry:%v x0:%d, want it to stop", c.flavor, c.pid, carry, x0)
+			}
+		}
+	})
+}

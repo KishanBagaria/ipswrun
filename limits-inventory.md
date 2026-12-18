@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 816 sites across 136 files |
-| Structured `// limit(...)` annotations | 363 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
+| Structured `// limit(...)` annotations | 364 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -81,7 +81,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 52 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -420,7 +420,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (52)</summary>
+<summary><code>emulator/bsd.go</code> (53)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -436,7 +436,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.procInfo` | `unimplemented` | proc_info call %d, flavor %d |
 | `Process.procInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
 | `Process.procInfo` | `unimplemented` | proc_pidinfo flavor %d, of a buffer of %d bytes |
-| `Process.procInfo` | `unimplemented` | proc_pidinfo thread list of pid %d as root |
+| `Process.procInfo` | `unimplemented` | proc_pidinfo of the kernel, flavor %d |
+| `Process.procInfo` | `unimplemented` | proc_pidinfo thread list of pid %d by one that may ask |
 | `Process.procInfo` | `unimplemented` | proc_pidinfo's unique record of a program with no UUID |
 | `Process.regionPath` | `unimplemented` | proc_pidinfo of the file a region of memory is of, for <name> |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check of the operation <name>, which was not measured to be one |
@@ -2309,6 +2310,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.monotonicclock_rate_usecs is left out but on VirtualMac2,1; a Mac15,9 answers 30 (macOS 27.3), other Macs were not measured |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | the privilege of asking of anyone's is taken to be that of the entitlement com.apple.private.kernel.global-proc-info (PRIV_GLOBAL_PROC_INFO, which a policy grants); a probe with it is killed on a Mac with SIP on |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a bundle of the system's that says JoinExistingSession is left out; recoveryOS's lockout service, the one there is (false), was seen in the system domain but not run |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a newly installed Mac's Preboot and Data volumes are taken to be made by the release's own newfs_apfs, named with its apfs.fs SourceVersion as newfs_apfs of macOS 27.3 names itself; an installed virtual Mac's were not read. |
