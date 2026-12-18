@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
-| Structured `// limit(...)` annotations | 364 |
+| Structured `// limit(...)` annotations | 365 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2413,6 +2413,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | LoginWindow follows launchd.plist(5) and TN2083 before login. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | System plist jobs use the agent measurements for numeric settings. |
+| `unmeasured` | [`emulator/ledger_template.go`](emulator/ledger_template.go) | The task ledger template of a kernel that builds it at boot (macOS 11 to 15) is in the order of its calls and the SFI loop of the source; no machine of those releases was measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |

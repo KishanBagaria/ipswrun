@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,4 +142,129 @@ func TestWireRanges(t *testing.T) {
 			t.Fatalf("unwire: %d", got)
 		}
 	})
+}
+
+// A kernel that builds its template as it starts: init_task_ledgers' calls,
+// one of them by a register kept for it, the SFI loop's two calls, whose x1 is
+// read from the class table, and a call to another function between them.
+func TestBuiltLedgerTemplate(t *testing.T) {
+	const at, strs = 0x100000, 0x200000
+	var names []string
+	addr := func(s string) uint64 {
+		i := slices.Index(names, s)
+		if i < 0 {
+			i, names = len(names), append(names, s)
+		}
+		return strs + uint64(i)<<12
+	}
+	str := func(a uint64) string {
+		if a < strs || a%(1<<12) != 0 || int(a-strs)>>12 >= len(names) {
+			return ""
+		}
+		return names[(a-strs)>>12]
+	}
+	const ret, loadX1, loadX2 = 0xD65F03C0, 0xF9400101, 0xF9400102 // ldr x1, [x8]; ldr x2, [x8]
+	const entryAdd, other = at + 0x80000, at + 0x90000
+	// An entry with no name has x1 loaded, one with no group x2; one with
+	// neither is a call to another function.
+	type entry struct{ name, group, units string }
+	assemble := func(entries []entry) []byte {
+		var code []uint32
+		set := func(rd uint32, s string) {
+			pc := uint32(at + 4*len(code))
+			code = append(code, adrp(rd, uint32(addr(s)>>12)-pc>>12), 0x91000000|rd<<5|rd)
+		}
+		bl := func(to uint64) {
+			code = append(code, 0x94000000|uint32((to-at)/4-uint64(len(code)))&0x3FFFFFF)
+		}
+		set(0, "Per-task ledger")
+		bl(other)
+		set(20, "physmem")
+		for _, e := range entries {
+			switch {
+			case e.name == "" && e.group == "":
+				code = append(code, loadX2)
+				bl(other)
+				continue
+			case e.name == "":
+				code = append(code, loadX1)
+			default:
+				set(1, e.name)
+			}
+			switch e.group {
+			case "":
+				code = append(code, loadX2)
+			case "physmem":
+				code = append(code, 0xAA1403E2) // mov x2, x20
+			default:
+				set(2, e.group)
+			}
+			set(3, e.units)
+			bl(entryAdd)
+		}
+		return le32(append(code, ret)...)
+	}
+	prefix := []entry{{"cpu_time", "sched", "ns"}, {"tkm_private", "physmem", "bytes"},
+		{"tkm_shared", "physmem", "bytes"}, {"phys_mem", "physmem", "bytes"}, {"wired_mem", "physmem", "bytes"}}
+	entries := append(slices.Clone(prefix), entry{"", "sfi", "MATUs"}, entry{}, entry{"", "sfi", "MATUs"}, entry{"swapins", "physmem", "bytes"})
+	sfi := []string{"SFI_CLASS_DARWIN_BG", "SFI_CLASS_MANAGED"}
+	want := bytes.Join([][]byte{ledgerPrefix, ledgerRecord(sfi[0], "sfi", "MATUs"), ledgerRecord(sfi[1], "sfi", "MATUs"),
+		ledgerRecord("swapins", "physmem", "bytes")}, nil)
+	if got, err := ledgerTemplateFromCode(assemble(entries), at, str, sfi); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("got %d records, err %v", len(got)/ledgerRecordSize, err)
+	}
+	for _, bad := range []struct {
+		entries []entry
+		sfi     []string
+	}{
+		{entries, nil},                    // an entry with no name
+		{prefix, sfi},                     // classes registered, but no loop adds them
+		{entries[1:], sfi},                // not the order every kernel starts with
+		{append(entries, prefix[0]), sfi}, // an entry twice
+		{append(slices.Clone(prefix), entry{"", "physmem", "bytes"}, entries[5]), sfi}, // an entry of another group with no name, before the SFI loop
+		{append(slices.Clone(entries), entry{"", "physmem", "bytes"}), sfi},            // and after it
+		{append(slices.Clone(entries), entry{"swapouts", "", "bytes"}), sfi},           // an entry whose group is not followed
+	} {
+		if _, err := ledgerTemplateFromCode(assemble(bad.entries), at, str, bad.sfi); err == nil {
+			t.Errorf("accepted %d entries with %d SFI ledgers", len(bad.entries), len(bad.sfi))
+		}
+	}
+}
+
+// The SFI classes of a kernel whose pointers are plain addresses, as one
+// without chained fixups has them: by class, each ledger once.
+func TestKernelSFILedgers(t *testing.T) {
+	const base = 0xFFFFFE0007004000
+	name := func(s string) []byte { return append([]byte(s), make([]byte, 16-len(s))...) }
+	strs := []string{"SFI_CLASS_A", "SFI_CLASS_B", "SFI_CLASS_C"}
+	var cstring []byte
+	addrs := map[string]uint64{}
+	for _, s := range strs {
+		addrs[s] = base + 0x200 + uint64(len(cstring))
+		cstring = append(append(cstring, s...), 0)
+	}
+	// class 2 has class 1's ledger, and the classes are not in order
+	class := func(id uint32, name, ledger string) []byte {
+		return slices.Concat(le32(id, 0), le64(base+0x100, addrs[name], addrs[ledger]))
+	}
+	data := slices.Concat(class(3, "SFI_CLASS_C", "SFI_CLASS_C"), class(1, "SFI_CLASS_A", "SFI_CLASS_A"), class(2, "SFI_CLASS_B", "SFI_CLASS_A"))
+	text := slices.Concat(le32(0x19, 152), name("__TEXT"), le64(base, pageSize, 0, pageSize), le32(5, 5, 1, 0),
+		name("__cstring"), name("__TEXT"), le64(base+0x200, uint64(len(cstring))), le32(0x200, 0, 0, 0, 2, 0, 0, 0))
+	dataSeg := slices.Concat(le32(0x19, 152), name("__DATA"), le64(base+pageSize, pageSize, pageSize, pageSize), le32(3, 3, 1, 0),
+		name("__data"), name("__DATA"), le64(base+pageSize, uint64(len(data))), le32(pageSize, 3, 0, 0, 0, 0, 0, 0))
+	kc := slices.Concat(le32(0xFEEDFACF, cpuARM64, 0, 2, 2, uint32(len(text)+len(dataSeg)), 0, 0), text, dataSeg)
+	kc = append(kc, make([]byte, 0x200-len(kc))...)
+	kc = append(append(kc, cstring...), make([]byte, pageSize-0x200-len(cstring))...)
+	kc = append(append(kc, data...), make([]byte, pageSize-len(data))...)
+	k, err := kernelProgram(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	str, err := kernelCStrings(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := kernelSFILedgers(kc, k, str); err != nil || !slices.Equal(got, []string{"SFI_CLASS_A", "SFI_CLASS_C"}) {
+		t.Errorf("got %v, %v", got, err)
+	}
 }
