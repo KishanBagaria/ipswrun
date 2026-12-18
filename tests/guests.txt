@@ -408,6 +408,8 @@ accessids	tests/kernel/files	macos	--root
 codesigned	tests/kernel/system	macos
 trusted	tests/kernel/system	macos
 ifaddr	tests/kernel/sockets	macos	--root
+# cardnet looks at the network configd sets up over a virtual Mac's network card, which a run with --network gives it.
+cardnet	tests/kernel/sockets	macos	--device VirtualMac2,1 --identity --network
 nstat	tests/kernel/sockets	macos
 threadid	tests/kernel/system	macos	--root
 threadspawn	tests/kernel/system	macos	--root

@@ -196,3 +196,24 @@ func TestFirmlinkNames(t *testing.T) {
 		t.Fatalf("moved file %q: %v", contents, err)
 	}
 }
+
+// A virtual Mac's network card's address is made up once, locally administered and of one
+// device, and kept with the identity.
+func TestIdentityCardMAC(t *testing.T) {
+	dir := t.TempDir()
+	id, err := DataIdentity(dir, "VirtualMac2,1")
+	if err != nil || id.CardMAC != nil {
+		t.Fatalf("identity %+v, %v", id, err)
+	}
+	if err := keepCardMAC(dir, &id); err != nil || len(id.CardMAC) != 6 || id.CardMAC[0]&3 != 2 {
+		t.Fatalf("card address %x, %v", id.CardMAC, err)
+	}
+	made := id.CardMAC
+	again, err := DataIdentity(dir, "VirtualMac2,1")
+	if err != nil || !bytes.Equal(again.CardMAC, made) {
+		t.Fatalf("kept %x, %v; made %x", again.CardMAC, err, made)
+	}
+	if err := keepCardMAC(dir, &again); err != nil || !bytes.Equal(again.CardMAC, made) {
+		t.Fatalf("kept again %x, %v", again.CardMAC, err)
+	}
+}

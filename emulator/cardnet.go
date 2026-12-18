@@ -36,9 +36,14 @@ func (a cardAddr4) subnet() [4]byte {
 }
 
 // hasCard says whether the machine has a network card, whether or not its driver has attached
-// an interface yet.
+// an interface yet: a virtual Mac run with --network has it from the start, before the kernel's
+// drivers (the kext host, which starts when first asked) have found it on the bus.
 func (m *Machine) hasCard() bool {
-	return m.kext != nil && m.kext.pcie != nil && m.kext.pcie.net != nil
+	if m.kext != nil && m.kext.pcie != nil {
+		return m.kext.pcie.net != nil
+	}
+	_, bus := avpPCIeAt[m.cfg.OS["model"]]
+	return m.cfg.Network && bus
 }
 
 // cardNamed is the card's interface that an ifreq's name (its first 16 bytes) names, if it is

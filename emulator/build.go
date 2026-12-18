@@ -794,6 +794,11 @@ func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, err
 	if err != nil {
 		return nil, err
 	}
+	if _, card := avpPCIeAt[device]; card && run.Network {
+		if err := keepCardMAC(dataDir, &id); err != nil {
+			return nil, err
+		}
+	}
 	return &id, nil
 }
 

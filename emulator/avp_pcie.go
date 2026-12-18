@@ -45,7 +45,7 @@ type pcieHost struct {
 	funcs  map[uint64]*pciFunction // bus 0's, by device<<3 | function
 	disk   *virtioBlock            // the machine's disk, where the run was given one
 	hid    *virtioHID              // its keyboard and trackpad (avp_hid.go)
-	net    *virtioNet              // its network card (avp_net.go), which none has yet
+	net    *virtioNet              // its network card (avp_net.go), where the run has --network
 }
 
 func newPCIeHost(k *kextHost, layout avpPCIeLayout) *pcieHost {
@@ -1100,6 +1100,15 @@ func (k *kextHost) attachPCIe(model string, store *utilStore) {
 		h.disk = h.newDisk(path)
 	}
 	h.hid = h.newHIDBridge()
+	if k.m.cfg.Network {
+		// The VM's network card, of the address kept with the machine's identity, or one made
+		// up for the run, as Virtualization makes one for a configuration that names none.
+		mac := newLocalMAC()
+		if id := k.m.cfg.Identity; id != nil && id.CardMAC != nil {
+			mac = id.CardMAC
+		}
+		h.net = h.newNetworkCard(mac)
+	}
 	k.pcie = h
 	k.devices = append(k.devices,
 		kextDeviceRange{name: "PCIe configuration space", base: layout.ecam, size: layout.ecamSize, dev: pcieECAM{h}},

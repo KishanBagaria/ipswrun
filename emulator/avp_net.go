@@ -18,10 +18,10 @@ import (
 // of 17 bytes, the address, the link up, one pair of queues and the MTU, the speed and duplex
 // left zero.
 //
-// No machine is given the card yet: with it, configd has IONetworkStack attach its interface
-// (en0) through the KPI beneath the driver (kext_mbuf.go, kext_ifnet.go), and then configures
-// en0 through the machine's own network layer, which has no interface but the loopback and the
-// host's (interfaces.go; see limits.md).
+// A virtual Mac run with --network is given the card: configd has IONetworkStack attach its
+// interface (en0) through the KPI beneath the driver (kext_mbuf.go, kext_ifnet.go), and then
+// configures en0 through the machine's own network layer over it (cardnet.go), by DHCP over the
+// network on its other side (wire.go).
 //
 // limit(unmeasured): the offloads Virtualization's network offers depend on what it is attached
 // to, which was not read; none is offered, as this network's side does none (the measured VM's

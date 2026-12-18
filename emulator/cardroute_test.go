@@ -55,3 +55,41 @@ func TestCardRouteGet(t *testing.T) {
 		t.Fatalf("RTM_GET with no route = %v %d", ok, errno)
 	}
 }
+
+// What NECP says of a remote on a machine with the card, as the VM's scutil --dns showed its
+// name server (Reachable, Directly Reachable Address): the machine's own address is local and
+// direct, one on the subnet direct, and one beyond, by the default route, of the Internet.
+func TestNECPCardRouteFlags(t *testing.T) {
+	p := newProcess(t)
+	i := &kextIfnet{name: "en", unit: 0, typ: iftEther, mtu: 1500, flags: 0x8863, index: 2, in4: []cardAddr4{{addr: [4]byte{192, 168, 64, 2}}}}
+	p.m.cardInterfaces = []*kextIfnet{i}
+	own := [4]byte{192, 168, 64, 2}
+	p.m.routes4 = []*route4{
+		{dst: [4]byte{192, 168, 64}, mask: [4]byte{255, 255, 255}, gateway: cardLink(i), flags: rtfUp | rtfCloning | rtfStatic, ifp: i, ifa: own},
+		{gateway: sockaddrIn([4]byte{192, 168, 64, 1}), flags: rtfUp | rtfGateway | rtfStatic | rtfGlobal, ifp: i, ifa: own},
+	}
+	for _, c := range []struct {
+		to   [4]byte
+		want uint32
+	}{
+		{own, necpClientResultFlagIsLocal | necpClientResultFlagIsDirect},
+		{[4]byte{192, 168, 64, 1}, necpClientResultFlagIsDirect},
+		{[4]byte{17, 1, 1, 1}, necpClientResultFlagIsGlobalInternet},
+	} {
+		if got, ok := p.necpCardRoute(sockaddrIn(c.to)); got != c.want || !ok {
+			t.Errorf("flags of %v = %#x %v, want %#x", c.to, got, ok, c.want)
+		}
+	}
+	if got, ok := p.necpCardRoute(nil); got != necpClientResultFlagIsGlobalInternet || !ok {
+		t.Errorf("flags of no remote = %#x %v", got, ok)
+	}
+	// A global address of the newer domain has no route (the card has no router of it), and
+	// with no default route nor does one beyond the subnet.
+	if _, ok := p.necpCardRoute(sockaddrIn6([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}, 0)); ok {
+		t.Errorf("a route for 2001:db8::1")
+	}
+	p.m.routes4 = p.m.routes4[:1]
+	if _, ok := p.necpCardRoute(sockaddrIn([4]byte{17, 1, 1, 1})); ok {
+		t.Errorf("a route for 17.1.1.1 with no default route")
+	}
+}

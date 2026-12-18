@@ -3,3 +3,5 @@
 WHERE = tests/kernel/sockets
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
+
+$(BIN)/cardnet: LIBS = -framework SystemConfiguration -framework CoreFoundation -lresolv -Wno-deprecated-declarations

@@ -31,6 +31,9 @@ type Identity struct {
 	// MACs are its network addresses, by the name of the property of /chosen the boot loader
 	// puts each in (mac-address-wifi0), as many as a device of its kind has (macForm).
 	MACs map[string][]byte
+	// CardMAC is a virtual Mac's network card's address, which its VM's configuration gives it
+	// (not one of /chosen's), kept once the machine is given the card (keepCardMAC).
+	CardMAC []byte
 	// PrebootUUID is its Preboot volume's, and Formatted when its volumes were made (Unix
 	// nanoseconds), for the volumes added to the restore image's disk (the data volume's UUID
 	// is BootUUID, which a Mac's group of volumes takes from it: measured on macOS 27.3).
@@ -87,6 +90,10 @@ func DataIdentity(dir, model string) (Identity, error) {
 			continue
 		}
 		switch key {
+		case cardMACKey:
+			if id.CardMAC, err = hex.DecodeString(strings.ReplaceAll(value, ":", "")); err != nil || len(id.CardMAC) != 6 {
+				return Identity{}, fmt.Errorf("%s: %s: not a network address", path, key)
+			}
 		case "serial-number":
 			id.Serial = value
 		case "mlb-serial-number":
@@ -121,6 +128,28 @@ func DataIdentity(dir, model string) (Identity, error) {
 		return Identity{}, err
 	}
 	return id, keepInstalled(path, &id)
+}
+
+// cardMACKey is the line of the identity kept that holds its network card's address.
+const cardMACKey = "network-card-address"
+
+// keepCardMAC gives the identity kept in the data volume's directory its network card's
+// address, made up as Virtualization makes one (newLocalMAC), if it has none, and keeps it there.
+func keepCardMAC(dir string, id *Identity) error {
+	if id.CardMAC != nil {
+		return nil
+	}
+	mac := newLocalMAC()
+	f, err := os.OpenFile(filepath.Join(dir, identityFile), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(f, "%s %02x:%02x:%02x:%02x:%02x:%02x\n", cardMACKey, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]); err != nil {
+		f.Close()
+		return err
+	}
+	id.CardMAC = mac
+	return f.Close()
 }
 
 // keepInstalled gives the identity kept at path what installing a system makes, if it has none,

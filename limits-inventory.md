@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 873 sites across 146 files |
-| Structured `// limit(...)` annotations | 414 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 874 sites across 146 files |
+| Structured `// limit(...)` annotations | 415 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -152,7 +152,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/ndrv.go`](emulator/ndrv.go) | 15 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
-| [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
+| [`emulator/necp_client.go`](emulator/necp_client.go) | 3 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
@@ -1469,10 +1469,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/necp_client.go</code> (2)</summary>
+<summary><code>emulator/necp_client.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.necpCardRoute` | `unimplemented` | NECP of a client whose remote is a link-local or group address of the newer domain, on a machine with the network card |
 | `Process.necpInterfaceDetails` | `unimplemented` | necp_client_action for the interface beyond the machine, which this host cannot be asked of |
 | `sysNecpClientAction` | `unimplemented` | necp_client_action(%d) |
 
@@ -2613,6 +2614,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the data volume's root (/System/Volumes/Data) is not kept on the host, and is taken to be the system volume's here; what changing it says on a Mac was not measured. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS. |
+| `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | a client's remote of the newer domain that is link-local or a group's, on a machine with the card, stops: which scoped route the kernel's lookup takes for it was not found |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |

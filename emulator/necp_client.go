@@ -45,6 +45,7 @@ const (
 	necpClientResultEffectiveMTU   = 10
 
 	necpClientResultFlagIsLocal          = 0x0001
+	necpClientResultFlagIsDirect         = 0x0002
 	necpClientResultFlagHasIPv4          = 0x0004
 	necpClientResultFlagHasIPv6          = 0x0008
 	necpClientResultFlagSatisfied        = 0x0020
@@ -137,6 +138,18 @@ func appendNecpTLV(dst []byte, kind byte, val []byte) []byte {
 // once, of 28 or more. A sockaddr counts only if its length is its family's; the last that counts
 // is the one kept, and parsing stops at a parameter that runs past the end.
 func necpParamsAreLoopback(params []byte) bool {
+	remote := necpRemoteAddress(params)
+	switch {
+	case remote == nil:
+		return false
+	case remote[1] == domainInternet:
+		return remote[4] == 127
+	}
+	return net.IP(remote[8:24]).IsLoopback()
+}
+
+// necpRemoteAddress is the remote sockaddr the client's parameters name, nil for none.
+func necpRemoteAddress(params []byte) []byte {
 	var remote []byte
 	for at := 0; at+5 <= len(params); {
 		kind := params[at]
@@ -159,13 +172,43 @@ func necpParamsAreLoopback(params []byte) bool {
 			remote = sa
 		}
 	}
-	switch {
-	case remote == nil:
-		return false
-	case remote[1] == domainInternet:
-		return remote[4] == 127
+	return remote
+}
+
+// necpCardRoute is what necp_application_find_route_for_client says of the route a client's
+// remote address goes by on a machine with the card (the older domain's default with none), and
+// whether there is one: the machine's own address is local and direct, an address by a route of
+// no gateway direct, and one by a route that may lead to the Internet (the default's) of the
+// Internet. A client whose remote no route takes has no interface and is not satisfied
+// (necp_update_client_result).
+func (p *Process) necpCardRoute(remote []byte) (uint32, bool) {
+	if remote != nil && remote[1] == domainSix {
+		// The card's interface has its link-local address and no router's, so the newer domain
+		// has no route but the link's own, scoped to it, and the groups'.
+		a := remote[8:24]
+		if a[0] == 0xfe && a[1]&0xc0 == 0x80 || a[0] == 0xff {
+			// limit(unmeasured): a client's remote of the newer domain that is link-local or a group's, on a machine with the card, stops: which scoped route the kernel's lookup takes for it was not found
+			p.unimplemented("NECP of a client whose remote is a link-local or group address of the newer domain, on a machine with the network card", nil)
+		}
+		return 0, false
 	}
-	return net.IP(remote[8:24]).IsLoopback()
+	var dst [4]byte
+	if remote != nil {
+		dst = [4]byte(remote[4:8])
+	}
+	if own, ok := p.m.leased4(); ok && remote != nil && dst == own {
+		return necpClientResultFlagIsLocal | necpClientResultFlagIsDirect, true
+	}
+	r := p.m.lookupRoute4(dst)
+	switch {
+	case r == nil:
+		return 0, false
+	case r.flags&rtfGlobal != 0:
+		return necpClientResultFlagIsGlobalInternet, true
+	case r.flags&rtfGateway == 0:
+		return necpClientResultFlagIsDirect, true
+	}
+	return 0, true
 }
 
 func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
@@ -181,14 +224,27 @@ func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
 	case p.m.outside() != nil: // by the host's own way out, with what the host has there
 		o := p.m.outside()
 		flags = necpClientResultFlagSatisfied | necpClientResultFlagIsGlobalInternet
-		if o.four {
+		ifIndex, mtu = o.index, o.mtu
+		four, six := o.four, o.six
+		if o.card != nil {
+			routed, ok := p.necpCardRoute(necpRemoteAddress(params))
+			flags = routed
+			if ok {
+				flags |= necpClientResultFlagSatisfied
+			} else {
+				ifIndex, mtu = 0, 0
+			}
+			// Each domain is had by a default route of it (necp_application_find_policy_match_internal):
+			// the older's once configd has made one, the newer's never (no router advertises one).
+			four, six = p.m.lookupRoute4([4]byte{}) != nil, false
+		}
+		if four {
 			flags |= necpClientResultFlagHasIPv4
 		}
-		if o.six {
+		if six {
 			flags |= necpClientResultFlagHasIPv6
 		}
 		policy = necpPolicyResultPass
-		ifIndex, mtu = o.index, o.mtu
 	}
 	var out []byte
 	out = appendNecpTLV(out, necpClientResultFlags, le32(flags))
