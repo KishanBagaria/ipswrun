@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 875 sites across 147 files |
-| Structured `// limit(...)` annotations | 420 |
+| Structured `// limit(...)` annotations | 421 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2465,6 +2465,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
+| `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a snapshot of a virtual Mac whose kernel's drivers had started is not restored with --network, as it has no network card |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have made a network interface or hold packet buffers is not snapshotted: neither is kept in a snapshot |

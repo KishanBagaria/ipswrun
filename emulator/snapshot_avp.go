@@ -241,6 +241,7 @@ func (k *kextHost) restoreAVP(s *avpSnap) error {
 	if h := k.pcie; h != nil {
 		if h.net != nil && !slices.ContainsFunc(s.PCI, func(f pciFunctionSnap) bool { return f.Key == virtioNetDevice<<3 }) {
 			// No machine with the card is snapshotted (snapshot.go), and one cannot be given it once started.
+			// limit(snapshot): a snapshot of a virtual Mac whose kernel's drivers had started is not restored with --network, as it has no network card
 			return fmt.Errorf("the snapshot is of a machine with no network card, which a %s run with --network has: run it without --network", k.m.cfg.OS["model"])
 		}
 		if len(s.PCI) != len(h.funcs) {
