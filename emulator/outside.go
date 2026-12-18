@@ -12,11 +12,21 @@ type outsideInterface struct {
 	name       string
 	index, mtu uint32
 	four, six  bool
+	card       *kextIfnet // the card's interface, where the machine has one (cardnet.go)
 }
 
 // outside is that interface, or nil with no --network or no way out. It is looked for once.
 func (m *Machine) outside() *outsideInterface {
 	if !m.cfg.Network {
+		return nil
+	}
+	if m.hasCard() {
+		// The card's interface, once its driver has attached it; the host's is not named.
+		for _, i := range m.cardInterfaces {
+			if i.attached {
+				return &outsideInterface{name: i.String(), index: i.index, mtu: i.mtu, four: len(i.in4) > 0, card: i}
+			}
+		}
 		return nil
 	}
 	if !m.outsideAsked {

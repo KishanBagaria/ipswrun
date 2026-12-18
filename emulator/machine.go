@@ -259,6 +259,7 @@ type Machine struct {
 	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
 	cardInterfaces      []*kextIfnet             // the interfaces of the machine's network cards, as their drivers attached them (kext_ifnet.go)
 	lastIfIndex         uint32                   // the number of the last interface attached, the loopback's 1 before any
+	routes4             []*route4                // the routes of the Internet beyond the loopback, on a machine with a card (cardroute.go)
 	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
 	ioDriverIterRefs    []int                    // live iterators referencing each Config.Drivers entry
 	ioDriverConns       []int                    // open connections attached to each Config.Drivers entry

@@ -233,6 +233,11 @@ func (p *Process) routeSend(writer *socket, data []byte) int64 {
 		}
 		return int64(len(data))
 	}
+	if p.m.hasCard() {
+		if n, ok := p.cardRouteSend(writer, data); ok {
+			return n
+		}
+	}
 	p.unimplemented("a message written to a routing socket, which asks about or changes the machine's routes", []uint64{uint64(len(data)), uint64(kind)})
 	return -eNOSYS
 }

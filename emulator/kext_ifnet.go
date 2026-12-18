@@ -3,6 +3,7 @@ package emulator
 import (
 	"fmt"
 	"slices"
+	"time"
 )
 
 // The kernel's network interfaces (ifnet_t), as a network driver sees them through the BSD KPI
@@ -72,6 +73,12 @@ type kextIfnet struct {
 	dlt      uint32   // the link type bpf sees it as (bpfattach), 0 for none
 	attached bool
 	index    uint32 // if_index, once attached
+
+	// What the network layer above it keeps (cardnet.go).
+	metric    uint32          // if_metric
+	protocols map[uint32]bool // the families attached to it (proto_plumb)
+	in4       []cardAddr4     // its addresses of the Internet
+	changed   time.Time       // when it last changed (if_lastchange), by the time of day
 }
 
 func (k *kextHost) ifnetAt(at uint64, call string) *kextIfnet {
@@ -182,6 +189,7 @@ func kpiIfnetAttach(k *kextHost) {
 		}
 	}
 	i.attached = true
+	i.changed = k.m.clock.wall()
 	k.m.lastIfIndex = max(k.m.lastIfIndex, 1) + 1
 	i.index = k.m.lastIfIndex
 	k.m.cardInterfaces = append(k.m.cardInterfaces, i)
@@ -253,12 +261,9 @@ func (k *kextHost) ifnetString(i *kextIfnet) uint64 {
 	return at
 }
 
-// kpiIfnetSetFlags is ifnet_set_flags(ifp, flags, mask). An interface brought up or down tells
-// of its link no more than that here (if_updown).
+// kpiIfnetSetFlags is ifnet_set_flags(ifp, flags, mask) (cardnet.go).
 func kpiIfnetSetFlags(k *kextHost) {
-	i := k.ifnetAt(k.x(0), "ifnet_set_flags")
-	flags, mask := uint16(k.x(1)), uint16(k.x(2))
-	i.flags = flags&mask | i.flags&^mask
+	k.ifnetSetFlags(k.ifnetAt(k.x(0), "ifnet_set_flags"), uint16(k.x(1)), uint16(k.x(2)))
 	k.setX(0, 0)
 }
 

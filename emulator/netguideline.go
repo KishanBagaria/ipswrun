@@ -9,7 +9,9 @@ func sysNetQoSGuideline(p *Process, a []uint64) int64 {
 	q := p.read(a[0], 16) // struct net_qos_param
 	var xflags, eflags uint64
 	dual := false
-	if o := p.m.outside(); o != nil {
+	if o := p.m.outside(); o != nil && o.card != nil {
+		xflags, eflags = p.xflagsNow(o.card), p.eflagsNow(o.card)
+	} else if o != nil {
 		dual = o.four && o.six
 		flags := func(request uint32) (uint64, bool) {
 			var asked [32]byte

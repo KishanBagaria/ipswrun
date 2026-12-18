@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 829 sites across 139 files |
-| Structured `// limit(...)` annotations | 377 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 839 sites across 141 files |
+| Structured `// limit(...)` annotations | 385 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -83,6 +83,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
+| [`emulator/cardnet.go`](emulator/cardnet.go) | 6 | unimplemented |
+| [`emulator/cardroute.go`](emulator/cardroute.go) | 3 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -148,7 +150,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
-| [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
+| [`emulator/necp_client.go`](emulator/necp_client.go) | 3 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
@@ -489,6 +491,31 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSettimeofday` | `unimplemented` | settimeofday on embedded platform |
 | `sysTerminateWithPayload` | `unimplemented` | terminate_with_payload of launchd |
 | `sysVfsPurge` | `unimplemented` | vfs_purge as root |
+
+</details>
+
+<details>
+<summary><code>emulator/cardnet.go</code> (6)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.addAddress4` | `unimplemented` | a second address of the Internet on the card's interface |
+| `Process.cardIoctl` | `unimplemented` | an ioctl of the card's interface that is not modelled |
+| `Process.cardIoctl` | `unimplemented` | how many routes hold the card's interface (SIOCGIFGETRTREFCNT), which the routes here do not count |
+| `Process.cardIoctl` | `unimplemented` | the functional type of an interface that is not a plain Ethernet |
+| `Process.cardIoctl6` | `unimplemented` | a link-local address made for the card's interface (SIOCLL_START: in6_ifattach_linklocal and its duplicate address detection), which is not modelled |
+| `Process.cardIoctl6` | `unimplemented` | an ioctl of the newer domain of the card's interface that is not modelled |
+
+</details>
+
+<details>
+<summary><code>emulator/cardroute.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.cardRouteSend` | `unimplemented` | a route by a link that is not the card's interface |
+| `Process.cardRouteSend` | `unimplemented` | a route scoped to an interface that is not the card's |
+| `Process.cardRouteSend` | `unimplemented` | a route whose gateway is neither an address of the Internet nor a link |
 
 </details>
 
@@ -1393,10 +1420,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/necp_client.go</code> (2)</summary>
+<summary><code>emulator/necp_client.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.necpInterfaceDetails` | `unimplemented` | necp_client_action for the card's interface, whose details are not modelled |
 | `Process.necpInterfaceDetails` | `unimplemented` | necp_client_action for the interface beyond the machine, which this host cannot be asked of |
 | `sysNecpClientAction` | `unimplemented` | necp_client_action(%d) |
 
@@ -2267,6 +2295,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
+| `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | attaching the newer domain does not set up the interface's neighbour discovery or join its groups |
+| `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the interface does not join the all-hosts group (224.0.0.1) when given an address, nor tell the driver or ARP of it (ifnet_ioctl of SIOCSIFADDR by PF_INET) |
+| `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | what the card's interface has sent and received is not counted, and its queue's length and drops are said as none |
+| `divergence` | [`emulator/cardroute.go`](emulator/cardroute.go) | no route is cloned for a neighbour (an ARP entry): a lookup that would clone one stops |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
 | `divergence` | [`emulator/devtimes.go`](emulator/devtimes.go) | a change of these nodes' times or owner is refused as of any file the host has (EPERM); a Mac lets root give them times, a user that may write them make them now, and a user chown them to the owner they have (their mode a Mac refuses to change, as here) |
@@ -2369,6 +2401,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | an interface a driver allocates by ifnet_allocate_extended is taken to have IFXF_ALLOC_KPI and IFXF_INBAND_WAKE_PKT_TAGGING, from xnu's source; the measured VM's en0 is a native Skywalk interface, which has only the second |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | the scheduler of an interface whose driver dequeues is taken from the VM's native one's, not measured of a driver like this one |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | who is shown an Ethernet's hardware address is taken to be root and Apple's own programs, of which only ifconfig and an ad-hoc signed probe were measured; the Sandbox's rule (mac_system_check_info of net.link.addr) was not read |
+| `unmeasured` | [`emulator/cardroute.go`](emulator/cardroute.go) | the route's metrics (rt_getmetrics) are left as the request had them; a route here keeps none |
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/clone.go`](emulator/clone.go) | XNU clonefile_internal permits only root to copy ownership. Native clone tests run unprivileged. |
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | XNU netagent_ctl_getopt and netagent_ctl_setopt reject a nil session after bind without connect. |

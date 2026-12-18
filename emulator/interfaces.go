@@ -106,7 +106,12 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 			list = append(list, loopbackGroup4...)
 		}
 	}
-	if o := p.m.outside(); o != nil && (index == 0 || uint32(index) == o.index) {
+	for _, i := range p.m.cardInterfaces {
+		if i.attached && (index == 0 || uint32(index) == i.index) {
+			list = append(list, p.cardList(i, family, newer)...)
+		}
+	}
+	if o := p.m.outside(); o != nil && o.card == nil && (index == 0 || uint32(index) == o.index) {
 		// The host's way out, as the host's kernel lists it (a Mac's; on another host it is not
 		// in the list), without its hardware address.
 		list = append(list, hostInterfaceList(int(family), newer, int(o.index))...)
@@ -206,14 +211,19 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	if request == getIfConf {
 		return p.ifconfIoctl(at), true
 	}
-	if request == addAddress {
-		return p.addAddressIoctl(six, at)
-	}
 	if request == createIf {
 		if p.uid != 0 {
 			return -ePERM, true
 		}
 		return 0, false // root not measured; fall through to unimplemented stop
+	}
+	if ifreqRequest(request) && request != setDefault6 && request != getDefault6 {
+		if i := p.m.cardNamed(p.read(at, 16)); i != nil {
+			return p.cardIoctl(i, six, request, at), true
+		}
+	}
+	if request == addAddress {
+		return p.addAddressIoctl(six, at)
 	}
 	marked := func(which string, request uint32) (set, is bool) { // root's mark that a request reads, if it reads one
 		for by, m := range interfaceMarks {
@@ -428,6 +438,11 @@ func (p *Process) ifconfIoctl(at uint64) int64 {
 		// AF_INET6 (30), fe80::1%lo0 (embedded scope 1) -> 44 bytes
 		append(name[:], 28, domainSix, 0, 0, 0, 0, 0, 0, 0xfe, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
 	}
+	for _, i := range p.m.cardInterfaces {
+		if i.attached {
+			entries = append(entries, p.cardConf(i)...)
+		}
+	}
 	total := 0
 	for _, e := range entries {
 		total += len(e)
@@ -508,7 +523,7 @@ const setDefault6, getDefault6 = 0xc0186955, 0xc0186956
 func (p *Process) defaultInterface(six, set bool, at uint64) int64 {
 	name := p.read(at, 16)
 	o := p.m.outside()
-	if !(o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00") && string(name[:4]) != "lo0\x00" {
+	if !(o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00") && string(name[:4]) != "lo0\x00" && p.m.cardNamed(name) == nil {
 		return -eNXIO
 	}
 	if !six {
@@ -529,10 +544,15 @@ func (p *Process) defaultInterface(six, set bool, at uint64) int64 {
 	if o != nil && o.index > most {
 		most = o.index
 	}
+	for _, i := range p.m.cardInterfaces {
+		if i.attached && i.index > most {
+			most = i.index
+		}
+	}
 	switch {
 	case to == 0 || to > most:
 		return -eINVAL
-	case to != 1 && (o == nil || to != o.index):
+	case to != 1 && (o == nil || to != o.index) && p.m.cardIndexed(to) == nil:
 		p.unimplemented("the default interface of the newer domain set to a number between two interfaces'", []uint64{uint64(to)})
 		return -eINVAL
 	}
