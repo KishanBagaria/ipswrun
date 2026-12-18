@@ -253,7 +253,7 @@ type Machine struct {
 	ioWatches           []*ioIterator            // IOServiceUserNotification registrations
 	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
 	ioPowerConns        int                      // open connections attached to IOPMrootDomain
-	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services, by class
+	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services the kernel cannot be asked of, by class
 	ioKextIterRefs      map[string]int           // live iterators referencing each kext-backed service, by class
 	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
 	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers

@@ -324,6 +324,12 @@ func TestKextServiceIDsAndRetainCounts(t *testing.T) {
 		k.setX(0, 0)
 	})
 	k.symByName["__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"] = openFn
+	// The kernel numbers its entries from the one after Root's; here each by where it is.
+	idFn := openFn + 0x10
+	k.patchAddr(idFn, "__ZN15IORegistryEntry18getRegistryEntryIDEv", func(k *kextHost) {
+		k.setX(0, ioRegistryRootID+1+k.x(0)>>4&0xffff)
+	})
+	k.symByName["__ZN15IORegistryEntry18getRegistryEntryIDEv"] = idFn
 	p.m.kext = k
 
 	onMain(func() {
@@ -780,4 +786,55 @@ func TestIOServiceCloseRejectsServicePorts(t *testing.T) {
 			t.Errorf("%T close: handled=%t body=%x", service, ok, reply.body)
 		}
 	}
+}
+
+// setterClient is a user client that takes properties set on its connection.
+type setterClient struct {
+	UserClient
+	got [][]byte
+}
+
+func (c *setterClient) SetProperties(p *Process, data []byte) (uint32, bool) {
+	c.got = append(c.got, slices.Clone(data))
+	return 0, true
+}
+
+// io_connect_set_properties hands what was sent to the user client as it was, for the kernel's
+// own OSUnserializeXML to read, and of a connection that is closed is kIOReturnBadArgument
+// before what was sent is read (CHECK(IOUserClient) of is_io_connect_set_properties).
+func TestConnectSetProperties(t *testing.T) {
+	p := newProcess(t)
+	makeReq := func(bufAddr uint64, oolSize, cnt uint32) []byte {
+		body := make([]byte, 56)
+		le.PutUint32(body[0:], bitsComplex)
+		le.PutUint32(body[4:], uint32(len(body)))
+		le.PutUint32(body[20:], 2821)
+		le.PutUint32(body[24:], 1)
+		le.PutUint64(body[28:], bufAddr)
+		body[28+11] = 1
+		le.PutUint32(body[28+12:], oolSize)
+		le.PutUint32(body[52:], cnt)
+		return body
+	}
+	onMain(func() {
+		buf := uint64(dataAddr)
+		hex := []byte(`<dict><key>a</key><data format="hex">0102</data></dict>` + "\x00")
+		p.write(buf, hex)
+		c := &setterClient{}
+		conn := &ioConnection{client: c}
+		if rep, ok := conn.request(p, 2821, makeReq(buf, uint32(len(hex)), uint32(len(hex)))); !ok || len(rep.body) < 16 || le.Uint32(rep.body[12:]) != 0 {
+			t.Fatalf("open connection: ok=%v reply % x", ok, rep.body)
+		}
+		if len(c.got) != 1 || !bytes.Equal(c.got[0], hex) {
+			t.Fatalf("the client was given %q, want what was sent", c.got)
+		}
+		conn.closed = true
+		over := uint32(ioInbandMax*1024 + 1)
+		if rep, ok := conn.request(p, 2821, makeReq(buf, over, over)); !ok || le.Uint32(rep.body[8:]) != ioReturnBadArgument {
+			t.Fatalf("closed connection: ok=%v reply % x, want kIOReturnBadArgument", ok, rep.body)
+		}
+		if len(c.got) != 1 {
+			t.Fatalf("a closed connection's client was given properties")
+		}
+	})
 }

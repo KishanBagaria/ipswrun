@@ -5019,23 +5019,10 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		// A driver started from its personality takes them itself, with the kernel's own
 		// reading of what was sent (is_io_registry_entry_set_properties).
 		if s.k.drivers[s.class] == s.obj {
-			unserialize := s.k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]
-			setProperties := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZN15IORegistryEntry13setPropertiesEP8OSObject")
-			if unserialize == 0 || setProperties == 0 {
+			code, ok := s.k.setProperties(p, s.obj, data)
+			if !ok {
 				return migReply{}, false
 			}
-			prev := s.k.caller
-			s.k.caller = p
-			defer func() { s.k.caller = prev }()
-			buf := s.k.malloc(uint64(len(data)))
-			s.k.write(buf, data)
-			obj := s.k.call(unserialize, buf, uint64(len(data)), 0)
-			s.k.free(buf)
-			if obj == 0 {
-				return migData(le32(ioReturnBadArgument)), true
-			}
-			defer s.k.releaseOSObject(obj)
-			code := uint32(s.k.call(setProperties, s.obj, obj))
 			p.note("  IOKit kext properties set on %s: %#x", s.class, code)
 			return migData(le32(code)), true
 		}
@@ -5123,7 +5110,17 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id
-		return migData(le64(p.m.kextRegistryID(s.class))), true
+		// The kernel's own number for the entry, which a driver is asked of by it
+		// (IONetworkStack takes an interface by its IORegistryEntryID).
+		// limit(divergence): the entries the host models are numbered apart from the kernel's, from the same first number, so one of each may have the same
+		// Where the kernelcache has no symbols (iOS's) the function is not found, and the
+		// service is numbered by the host, as the entries it models are.
+		// limit(divergence): on a kernelcache without symbols a kext's service is numbered by the host, not the kernel, so a driver asked for it by its IORegistryEntryID would not find it
+		get := s.k.symByName["__ZN15IORegistryEntry18getRegistryEntryIDEv"]
+		if get == 0 {
+			return migData(le64(p.m.kextRegistryID(s.class))), true
+		}
+		return migData(le64(s.k.call(get, s.obj))), true
 	case 2862: // io_service_open_extended
 		at, ok := descriptors(body, func(int, byte) {})
 		r := ioReader{data: body, at: at + 8}
@@ -5252,6 +5249,34 @@ func (c *kextUserClient) serviceOf(p *Process) (kextService, bool) {
 		return kextService{}, false
 	}
 	return kextService{k: k, class: k.objectClassName(obj), obj: obj}, true
+}
+
+// setProperties is is_io_registry_entry_set_properties of the kexts' object: what was sent, read
+// by the kernel's own OSUnserializeXML, given to the object's setProperties; false where the
+// kernel has neither.
+func (k *kextHost) setProperties(p *Process, obj uint64, data []byte) (uint32, bool) {
+	unserialize := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]
+	set := k.virtualMethod(obj, "__ZTV15IORegistryEntry", "__ZN15IORegistryEntry13setPropertiesEP8OSObject")
+	if unserialize == 0 || set == 0 {
+		return 0, false
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	buf := k.malloc(uint64(len(data)))
+	k.write(buf, data)
+	props := k.call(unserialize, buf, uint64(len(data)), 0)
+	k.free(buf)
+	if props == 0 {
+		return ioReturnBadArgument, true
+	}
+	defer k.releaseOSObject(props)
+	return uint32(k.call(set, obj, props)), true
+}
+
+// SetProperties is is_io_connect_set_properties: the user client's own setProperties.
+func (c *kextUserClient) SetProperties(p *Process, data []byte) (uint32, bool) {
+	return c.k.setProperties(p, c.ptr, data)
 }
 
 func (c *kextUserClient) Call(call Call) Result {

@@ -662,6 +662,30 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 			return migReply{}, false
 		}
 		return s.found(p), true
+	case 2821: // io_connect_set_properties: as io_registry_entry_set_properties, of the user client
+		setter, isSetter := o.client.(interface {
+			SetProperties(p *Process, data []byte) (uint32, bool)
+		})
+		if !isSetter {
+			return migReply{}, false
+		}
+		if o.closed { // CHECK(IOUserClient) fails before what was sent is read
+			if !validSetPropertiesMsg(body) {
+				return migCode(migBadArguments), true
+			}
+			p.discardSetPropertiesOOL(body)
+			return migCode(ioReturnBadArgument), true
+		}
+		data, ok, code := p.readSetProperties(body)
+		if !ok {
+			return migCode(code), true
+		}
+		code, ok = setter.SetProperties(p, data)
+		if !ok {
+			return migReply{}, false
+		}
+		p.note("  IOKit properties set on a connection: %#x", code)
+		return migData(le32(code)), true
 	case 2863: // io_connect_map_memory_into_task
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
