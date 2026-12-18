@@ -489,6 +489,12 @@ func (p *Process) threadState(t *thread) string {
 		what = "work queue thread with nothing to do"
 	case waiting:
 		what = fmt.Sprintf("waiting for %s (%#x)", waitNames[t.kind], t.key)
+		switch t.kind {
+		case waitUlock:
+			what += p.ulockWord(t)
+		case waitWorkloop:
+			what += p.workloopState(t.key)
+		}
 		if !t.deadline.IsZero() {
 			what += fmt.Sprintf(", for at most %.1fs more", t.deadline.Sub(p.m.clock.now()).Seconds())
 		}
@@ -497,6 +503,62 @@ func (p *Process) threadState(t *thread) string {
 		what += fmt.Sprintf(" (suspended x%d)", t.suspendCount)
 	}
 	return what
+}
+
+// ulockWord says what a lock word a thread waits on holds now and, for an unfair lock, which of
+// the process's threads that names and which the kernel was last told owns it.
+func (p *Process) ulockWord(t *thread) string {
+	// Only memory that is mapped already, as the frames of a backtrace are read: a dump brings
+	// no page in, which the process's own read of the word would.
+	addr, size := t.ulockAddr&tbiMask, uint64(4)
+	if t.ulockOp&255 >= 5 {
+		size = 8
+	}
+	if addr == 0 || !p.isMapped(addr) || !p.isMapped(addr+size-1) {
+		return ", which cannot be read"
+	}
+	raw, err := p.uc.memRead(addr, int(size))
+	if err != nil {
+		return ", which cannot be read"
+	}
+	value := uint64(le.Uint32(raw))
+	if size == 8 {
+		value = le.Uint64(raw)
+	}
+	out := fmt.Sprintf(", which holds %#x", value)
+	if t.ulockOp&255 != 2 {
+		return out
+	}
+	named := func(port uint32) string {
+		for _, o := range p.threads {
+			if o.port == port && o.state != dead {
+				return fmt.Sprintf("thread %d", o.id)
+			}
+		}
+		return fmt.Sprintf("no thread (%#x)", port)
+	}
+	if value != 0 {
+		out += ", naming " + named(uint32(value)|3)
+	}
+	return out + ", owned as last told by " + named(t.ulockOwner)
+}
+
+// workloopState says who has a workloop a thread waits for its turn on: the thread that serves
+// it, the one that owns it, whether a thread is asked for, how many events wait for one, and how
+// many turns were given that have not been taken away.
+func (p *Process) workloopState(id uint64) string {
+	q := p.kqueues[id]
+	if q == nil {
+		return ", which is gone"
+	}
+	who := func(t *thread) string {
+		if t == nil {
+			return "none"
+		}
+		return fmt.Sprintf("thread %d", t.id)
+	}
+	return fmt.Sprintf(", served by %s, owned by %s, a thread asked for %t, %d events ready, %d turns given",
+		who(q.servicer), who(q.owner), q.request != nil, len(q.ready), len(q.woken))
 }
 
 // relative is a timeout given as seconds and nanoseconds.

@@ -57,7 +57,7 @@ func TestThreadDump(t *testing.T) {
 			call func()
 		}{
 			{"waiting for a semaphore (0x5503), in mach trap semaphore_wait", func() { p.trap(-36, sem) }},
-			{"waiting for a lock word", func() { p.trap(number(t, "ulock_wait"), 1, lock, 7, 0) }},
+			{fmt.Sprintf("waiting for a lock word (%#x), which holds 0x7", lock), func() { p.trap(number(t, "ulock_wait"), 1, lock, 7, 0) }},
 			{"waiting for a Mach message", func() { p.trap(-31, rcvBuf, machRcvMsg, 0, 128, uint64(recv.name), 0) }},
 			{"waiting for a deadline", func() { p.trap(number(t, "__semwait_signal"), 0, 0, 1, 0, 60, 0) }},
 			{"waiting for an event of a kqueue", func() { p.trap(number(t, "kevent"), uint64(kq), 0, 0, evOut, 1, 0) }},
