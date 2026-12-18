@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "taking (7777, 7777): 0 errno 0\nfirst fork: a child\nsecond fork, the first there: Resource temporarily unavailable\nposix_spawn, the first there: Resource temporarily unavailable\n  it ended 1, the user's 1\nfork, the first gone: a child\n  it ended 1, the user's 1\nback to its own: 0 errno 0\nroot's fork: a child\nroot's second fork: a child\n  it ended 1, the user's 0\n  it ended 1, the user's 0\n",
+  "version": "27.2.1"
+}

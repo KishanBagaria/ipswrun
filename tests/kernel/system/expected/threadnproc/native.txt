@@ -1,0 +1,12 @@
+taking (7777, 7777): 0 errno 0
+first fork: a child
+second fork, the first there: Resource temporarily unavailable
+posix_spawn, the first there: Resource temporarily unavailable
+  it ended 1, the user's 1
+fork, the first gone: a child
+  it ended 1, the user's 1
+back to its own: 0 errno 0
+root's fork: a child
+root's second fork: a child
+  it ended 1, the user's 0
+  it ended 1, the user's 0

@@ -224,13 +224,18 @@ const (
 
 // XNU kern_fork.c counts the real user and reserves the last slot for
 // root. Unreaped children still count. The kernel task itself does not.
+// The user is the calling thread's (kauth_getruid), which is another's
+// where the thread has taken its place (settid), and a process is that
+// user's by its own credentials (chgproccnt at fork and at reaping), so
+// root's process whose thread it is is not counted as the user's, as
+// measured as root (macOS 27.2; tests/kernel/system/threadnproc.c).
 func (p *Process) processLimitReached() bool {
 	uid := p.ids().ruid
 	total, owned := 1, uint64(0) // launchd
 	for _, q := range p.m.procs {
 		if q.there() {
 			total++
-			if q.ids().ruid == uid {
+			if q.ownIDs().ruid == uid {
 				owned++
 			}
 		}

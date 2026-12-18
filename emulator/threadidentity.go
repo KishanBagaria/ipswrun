@@ -24,7 +24,7 @@ import "fmt"
 // saved, in that group only, not said to have changed whom it is (issetugid 0), and its threads
 // have taken no place (measured as root in a virtual machine, macOS 27.2;
 // tests/kernel/system/threadspawn.c; the source's fork gives the child kauth_cred_get(), the
-// thread's). What was not measured of such a thread stops: vfork, the process becoming another
+// thread's). The process limit such a start is held to is that user's (threadnproc.c). What was not measured of such a thread stops: vfork, the process becoming another
 // program, and changing whom the process is (setuid on such a thread was measured to leave the
 // process no longer root's, which is not built).
 type identity struct {
@@ -51,6 +51,18 @@ var unmeasuredTaken = map[string]bool{
 
 func (p *Process) whoItIs() identity {
 	return identity{p.uid, p.gid, p.groups, p.listed, p.others}
+}
+
+// ownIDs is the process's own real and saved ids, whatever place the thread whose call it is in
+// has taken.
+func (p *Process) ownIDs() otherIDs {
+	if p.itself == nil {
+		return p.ids()
+	}
+	if p.itself.others != nil {
+		return *p.itself.others
+	}
+	return otherIDs{p.itself.uid, p.itself.uid, p.itself.gid, p.itself.gid}
 }
 
 func (p *Process) become(i identity) {
