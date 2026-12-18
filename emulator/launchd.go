@@ -622,19 +622,17 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// process launchd did not start is told 135, and an app's own XPC service (which AppKit's
 		// open and save panel service is, of the app it is started for) is told 137, each time it
 		// asks, as measured natively (macOS 27.2, a service of type Application in an app's
-		// bundle).
-		// limit(unmeasured): launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for; what it says to a daemon or an agent of a plist's, which is no extension, was not measured and stops the run
+		// bundle); so is a daemon or an agent of a plist's, which Finder is (macOS 27.2, of a
+		// daemon and an agent of ours in gui/501, asking twice).
+		// limit(unmeasured): launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for
 		bare = true
 		switch {
-		case m.extensionProcs[p] == nil && p.appClient != nil:
-			reply.set("error", int64(137))
-		case p.plist == nil:
-			reply.set("error", int64(135))
 		case m.extensionProcs[p] != nil:
 			m.extensionProcs[p].alive = true
+		case p.plist == nil && p.appClient == nil:
+			reply.set("error", int64(135))
 		default:
-			p.unimplemented("launchd 716 (an extension saying it is up) of "+p.plist.Label+", which is no extension: not measured", nil)
-			return false
+			reply.set("error", int64(137))
 		}
 	case routine == routineStartedWith && request.values["self"] == true && (request.uint("type") == 5 && request.uint("handle") == uint64(p.pid) || request.uint("type") == 7 && request.uint("handle") == 0) && len(request.keys) == 3:
 		// xpc_copy_bootstrap(): what a service was started with. As measured natively (macOS
@@ -1337,7 +1335,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case routine == routineJobAttrs:
 		// What launchd says of a job, by its handle (routine 1009, AppServerSupport's
 		// propertiesForJob:, which reads of the answer what it reads of 712's: see jobAttrs).
-		// limit(unmeasured): launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way: of a job that does not run, or a handle launchd has not, it was not found, and stops the run
+		// limit(unmeasured): launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way: of a job that does not run, or a handle launchd has not, it was not found, and stops the run. Only a process with the job-manager entitlement is answered (anyone else, root too, is told 144, as measured on macOS 27.2), which a probe of ours cannot have on a Mac with SIP on, so it cannot be measured there
 		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
 			reply.set("error", int64(144))
 			break

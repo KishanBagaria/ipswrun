@@ -524,3 +524,26 @@ func TestLaunchdSubmittedApp(t *testing.T) {
 		t.Fatalf("the manager is told %v", attrs)
 	}
 }
+
+// An extension's telling launchd it is up (routine 716), asked by a process that is none: a
+// daemon or an agent of a plist's is told 137, as an app's own service is, and a program launchd
+// did not start 135, each time, as measured of a daemon and an agent of ours (macOS 27.2).
+func TestLaunchdExtensionLiveOfNoExtension(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		ask := func() any {
+			return askLaunchdDictionary(t, p, routineExtensionLive, (&xpcDictionary{}).set("type", uint64(5)).set("handle", uint64(p.pid)).set("self", true)).values["error"]
+		}
+		if got := ask(); got != int64(135) {
+			t.Errorf("a program: %v", got)
+		}
+		for _, agent := range []bool{true, false} {
+			p.plist = &Job{Label: "test.job", Agent: agent, plist: &launchdJob{Label: "test.job"}}
+			for range 2 {
+				if got := ask(); got != int64(137) {
+					t.Errorf("a plist's job (agent %v): %v", agent, got)
+				}
+			}
+		}
+	})
+}
