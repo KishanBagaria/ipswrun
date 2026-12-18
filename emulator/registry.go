@@ -424,6 +424,7 @@ func (m *Machine) registry() *ioEntry {
 	m.chooseIdentity(tree)
 	m.handNVRAM(tree)
 	m.markBootProcessor(tree)
+	m.nameVirtualChip(tree)
 	tree.properties = append(tree.properties, platformProperties(tree)...)
 	m.ioRoot = &ioEntry{id: ioRegistryRootID, name: "Root", root: true, children: []*ioEntry{tree}}
 	tree.parent = m.ioRoot
@@ -443,6 +444,41 @@ func (m *Machine) registry() *ioEntry {
 	}
 	tree.id = m.nextRegistryID()
 	return m.ioRoot
+}
+
+// nameVirtualChip gives a virtual Mac's /product the name of its chip, product-soc-name, which the
+// restore image's tree does not hold and the virtual machine's host gives it: the host's own chip
+// as the host's kernel names it, and "(Virtual)" (a virtual machine on an Apple M3 Max says "Apple
+// M3 Max (Virtual)", measured on macOS 27.2). The kernel takes machdep.cpu.brand_string from it
+// (bsd/dev/arm64/sysctl.c), which About This Mac shows as the chip. A host that does not name its
+// chip gives none.
+// limit(unmeasured): a virtual Mac's chip name is measured on one host, an M3 Max.
+func (m *Machine) nameVirtualChip(device *ioEntry) {
+	product := device.child("product")
+	if product == nil || !strings.HasPrefix(m.cfg.OS["model"], "VirtualMac") {
+		return
+	}
+	if _, ok := property(product.loaded, "product-soc-name"); ok {
+		return
+	}
+	name := virtualChipName(hostChipName())
+	if name == "" {
+		return
+	}
+	value := []byte(name + "\x00")
+	product.loaded = append(product.loaded, ioProperty{name: "product-soc-name", value: value})
+	product.properties = append(product.properties, ioProperty{name: "product-soc-name", value: value})
+}
+
+// virtualChipName is the chip a virtual Mac on a host of the given chip says it has, or "" for
+// none. A host that is itself a virtual Mac ("Apple M3 Max (Virtual)") gives none: a virtual Mac
+// cannot run a virtual Mac (kern.hv_support is 0 in one, macOS 27.2, measured), so no real one
+// says what it would be.
+func virtualChipName(host string) string {
+	if host == "" || strings.HasSuffix(host, " (Virtual)") {
+		return ""
+	}
+	return host + " (Virtual)"
 }
 
 // bootProcessor is the index in /cpus of the processor a device's boot loader starts the kernel

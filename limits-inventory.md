@@ -13,9 +13,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 70 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 840 sites across 141 files |
-| Structured `// limit(...)` annotations | 387 |
+| Structured `// limit(...)` annotations | 388 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2540,6 +2540,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | rip_attach refuses a protocol above 255, from xnu's source. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | what becomes of such an answer is from xnu's source (ip_output, ip_input), as |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a device not in bootProcessor is taken to start on its first processor, which only the kernel is told. |
+| `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a virtual Mac's chip name is measured on one host, an M3 Max. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |

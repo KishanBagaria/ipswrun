@@ -3897,6 +3897,7 @@ var sysctlFormats = map[string]struct {
 	"kern.apfsprebootuuid":                      {0x81e00003, "A"},
 	"kern.boottime":                             {0x81e00005, "S,timeval"},
 	"machdep.remotetime.conversion_params":      {0x80e00005, "S,bt_params"},
+	"machdep.cpu.brand_string":                  {0x80e00003, "A"},
 	"kern.monotonicclock":                       {0x81400002, "IU"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
 	"kern.monotonicclock_rate_usecs":            {0x81400004, "Q"},
@@ -4448,6 +4449,15 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		if p.m != nil {
 			p.sysctls["kern.bootsessionuuid"] = p.m.bootIdentity.Session
 			p.sysctls["security.mac.sandbox.sentinel"] = p.m.bootIdentity.Sentinel
+			// The chip's name, as the kernel takes it from the device tree's /product. A tree
+			// without one leaves it out: the kernel's "Apple processor" then is from its source.
+			if device := p.m.device(); device != nil {
+				if product := device.child("product"); product != nil {
+					if name, ok := property(product.loaded, "product-soc-name"); ok {
+						p.sysctls["machdep.cpu.brand_string"] = strings.TrimRight(string(name), "\x00")
+					}
+				}
+			}
 		}
 		// The board, as the restore image's build manifest names it (J274AP), and less its suffix.
 		board := os("board", "")

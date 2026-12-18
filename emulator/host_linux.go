@@ -300,3 +300,6 @@ func hostSpeculativeRead(fd int, hint []byte) error {
 	} // Linux treats zero as the entire file.
 	return unix.Fadvise(fd, start, n, unix.FADV_WILLNEED)
 }
+
+// hostChipName is "": a Linux host's processor is named in no form a Mac's would be.
+func hostChipName() string { return "" }

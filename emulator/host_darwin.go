@@ -549,3 +549,13 @@ func hostSpeculativeRead(fd int, hint []byte) error {
 	}
 	return nil
 }
+
+// hostChipName is the host's chip as its kernel names it (machdep.cpu.brand_string, "Apple M3
+// Max"), or "" if it does not say.
+func hostChipName() string {
+	name, err := unix.Sysctl("machdep.cpu.brand_string")
+	if err != nil {
+		return ""
+	}
+	return name
+}

@@ -225,3 +225,33 @@ func TestBranchFindersAfterBTI(t *testing.T) {
 		}
 	})
 }
+
+// A virtual Mac's chip is its host's, said to be virtual, as the host names it; a Mac's own
+// tree is left as it is.
+func TestNameVirtualChip(t *testing.T) {
+	host := hostChipName()
+	for _, model := range []string{"VirtualMac2,1", "Mac15,9"} {
+		m := &Machine{cfg: Config{OS: map[string]string{"model": model}}}
+		product := &ioEntry{name: "product"}
+		m.nameVirtualChip(&ioEntry{children: []*ioEntry{product}})
+		loaded, _ := property(product.loaded, "product-soc-name")
+		seen, _ := property(product.properties, "product-soc-name")
+		want := ""
+		if name := virtualChipName(host); model == "VirtualMac2,1" && name != "" {
+			want = name + "\x00"
+		}
+		if string(loaded) != want || string(seen) != want {
+			t.Errorf("%s: the chip is %q to the kernel and %q to a guest, want %q", model, loaded, seen, want)
+		}
+	}
+}
+
+// A host's chip is said to be virtual once; a host that is itself virtual, which no real virtual
+// Mac has, gives no name.
+func TestVirtualChipName(t *testing.T) {
+	for host, want := range map[string]string{"Apple M3 Max": "Apple M3 Max (Virtual)", "Apple M3 Max (Virtual)": "", "": ""} {
+		if got := virtualChipName(host); got != want {
+			t.Errorf("on %q: %q, want %q", host, got, want)
+		}
+	}
+}
