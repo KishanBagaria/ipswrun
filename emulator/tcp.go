@@ -830,7 +830,12 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		p.unimplemented("SO_OOBINLINE on an external TCP connection", a)
 		return -eNOSYS
 	case where == toElse:
-		return p.tcpOutbound(f, hostAddress(p.read(a[1], uint64(uint32(a[2]))), t.six), a)
+		raw := p.read(a[1], uint64(uint32(a[2])))
+		if _, on := p.m.onWire(raw); on {
+			p.unimplemented("a TCP connection to an address of the card's network", a)
+			return -eNOSYS
+		}
+		return p.tcpOutbound(f, hostAddress(raw, t.six), a)
 	case t.host != nil:
 		p.unimplemented("a TCP connection within this machine from a socket that has tried to connect beyond it", a)
 		return -eNOSYS

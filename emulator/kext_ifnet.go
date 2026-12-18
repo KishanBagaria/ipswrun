@@ -571,14 +571,14 @@ func kpiIfnetInputExtended(k *kextHost) {
 	k.setX(0, 0)
 }
 
-// received is a frame the interface received: a network driver socket's whose spec takes its
-// ether type (ndrv.go). Nothing else on the machine takes frames.
+// received is a frame the interface received: seen by bpf devices (bpf.go), then a network
+// driver socket's whose spec takes its ether type (ndrv.go), or the machine's own (cardin.go).
 func (m *Machine) received(i *kextIfnet, frame []byte) {
 	m.bpfTap(i, frame, false)
-	if len(frame) >= 14 && m.ndrvReceived(i, frame) {
+	if len(frame) >= 14 && m.ndrvReceived(i, frame) || m.cardInput(i, frame) {
 		return
 	}
-	stopKind(StopUnimplemented, "kext %s%d receives a frame of %d bytes (%x...), and nothing on the machine takes frames", i.name, i.unit, len(frame), frame[:min(len(frame), 32)])
+	stopKind(StopUnimplemented, "kext %s%d receives a frame of %d bytes (%x...), which nothing on the machine takes as modelled", i.name, i.unit, len(frame), frame[:min(len(frame), 32)])
 }
 
 // kpiIfnetStatIncrementOut is ifnet_stat_increment_out(ifp, packets, bytes, errors).

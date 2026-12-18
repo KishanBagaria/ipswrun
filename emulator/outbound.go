@@ -516,7 +516,7 @@ func (p *Process) tcpOutbound(f *socketFD, to unix.Sockaddr, a []uint64) int64 {
 	}
 	_ = o.control(func(fd int) {
 		if own, err := unix.Getsockname(fd); err == nil {
-			t.local = darwinName(own)
+			t.local = p.m.ownName(darwinName(own))
 		}
 	})
 	t.distant = darwinName(to)

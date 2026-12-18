@@ -35,6 +35,7 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 						return false
 					}
 				}
+				fromName = m.fromBeyond(u, fromName)
 				if fromName == nil && u.distant != nil {
 					fromName = append([]byte(nil), u.distant...)
 				}
@@ -65,7 +66,8 @@ func (u *udp) refreshLocal(m *Machine, s *socket, o *outboundDgram) {
 	_ = o.control(func(fd int) {
 		sa, _ = unix.Getsockname(fd)
 	})
-	if name := darwinName(sa); name != nil {
+	if name := m.ownName(darwinName(sa)); name != nil {
+		name = m.ownNameOfNameServer(u, name)
 		m.udpDropPort(s)
 		u.ephemeral = false
 		u.local = name
@@ -113,11 +115,15 @@ func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 	if port == 0 {
 		return -eADDRNOTAVAIL
 	}
+	to := p.beyondUDP(u, rawAddr)
+	if to == nil {
+		return -eNOSYS
+	}
 	o, undo, errno := p.udpEnsureHost(s)
 	if errno != 0 {
 		return errno
 	}
-	if errno := o.connect(hostAddress(rawAddr, u.six)); errno != 0 {
+	if errno := o.connect(to); errno != 0 {
 		undo()
 		return errno
 	}
@@ -143,7 +149,9 @@ func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int
 		if uint16(rawAddr[2])<<8|uint16(rawAddr[3]) == 0 {
 			return -eADDRNOTAVAIL
 		}
-		sa = hostAddress(rawAddr, u.six)
+		if sa = p.beyondUDP(u, rawAddr); sa == nil {
+			return -eNOSYS
+		}
 	}
 	o, undo, errno := p.udpEnsureHost(s)
 	if errno != 0 {

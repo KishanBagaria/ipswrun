@@ -73,6 +73,9 @@ func (p *Process) icmpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 
 func (p *Process) icmpOutboundConnect(s *socket, dst []byte) int64 {
 	ic := s.icmpProto()
+	if !p.icmpBeyondWire(dst) {
+		return -eNOSYS
+	}
 	o, undo, errno := p.icmpEnsureHost(s)
 	if errno != 0 {
 		return errno
@@ -88,6 +91,9 @@ func (p *Process) icmpOutboundConnect(s *socket, dst []byte) int64 {
 
 func (p *Process) icmpOutboundSend(s *socket, data, dst []byte, connectedSend bool) int64 {
 	ic := s.icmpProto()
+	if !p.icmpBeyondWire(dst) {
+		return -eNOSYS
+	}
 	o, undo, errno := p.icmpEnsureHost(s)
 	if errno != 0 {
 		return errno

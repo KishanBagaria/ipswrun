@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 868 sites across 144 files |
-| Structured `// limit(...)` annotations | 396 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 872 sites across 145 files |
+| Structured `// limit(...)` annotations | 402 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -194,7 +194,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 34 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 35 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 7 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
@@ -206,6 +206,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/wire.go`](emulator/wire.go) | 1 | stopKind |
+| [`emulator/wireout.go`](emulator/wireout.go) | 3 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
 | [`rangefs/image.go`](rangefs/image.go) | 1 | unsupported |
@@ -895,7 +896,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.received` | `stopKind` | kext %s%d receives a frame of %d bytes (%x...), and nothing on the machine takes frames |
+| `Machine.received` | `stopKind` | kext %s%d receives a frame of %d bytes (%x...), which nothing on the machine takes as modelled |
 | `kextHost.ifnetAt` | `stopKind` | kext %s of %#x, which is not an interface the host made |
 | `kpiIfmaddrAddress` | `stopKind` | kext ifmaddr_address of %#x, which is not a group the host made |
 | `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of a native Skywalk interface (%s%d), which is not modelled |
@@ -2003,7 +2004,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (34)</summary>
+<summary><code>emulator/tcp.go</code> (35)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -2015,6 +2016,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from fe80::1%lo0 |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection to an address of the card's network |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection within this machine from a socket that has tried to connect beyond it |
 | `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself |
 | `Process.tcpGetsockopt` | `unimplemented` | TCP_PEER_PID without a known guest TCP peer |
@@ -2190,6 +2192,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/wireout.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.beyondUDP` | `unimplemented` | a datagram to an address of the card's network other than its name server |
+| `Process.beyondUDP` | `unimplemented` | a query to the network's name server, where the host's /etc/resolv.conf names none of the older domain |
+| `Process.icmpBeyondWire` | `unimplemented` | an ICMP datagram to an address of the card's network |
+
+</details>
+
+<details>
 <summary><code>emulator/workintervals.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -2351,6 +2364,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
+| `divergence` | [`emulator/cardin.go`](emulator/cardin.go) | the machine keeps no table of its neighbours: an ARP reply is taken by bpf only, and adds no entry (netstat -rn shows none) |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the interface does not join the all-hosts group (224.0.0.1) when given an address, nor tell the driver or ARP of it (ifnet_ioctl of SIOCSIFADDR by PF_INET) |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | what the card's interface has sent and received is not counted, and its queue's length and drops are said as none |
 | `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | a group joined is reported once (an MLDv2 state change of one record, as the first measured), not again as MLD's robustness has it, nor merged with others into one report; a group left is not reported |
@@ -2401,6 +2415,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `divergence` | [`emulator/wire.go`](emulator/wire.go) | the VM host's network advertises a prefix of its own (fdb2:… on the VM measured, the host's, by router advertisement), which is not known here: no router advertisement is sent, so the machine has no address of the newer domain but its link-local one |
+| `divergence` | [`emulator/wire.go`](emulator/wire.go) | the host leaves out the server's name (sname, the host's own name, as the VM measured) here |
+| `divergence` | [`emulator/wireout.go`](emulator/wireout.go) | a socket of the newer domain still goes out by the host's, with the host's address of it, where the VM has an address of the host's network's prefix (fdb2:…), which is not modelled |
+| `divergence` | [`emulator/wireout.go`](emulator/wireout.go) | the host's name server (vmnet's DNS proxy) asks the host's mDNSResponder; here a query is sent on to the first name server of the host's /etc/resolv.conf |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | The memoryinfo entitlement check on release iOS follows XNU's mach_memory_info_security_check. |
@@ -2630,6 +2647,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
+| `unmeasured` | [`emulator/wire.go`](emulator/wire.go) | a reply goes to all where the request asked for one (the broadcast flag) and to the machine's address and hardware address where it did not, from RFC 2131; only the first was measured |
+| `unmeasured` | [`emulator/wire.go`](emulator/wire.go) | the address offered is the network's first (192.168.64.2); the host's is the first its own leases (/var/db/dhcpd_leases) leave free, which are not known here |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | work intervals are answered on every release as macOS 27.2 answers them: which a user may make was measured there alone, and the kernel's source of older releases was not read for it |

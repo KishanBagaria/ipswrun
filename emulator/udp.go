@@ -37,8 +37,11 @@ type udp struct {
 	noDefunct bool // SOF_NODEFUNCT: told by root it is not to be taken from a process put to sleep
 	info      udpPCBInfo
 	six       bool // of the newer Internet domain (AF_INET6)
-	only      bool // told to have nothing to do with the older (IPV6_V6ONLY)
-	mapped    bool // of the newer, bound to ::ffff:127.0.0.1
+	// nameServer is the host's resolver the socket's datagrams to the card's network's name
+	// server go to in its place (wireout.go), nil for none.
+	nameServer *[4]byte
+	only       bool // told to have nothing to do with the older (IPV6_V6ONLY)
+	mapped     bool // of the newer, bound to ::ffff:127.0.0.1
 	// Its name: a port, 0 while it has none, and whether it is at every address of the
 	// machine, as one is that was given its port by sending.
 	port uint16
