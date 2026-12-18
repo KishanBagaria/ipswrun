@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "mode: 0 errno 0, mode 640, own 1, list 0, name 640\nset-ID mode: 0 errno 0, mode 6755, own 1, list 0, name 6755\nlist: 0 errno 0, mode 6755, own 1, list 1, name 6755\nown user: 0 errno 0, mode 755, own 1, list 1, name 755\nanother user: -1 errno 1, mode 755, own 1, list 1, name 755\nunlinked mode: 0 errno 0, mode 604, own 1, list 1\nunlinked list: 0 errno 0, mode 604, own 1, list 1\npipe: -1 errno 22\nsocket: -1 errno 22\nkqueue: -1 errno 22\n",
+  "version": "27.2.1"
+}

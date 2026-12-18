@@ -2149,7 +2149,7 @@ func sysFstatat64(p *Process, a []uint64) int64 {
 // group's identifier, and that there is no list; of one that has, the list follows (see
 // acls.go). With less room nothing is written but how much it takes; of a pipe or a socket it
 // takes none. The file is named by what the host calls it, if it is one of the host's.
-func (p *Process) statExtended(a []uint64, stat func() int64, vnode bool, file func() (hostFile, bool)) int64 {
+func (p *Process) statExtended(a []uint64, stat func() int64, record func() []byte) int64 {
 	security, size := a[2], a[3]
 	if errno := stat(); errno != 0 || security == 0 {
 		return errno
@@ -2157,40 +2157,55 @@ func (p *Process) statExtended(a []uint64, stat func() int64, vnode bool, file f
 	if size == 0 { // nowhere to say how much it takes: after the file is found, as measured
 		return -eFAULT
 	}
-	var record []byte
-	if vnode {
-		id, known := file()
-		record = p.m.filesec(id, known)
-		if p.u64(size) >= uint64(len(record)) {
-			p.write(security, record)
+	var said []byte
+	if record != nil {
+		said = record()
+		if p.u64(size) >= uint64(len(said)) {
+			p.write(security, said)
 		}
 	}
-	p.write(size, le64(uint64(len(record))))
+	p.write(size, le64(uint64(len(said))))
 	return 0
 }
 
-// fileAt is the host file a path names, if it names one under the home or a mount.
-func (p *Process) fileAt(path string, follow bool) (hostFile, bool) {
-	_, id, errno := p.changeableMeta(path, follow)
-	return id, errno == 0
+// pathFilesec is the security record of the file a path names.
+func (p *Process) pathFilesec(path string, follow bool) func() []byte {
+	return func() []byte {
+		_, id, errno := p.changeableMeta(path, follow)
+		return p.m.filesec(id, errno == 0)
+	}
+}
+
+// fdFilesec is the security record of what a descriptor is open on: none of a pipe or a socket,
+// and a named pipe's of the vnode it is open on, by its name or once it has none.
+func (p *Process) fdFilesec(n uint64) func() []byte {
+	switch f := p.fds[n].(type) {
+	case *pipeFD:
+		if q := f.pipe; q.fifo {
+			return func() []byte { return filesecOf(p.fifoACL(q)) }
+		}
+		return nil
+	case *socketFD:
+		return nil
+	}
+	return func() []byte {
+		_, id, errno := p.changeableFD(n)
+		return p.m.filesec(id, errno == 0)
+	}
 }
 
 func sysStat64Extended(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	return p.statExtended(a, func() int64 { return p.doStat(path, a[1], true) }, true, func() (hostFile, bool) { return p.fileAt(path, true) })
+	return p.statExtended(a, func() int64 { return p.doStat(path, a[1], true) }, p.pathFilesec(path, true))
 }
 
 func sysLstat64Extended(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	return p.statExtended(a, func() int64 { return p.doStat(path, a[1], false) }, true, func() (hostFile, bool) { return p.fileAt(path, false) })
+	return p.statExtended(a, func() int64 { return p.doStat(path, a[1], false) }, p.pathFilesec(path, false))
 }
 
 func sysFstat64Extended(p *Process, a []uint64) int64 {
-	f := p.fds[a[0]]
-	return p.statExtended(a, func() int64 { return sysFstat64(p, a) }, f == nil || !isStreamFD(f), func() (hostFile, bool) {
-		_, id, errno := p.changeableFD(a[0])
-		return id, errno == 0
-	})
+	return p.statExtended(a, func() int64 { return sysFstat64(p, a) }, p.fdFilesec(a[0]))
 }
 
 // fstatOf is the struct stat64 of what a descriptor has open.

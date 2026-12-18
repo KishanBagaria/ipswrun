@@ -667,6 +667,9 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	if f, ok := p.fds[a[0]].(*pipeFD); ok && f.pipe.fifo {
+		return p.fifoChmodExtended(f, a, change)
+	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
@@ -683,7 +686,7 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	return p.ownerChangedFD(f, id, func() int64 {
 		return p.chmodExtended(id, a, change, func(mode uint32) int64 {
 			return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, mode) })
-		})
+		}, func() int64 { return p.clearSetIDs(id, target{}, false, f) })
 	})
 }
 
@@ -693,7 +696,18 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	t, id, errno := p.changeable(p.cstr(a[0]), true)
+	return p.chmodExtendedAt(p.cstr(a[0]), true, a, change)
+}
+
+// chmodExtendedAt is chmod_extended of a path, of what a link at its end leads to if asked.
+func (p *Process) chmodExtendedAt(path string, follow bool, a []uint64, change extended) int64 {
+	changeable := func() (target, hostFile, int64) {
+		if follow {
+			return p.changeable(path, true)
+		}
+		return p.changeableMeta(path, false)
+	}
+	t, id, errno := changeable()
 	if errno != 0 {
 		return errno
 	}
@@ -703,13 +717,13 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
 	} else if up {
-		t, id, errno = p.changeable(p.cstr(a[0]), true)
+		t, id, errno = changeable()
 		if errno != 0 {
 			return errno
 		}
 	}
 	return p.ownerChanged(t, id, func() int64 {
-		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodAt(t, fileMode(uint64(mode)), true) })
+		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodAt(t, fileMode(uint64(mode)), follow) }, func() int64 { return p.clearSetIDs(id, t, follow, nil) })
 	})
 }
 
@@ -726,11 +740,17 @@ func (p *Process) readExtended(a []uint64) (extended, int64) {
 
 // chmodExtended sets what chmod_extended and fchmod_extended were given of a host file: all of
 // it or none, as the kernel asks leave for the whole before it changes anything, which its
-// callers have asked (extendedRefused).
-func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod func(mode uint32) int64) int64 {
+// callers have asked (extendedRefused). A user or a group given, changed or not, takes the
+// set-ID bits off a mode that was not given (vnode_authattr, for root too; measured of a user's
+// own FIFO, tests/kernel/io/fifomodex.c).
+func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod func(mode uint32) int64, clearSetIDs func() int64) int64 {
 	mode := uint32(a[3])
 	if mode != ^uint32(0) {
 		if errno := chmod(mode & 0o7777); errno != 0 {
+			return errno
+		}
+	} else if ownerGiven(a) {
+		if errno := clearSetIDs(); errno != 0 {
 			return errno
 		}
 	}
@@ -744,16 +764,23 @@ func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod 
 // extendedOwner is whom a file belongs to once chmod_extended has given it the user and group
 // it was given (KAUTH_UID_NONE and KAUTH_GID_NONE, -101, leaving them).
 func (p *Process) extendedOwner(id hostFile, a []uint64) Owner {
-	const none = 0xFFFFFF9B
-	next := p.m.owned(id)
-	if uid := uint32(a[1]); uid != none {
+	return extendedOwnerOf(p.m.owned(id), a)
+}
+
+// extendedOwnerOf is extendedOwner of a file that belongs to owner.
+func extendedOwnerOf(owner Owner, a []uint64) Owner {
+	next := owner
+	if uid := uint32(a[1]); uid != kauthUIDNone {
 		next.UID = uid
 	}
-	if gid := uint32(a[2]); gid != none {
+	if gid := uint32(a[2]); gid != kauthGIDNone {
 		next.GID = gid
 	}
 	return next
 }
+
+// ownerGiven is whether chmod_extended was given a user or a group.
+func ownerGiven(a []uint64) bool { return uint32(a[1]) != kauthUIDNone || uint32(a[2]) != kauthGIDNone }
 
 // extendedRefused is whether chmod_extended may not change what it was given of a file, which it
 // is asked before any of it is changed, and before a file of an overlay's base is copied up. A
@@ -761,17 +788,24 @@ func (p *Process) extendedOwner(id hostFile, a []uint64) Owner {
 // (EPERM, as measured). A mode and a list are given by those who may give a mode (see
 // mayChangeMode): of another's file and FIFO, chmodx_np and fchmodx_np of a mode, a list or both
 // are EPERM, and allowed where its list lets the caller write security, as measured on macOS 27.2.
+// The user and group a file has, given with no mode, are no change and are let be by anyone,
+// taking the set-ID bits off (vnode_authattr's clear_suid and clear_sgid need no right; measured
+// of chmodx_np and fchmodx_np by a user of root's file and FIFO, there and unlinked).
 func (p *Process) extendedRefused(id hostFile, a []uint64, change extended) int64 {
+	return p.extendedRefusedOf(p.m.owned(id), p.m.acls[id], a, change)
+}
+
+// extendedRefusedOf is extendedRefused of a file that belongs to owner and has list.
+func (p *Process) extendedRefusedOf(owner Owner, list *acl, a []uint64, change extended) int64 {
 	uid, gid, mode := uint32(a[1]), uint32(a[2]), uint32(a[3])
-	owner := p.m.owned(id)
-	next := p.extendedOwner(id, a)
+	next := extendedOwnerOf(owner, a)
 	lists := change.list != nil || change.remove || change.noList
 	switch {
 	case next != owner && p.uid != 0:
 		return -ePERM
-	case (lists || mode != ^uint32(0)) && p.mayChangeMode(id) != 0:
+	case (lists || mode != ^uint32(0)) && p.mayChangeModeOf(owner, list) != 0:
 		return -ePERM
-	case change.noList && p.m.acls[id] != nil:
+	case change.noList && list != nil:
 		p.unimplemented("a security record that says it has no list, given for a file that has one", a)
 		return -eNOSYS
 	case next != owner && (uid == ^uint32(0) || gid == ^uint32(0)):
@@ -1600,9 +1634,7 @@ func (p *Process) forgetting(t target) func() {
 			}); errno == 0 {
 				q.detached = statBuf(info, p.m.user)
 				q.detachedAttrs = p.m.xattrs[id]
-				if info.acl != nil {
-					q.detachedEntries = info.acl.entries
-				}
+				q.detachedACL = info.acl
 				le.PutUint16(q.detached[6:], 0)
 				q.fifoChanged()
 			}

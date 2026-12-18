@@ -44,20 +44,16 @@ func sysFstat(p *Process, a []uint64) int64 {
 
 func sysStatExtended(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	return p.statExtended(a, func() int64 { return p.oldStatAt(path, a[1], true) }, true, func() (hostFile, bool) { return p.fileAt(path, true) })
+	return p.statExtended(a, func() int64 { return p.oldStatAt(path, a[1], true) }, p.pathFilesec(path, true))
 }
 
 func sysLstatExtended(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	return p.statExtended(a, func() int64 { return p.oldStatAt(path, a[1], false) }, true, func() (hostFile, bool) { return p.fileAt(path, false) })
+	return p.statExtended(a, func() int64 { return p.oldStatAt(path, a[1], false) }, p.pathFilesec(path, false))
 }
 
 func sysFstatExtended(p *Process, a []uint64) int64 {
-	f := p.fds[a[0]]
-	return p.statExtended(a, func() int64 { return sysFstat(p, a) }, f == nil || !isStreamFD(f), func() (hostFile, bool) {
-		_, id, errno := p.changeableFD(a[0])
-		return id, errno == 0
-	})
+	return p.statExtended(a, func() int64 { return sysFstat(p, a) }, p.fdFilesec(a[0]))
 }
 
 // oldStatfsSize is the size of a struct statfs of before, which getfsstat fills whole; statfs

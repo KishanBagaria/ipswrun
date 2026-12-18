@@ -1,0 +1,10 @@
+mode: 0 errno 0, mode 640, own 1, list 0, name 640
+set-ID mode: 0 errno 0, mode 6755, own 1, list 0, name 6755
+list: 0 errno 0, mode 6755, own 1, list 1, name 6755
+own user: 0 errno 0, mode 755, own 1, list 1, name 755
+another user: -1 errno 1, mode 755, own 1, list 1, name 755
+unlinked mode: 0 errno 0, mode 604, own 1, list 1
+unlinked list: 0 errno 0, mode 604, own 1, list 1
+pipe: -1 errno 22
+socket: -1 errno 22
+kqueue: -1 errno 22

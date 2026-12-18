@@ -138,11 +138,59 @@ func TestFIFOChmodByList(t *testing.T) {
 	if r := sysFchmod(p, []uint64{uint64(n), 0604}); r != 0 {
 		t.Errorf("unlinked, with the list: fchmod %d", r)
 	}
-	p.fds[uint64(n)].(*pipeFD).pipe.detachedEntries = nil
+	p.fds[uint64(n)].(*pipeFD).pipe.detachedACL = nil
 	if r := sysFchmod(p, []uint64{uint64(n), 0600}); r != -ePERM {
 		t.Errorf("unlinked, with no list: fchmod %d, want EPERM", r)
 	}
 	if b, errno := p.fstatOf(uint64(n)); errno != 0 || le.Uint16(b[4:])&07777 != 0604 {
 		t.Errorf("unlinked FIFO's mode %o (errno %d), want 604", le.Uint16(b[4:])&07777, errno)
+	}
+}
+
+// fchmod_extended of another's FIFO that gives only the user it already has, no mode, is let be
+// and takes the set-ID bits off, there and once it is unlinked, as measured of chmodx_np and
+// fchmodx_np by a user of root's file and FIFO on macOS 27.2; and the FIFO's access list, flags
+// and all, is what fstat_extended says of it once it is unlinked.
+func TestFIFOChmodExtendedOwnerKept(t *testing.T) {
+	_, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const path = "/var/mobile/test/fifo"
+	if r := p.doMkfifo(path, 0600); r != 0 {
+		t.Fatalf("mkfifo %d", r)
+	}
+	n := p.doOpen(path, 2, 0)
+	if n < 0 {
+		t.Fatalf("open %d", n)
+	}
+	f := p.fds[uint64(n)].(*pipeFD)
+	none := uint64(kauthUIDNone)
+	mode := func() uint16 {
+		b, errno := p.fstatOf(uint64(n))
+		if errno != 0 {
+			t.Fatalf("fstat %d", errno)
+		}
+		return le.Uint16(b[4:]) & 07777
+	}
+	list := &acl{flags: 1 << 20, entries: [][]byte{ace(groupPrefix, wellKnownEverybody, acePermit, rightReadData)}}
+	p.m.setACL(f.pipe.named, list)
+	for _, unlinked := range []bool{false, true} {
+		p.uid = 0
+		if unlinked && p.doUnlink(path, false) != 0 {
+			t.Fatal("unlink")
+		}
+		if r := p.fifoChmodExtended(f, []uint64{uint64(n), none, none, 06666}, extended{}); r != 0 || mode() != 06666 {
+			t.Fatalf("unlinked %v: root's set-ID mode: %d, mode %o", unlinked, r, mode())
+		}
+		if !unlinked {
+			p.m.own(f.pipe.named, Owner{7, 8})
+		} else {
+			le.PutUint32(f.pipe.detached[16:], 7)
+		}
+		p.uid = p.m.user.uid
+		if r := p.fifoChmodExtended(f, []uint64{uint64(n), 7, none, uint64(^uint32(0))}, extended{}); r != 0 || mode() != 0666 {
+			t.Errorf("unlinked %v: another's owner given by a user: %d, mode %o, want 0 and 666", unlinked, r, mode())
+		}
+	}
+	if got, want := p.fdFilesec(uint64(n))(), filesecOf(list); string(got) != string(want) {
+		t.Errorf("unlinked FIFO's security record %x, want %x", got, want)
 	}
 }

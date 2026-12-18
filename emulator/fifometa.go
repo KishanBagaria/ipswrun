@@ -82,6 +82,18 @@ func (p *Process) fifoAlias(q *pipe) string {
 	return ""
 }
 
+// fifoACL is the access list of the named pipe a FIFO's descriptor is open on, by its name or
+// once it has none.
+func (p *Process) fifoACL(q *pipe) *acl {
+	switch {
+	case len(q.detached) == 144:
+		return q.detachedACL
+	case p.m.fifoPipes[q.named] == q:
+		return p.m.acls[q.named]
+	}
+	return nil
+}
+
 func (p *Process) fifoStat(f *pipeFD) ([]byte, int64) {
 	q := f.pipe
 	if len(q.detached) == 144 {
@@ -101,11 +113,7 @@ func (p *Process) fifoChmod(f *pipeFD, mode uint16) int64 {
 	mode &= 0o1777 // no set-ID bits on a FIFO (fifometa.c)
 	q := f.pipe
 	if len(q.detached) == 144 {
-		var list *acl
-		if len(q.detachedEntries) != 0 {
-			list = &acl{entries: q.detachedEntries}
-		}
-		if errno := p.mayChangeModeOf(Owner{le.Uint32(q.detached[16:]), le.Uint32(q.detached[20:])}, list); errno != 0 {
+		if errno := p.mayChangeModeOf(Owner{le.Uint32(q.detached[16:]), le.Uint32(q.detached[20:])}, p.fifoACL(q)); errno != 0 {
 			return errno
 		}
 		le.PutUint16(q.detached[4:], syscall.S_IFIFO|mode)
@@ -120,6 +128,38 @@ func (p *Process) fifoChmod(f *pipeFD, mode uint16) int64 {
 		return errno
 	}
 	return p.chmodAt(t, fileMode(uint64(mode)), true)
+}
+
+// fifoChmodExtended is fchmod_extended of a FIFO's descriptor, which the kernel does of the vnode
+// it is open on as of a file's: its mode, set-ID bits and all, its list and its owner, by its
+// name or once it has none, as measured of fchmodx_np on macOS 27.2 (tests/kernel/io/fifomodex.c).
+func (p *Process) fifoChmodExtended(f *pipeFD, a []uint64, change extended) int64 {
+	q := f.pipe
+	b := q.detached
+	if len(b) != 144 {
+		t, errno := p.fifoTarget(q)
+		if errno != 0 {
+			return errno
+		}
+		return p.chmodExtendedAt(t.path, true, a, change)
+	}
+	owner := Owner{le.Uint32(b[16:]), le.Uint32(b[20:])}
+	if errno := p.extendedRefusedOf(owner, p.fifoACL(q), a, change); errno != 0 {
+		return errno
+	}
+	if mode := uint32(a[3]); mode != ^uint32(0) {
+		le.PutUint16(b[4:], syscall.S_IFIFO|uint16(mode&0o7777))
+	} else if ownerGiven(a) {
+		le.PutUint16(b[4:], le.Uint16(b[4:])&^0o6000)
+	}
+	next := extendedOwnerOf(owner, a)
+	le.PutUint32(b[16:], next.UID)
+	le.PutUint32(b[20:], next.GID)
+	if change.list != nil || change.remove {
+		q.detachedACL = change.list
+	}
+	q.fifoChanged()
+	return 0
 }
 
 func (p *Process) fifoChown(f *pipeFD, uid, gid uint32) int64 {
@@ -153,10 +193,7 @@ func (p *Process) fifoXattrs(q *pipe, options uint64, want uint16) (xattrTarget,
 		return xattrTarget{}, -eINVAL
 	}
 	if b := q.detached; len(b) == 144 {
-		info := fileInfo{mode: le.Uint16(b[4:]), owner: &Owner{le.Uint32(b[16:]), le.Uint32(b[20:])}}
-		if len(q.detachedEntries) != 0 {
-			info.acl = &acl{entries: q.detachedEntries}
-		}
+		info := fileInfo{mode: le.Uint16(b[4:]), owner: &Owner{le.Uint32(b[16:]), le.Uint32(b[20:])}, acl: p.fifoACL(q)}
 		if !p.permits(info, want) {
 			return xattrTarget{}, -eACCES
 		}

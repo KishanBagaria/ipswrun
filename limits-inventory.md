@@ -1344,8 +1344,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.chflags` | `unimplemented` | chflags to %#x of a file that is restricted or in a data vault, by a user, which was not measured |
 | `Process.chflags` | `unimplemented` | chflags to %#x, flags the kernel acts on |
 | `Process.chflags` | `unimplemented` | chflags to %#x, of a file that says how it is compressed |
-| `Process.extendedRefused` | `unimplemented` | a security record that says it has no list, given for a file that has one |
-| `Process.extendedRefused` | `unimplemented` | root giving a file to the user or group that is all ones |
+| `Process.extendedRefusedOf` | `unimplemented` | a security record that says it has no list, given for a file that has one |
+| `Process.extendedRefusedOf` | `unimplemented` | root giving a file to the user or group that is all ones |
 | `Process.metadataAt` | `unimplemented` | changing a standard descriptor symlink itself |
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
 | `Process.setVolumeName` | `unimplemented` | setattrlist of a volume's name by someone other than root: not measured |

@@ -430,9 +430,9 @@ type snapPipe struct {
 	Mode    uint16
 	Path    string
 
-	Detached        []byte
-	DetachedAttrs   map[string][]byte
-	DetachedEntries [][]byte
+	Detached      []byte
+	DetachedAttrs map[string][]byte
+	DetachedACL   *snapACL
 }
 
 type snapSocketPair struct {
@@ -2507,11 +2507,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			continue
 		}
 		nhf, loc := e.locOf(hf)
-		acopy := &snapACL{Flags: a.flags, Entries: make([][]byte, len(a.entries))}
-		for i, ent := range a.entries {
-			acopy.Entries[i] = slices.Clone(ent)
-		}
-		sm.ACLs = append(sm.ACLs, snapHostFileKV[*snapACL]{ID: nhf, Loc: loc, Val: acopy})
+		sm.ACLs = append(sm.ACLs, snapHostFileKV[*snapACL]{ID: nhf, Loc: loc, Val: toSnapACL(a)})
 	}
 	for hf, rls := range m.ranges {
 		nhf, loc := e.locOf(hf)
@@ -3968,10 +3964,26 @@ func (e *snapEncoder) encodeStatuses() []snapStatus {
 	return out
 }
 
-func cloneACLEntries(in [][]byte) [][]byte {
-	out := slices.Clone(in)
-	for i := range out {
-		out[i] = slices.Clone(in[i])
+// toSnapACL is a copy of an access list as a snapshot keeps it, or nil of none.
+func toSnapACL(a *acl) *snapACL {
+	if a == nil {
+		return nil
+	}
+	out := &snapACL{Flags: a.flags, Entries: make([][]byte, len(a.entries))}
+	for i, ent := range a.entries {
+		out.Entries[i] = slices.Clone(ent)
+	}
+	return out
+}
+
+// acl is a copy of the access list a snapshot kept, or nil of none.
+func (s *snapACL) acl() *acl {
+	if s == nil {
+		return nil
+	}
+	out := &acl{flags: s.Flags, entries: make([][]byte, len(s.Entries))}
+	for i, ent := range s.Entries {
+		out.entries[i] = slices.Clone(ent)
 	}
 	return out
 }
@@ -3984,10 +3996,10 @@ func (e *snapEncoder) encodePipes() []snapPipe {
 			Owner: pp.owner, Async: pp.async,
 			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Alloc: pp.alloc, Readers: pp.readers, Writers: pp.writers,
 			MadeNs: e.relTime(pp.made), WritNs: e.relTime(pp.written), ReadNs: e.relTime(pp.read), Changes: pp.changes,
-			Detached:        slices.Clone(pp.detached),
-			DetachedAttrs:   cloneValues(pp.detachedAttrs, slices.Clone[[]byte]),
-			DetachedEntries: cloneACLEntries(pp.detachedEntries),
-			FIFO:            pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
+			Detached:      slices.Clone(pp.detached),
+			DetachedAttrs: cloneValues(pp.detachedAttrs, slices.Clone[[]byte]),
+			DetachedACL:   toSnapACL(pp.detachedACL),
+			FIFO:          pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
 		}
 	}
 	return out
@@ -4915,10 +4927,10 @@ func (d *snapDecoder) decode() error {
 			owner: sp.Owner, async: sp.Async,
 			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, alloc: sp.Alloc, readers: sp.Readers, writers: sp.Writers,
 			made: d.absTime(sp.MadeNs), written: d.absTime(sp.WritNs), read: d.absTime(sp.ReadNs), changes: sp.Changes,
-			detached:        slices.Clone(sp.Detached),
-			detachedAttrs:   cloneValues(sp.DetachedAttrs, slices.Clone[[]byte]),
-			detachedEntries: cloneACLEntries(sp.DetachedEntries),
-			fifo:            sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
+			detached:      slices.Clone(sp.Detached),
+			detachedAttrs: cloneValues(sp.DetachedAttrs, slices.Clone[[]byte]),
+			detachedACL:   sp.DetachedACL.acl(),
+			fifo:          sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
 		}
 	}
 	for _, pr := range sm.SockPairs {
@@ -5501,11 +5513,7 @@ func (d *snapDecoder) decode() error {
 	m.packageExts = sm.PackageExts
 	for _, kv := range sm.ACLs {
 		if kv.Val != nil {
-			acopy := &acl{flags: kv.Val.Flags, entries: make([][]byte, len(kv.Val.Entries))}
-			for i, ent := range kv.Val.Entries {
-				acopy.entries[i] = slices.Clone(ent)
-			}
-			m.acls[d.remapHF(kv.ID, kv.Loc)] = acopy
+			m.acls[d.remapHF(kv.ID, kv.Loc)] = kv.Val.acl()
 		}
 	}
 	for _, kv := range sm.Ranges {

@@ -521,7 +521,7 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	p.mounts = opened
 
 	// Metadata queries (stat/lstat, getdirentries64, getattrlist with ATTR_CMN_FNDRINFO,
-	// access, readlink, fileAt, statfs) on the directory and its large children must succeed with zero reads.
+	// access, readlink, changeableMeta, statfs) on the directory and its large children must succeed with zero reads.
 	if _, info, errno := p.describePath("stat", "/Library/Resources/big1.icns", true); errno != 0 || info.size != bigSize || info.mode&0o777 != 0o644 {
 		t.Fatalf("stat big1.icns: errno=%d size=%d mode=%#o", errno, info.size, info.mode)
 	}
@@ -531,8 +531,8 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	if errno := p.doAccess("/Library/Resources/big1.icns"); errno != 0 {
 		t.Fatalf("access big1.icns: errno=%d", errno)
 	}
-	if _, ok := p.fileAt("/Library/Resources/big1.icns", true); !ok {
-		t.Fatalf("fileAt big1.icns: not found")
+	if _, _, errno := p.changeableMeta("/Library/Resources/big1.icns", true); errno != 0 {
+		t.Fatalf("changeableMeta big1.icns: %d", errno)
 	}
 	if target, isLink := p.readLinkGuest("/Library/Resources/big1.icns"); isLink || target != "" {
 		t.Fatalf("readLinkGuest big1.icns = (%q, %v), want (\"\", false)", target, isLink)

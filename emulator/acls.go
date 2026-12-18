@@ -121,8 +121,16 @@ func (m *Machine) setNewACL(id hostFile, list *acl) {
 // none if not. The identifiers of its owner and group are none, as the source has them for a
 // file system that keeps none.
 func (m *Machine) filesec(id hostFile, known bool) []byte {
+	if !known {
+		return filesecOf(nil)
+	}
+	return filesecOf(m.acls[id])
+}
+
+// filesecOf is the security record of a file that has list, or none.
+func filesecOf(list *acl) []byte {
 	head := append(le32(filesecMagic), make([]byte, 32)...)
-	if list := m.acls[id]; known && list != nil {
+	if list != nil {
 		return append(head, list.bytes()...)
 	}
 	return append(head, le32(filesecNoACL, 0)...)
