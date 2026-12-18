@@ -9,10 +9,10 @@ import (
 // The network's host answers a DHCP discover and an ARP request for its address as the VM's
 // host answered a probe's (macOS 27.2): the reply's addresses, lengths, flags and options, but
 // for the address offered (the VM's was .3 of its host's leases), the packet's identification
-// and checksums, and the server's name, which the host here leaves out.
+// and checksums, and the server's name, which is the host's.
 func TestWireDHCPAndARP(t *testing.T) {
 	var got [][]byte
-	w := &wire{host: []byte{0x62, 0x3e, 0x5f, 0x54, 0x79, 0x64}, deliver: func(f []byte) { got = append(got, f) }}
+	w := &wire{host: []byte{0x62, 0x3e, 0x5f, 0x54, 0x79, 0x64}, name: "host.local", deliver: func(f []byte) { got = append(got, f) }}
 	unhex := func(s string) []byte {
 		b, err := hex.DecodeString(s)
 		if err != nil {
@@ -40,7 +40,7 @@ func TestWireDHCPAndARP(t *testing.T) {
 	if !bytes.Equal(r[:86], want) {
 		t.Fatalf("offer\n%x\nwant\n%x", r[:86], want)
 	}
-	if opts := unhex("638253633501023604c0a84001330400000e100104ffffff000304c0a840010604c0a84001ff"); !bytes.Equal(r[42+236:42+236+len(opts)], opts) || len(bytes.Trim(r[42+236+len(opts):], "\x00")) != 0 || len(bytes.Trim(r[42+44:42+236], "\x00")) != 0 {
+	if opts := unhex("638253633501023604c0a84001330400000e100104ffffff000304c0a840010604c0a84001ff"); !bytes.Equal(r[42+236:42+236+len(opts)], opts) || len(bytes.Trim(r[42+236+len(opts):], "\x00")) != 0 || string(bytes.Trim(r[42+44:42+236], "\x00")) != w.name {
 		t.Fatalf("offer's options %x", r[42+236:])
 	}
 	// An ARP request for the host's address; and one for another, which nobody answers.

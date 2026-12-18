@@ -1,6 +1,9 @@
 package emulator
 
-import "slices"
+import (
+	"os"
+	"slices"
+)
 
 // The wire: the network a virtual Mac's card is attached to, as Virtualization's NAT attachment
 // makes it (vmnet's shared network): the VM's host at 192.168.64.1, which is the network's
@@ -11,6 +14,7 @@ type wire struct {
 	card    *virtioNet
 	deliver func(frame []byte) // a frame to the machine, by the card
 	host    []byte             // the host's address on the network (its bridge's), made up as Virtualization's is
+	name    string             // the host's name, which its DHCP server gives as its own (sname)
 	ipID    uint16             // the identification of the host's next IPv4 packet
 	// The address the host's DHCP server has for the machine: none until it is first asked,
 	// and whether it is the machine's now (leased) or only offered.
@@ -27,7 +31,8 @@ var (
 )
 
 func newWire(card *virtioNet) *wire {
-	return &wire{card: card, deliver: card.deliver, host: newLocalMAC()}
+	name, _ := os.Hostname()
+	return &wire{card: card, deliver: card.deliver, host: newLocalMAC(), name: name}
 }
 
 // fromMachine is a frame the machine sent.
@@ -116,7 +121,7 @@ func (w *wire) ip4(f []byte) bool {
 // for it, with the options the VM measured, in its order; a release lets it go. What it says
 // to another request is not modelled.
 //
-// limit(divergence): the host leaves out the server's name (sname, the host's own name, as the VM measured) here
+// limit(unmeasured): the server's name (sname) is the host's (gethostname), as the VM's was its host's (macOS 27.3): that host's LocalHostName with .local is the same, so which of the two the VM host's server takes was not told apart
 // limit(unmeasured): the address offered is the network's first (192.168.64.2); the host's is the first its own leases (/var/db/dhcpd_leases) leave free, which are not known here
 // limit(unmeasured): a reply goes to all where the request asked for one (the broadcast flag) and to the machine's address and hardware address where it did not, from RFC 2131; only the first was measured
 func (w *wire) dhcp(from, ip, d []byte) bool {
@@ -180,6 +185,7 @@ func (w *wire) dhcpReply(req []byte, kind byte, ciaddr [4]byte) {
 	copy(d[16:20], w.lease[:])
 	copy(d[20:24], wireHost[:])
 	copy(d[28:44], req[28:44]) // chaddr
+	copy(d[44:107], w.name)    // sname, ending in a nothing
 	d = append(d, 0x63, 0x82, 0x53, 0x63, 53, 1, kind, 54, 4)
 	d = append(d, wireHost[:]...)
 	d = append(append(d, 51, 4), be32(wireLease)...)
