@@ -533,6 +533,7 @@ type snapICMP struct {
 	Proto     byte  // 0 of a datagram socket is of a snapshot from before it was kept: ICMP's or ICMPv6's
 	CksumAt   int32 // IPV6_CHECKSUM's place and one, so that none is 0
 	Flow      uint32
+	NoDefunct bool
 }
 
 type snapUDP struct {
@@ -1773,6 +1774,10 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 	}
 	if m.utilStore != nil && m.kext == nil {
 		return nil, errors.New("cannot snapshot a machine whose device storage is open and whose kexts are not")
+	}
+	if m.hasCard() {
+		// limit(snapshot): a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved
+		return nil, errors.New("cannot snapshot a machine with a network card")
 	}
 	if len(m.extensions) != 0 {
 		// limit(snapshot): a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved
@@ -3099,7 +3104,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Six: pr.six, Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
 			Bound: pr.bound, Local: slices.Clone(pr.local), Connected: pr.connected, Distant: slices.Clone(pr.distant),
 			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, PGID: pr.pgid,
-			Raw: pr.raw, Proto: pr.proto, CksumAt: pr.cksum + 1, Flow: pr.flow,
+			Raw: pr.raw, Proto: pr.proto, CksumAt: pr.cksum + 1, Flow: pr.flow, NoDefunct: pr.noDefunct,
 		}
 	case *kernControl:
 		ss.ProtoKind = "kernControl"
@@ -5982,7 +5987,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				six: ic.Six, sends: ic.Sends, takes: ic.Takes, gives: ic.Gives,
 				bound: ic.Bound, local: slices.Clone(ic.Local), connected: ic.Connected, distant: slices.Clone(ic.Distant),
 				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, pgid: ic.PGID,
-				raw: ic.Raw, proto: ic.Proto, cksum: ic.CksumAt - 1, flow: ic.Flow,
+				raw: ic.Raw, proto: ic.Proto, cksum: ic.CksumAt - 1, flow: ic.Flow, noDefunct: ic.NoDefunct,
 			}
 			if pr := s.proto.(*icmp); !ic.Raw && ic.Proto == 0 { // of a snapshot from before raw sockets
 				pr.proto = protoICMP

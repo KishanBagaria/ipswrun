@@ -198,6 +198,7 @@ type kextHost struct {
 	ifnets            map[uint64]*kextIfnet   // the network interfaces made for kexts (kext_ifnet.go)
 	ifnetNames        map[*kextIfnet]uint64   // where each one's name is
 	ifnetStarts       []uint64                // those whose drivers asked to be told to start
+	ifmas             map[uint64]*cardGroup   // the multicast groups the drivers were listed (kext_ifnet.go)
 	devfsNodes        []*devfsNode            // the nodes the kernel's drivers made in its devfs (kext_devfs.go)
 	devfsMakings      map[uint64]devfsMaking  // devfs_make_node calls not yet returned, by their stack
 	devfsMade         uint64                  // where devfs_make_node returns to (kpiDevfsMadeNode)

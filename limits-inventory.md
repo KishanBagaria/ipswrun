@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 840 sites across 141 files |
-| Structured `// limit(...)` annotations | 388 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 843 sites across 142 files |
+| Structured `// limit(...)` annotations | 393 |
 | Source-comment epistemic caveats | 175 (75 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -77,13 +77,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 9 | stopKind |
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
-| [`emulator/avp_net.go`](emulator/avp_net.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
-| [`emulator/cardnet.go`](emulator/cardnet.go) | 6 | unimplemented |
+| [`emulator/cardnet.go`](emulator/cardnet.go) | 5 | unimplemented |
+| [`emulator/cardnet6.go`](emulator/cardnet6.go) | 4 | unimplemented |
 | [`emulator/cardroute.go`](emulator/cardroute.go) | 3 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
@@ -203,6 +203,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
+| [`emulator/wire.go`](emulator/wire.go) | 1 | stopKind |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
 | [`rangefs/image.go`](rangefs/image.go) | 1 | unsupported |
@@ -364,15 +365,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/avp_net.go</code> (1)</summary>
-
-| Function | Kind | Message |
-| --- | --- | --- |
-| `virtioNet.notified` | `stopKind` | the machine sends a frame of %d bytes (%x...), and the network's side of the wire is not modelled |
-
-</details>
-
-<details>
 <summary><code>emulator/avp_pcie.go</code> (17)</summary>
 
 | Function | Kind | Message |
@@ -495,7 +487,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/cardnet.go</code> (6)</summary>
+<summary><code>emulator/cardnet.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -503,8 +495,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.cardIoctl` | `unimplemented` | an ioctl of the card's interface that is not modelled |
 | `Process.cardIoctl` | `unimplemented` | how many routes hold the card's interface (SIOCGIFGETRTREFCNT), which the routes here do not count |
 | `Process.cardIoctl` | `unimplemented` | the functional type of an interface that is not a plain Ethernet |
-| `Process.cardIoctl6` | `unimplemented` | a link-local address made for the card's interface (SIOCLL_START: in6_ifattach_linklocal and its duplicate address detection), which is not modelled |
 | `Process.cardIoctl6` | `unimplemented` | an ioctl of the newer domain of the card's interface that is not modelled |
+
+</details>
+
+<details>
+<summary><code>emulator/cardnet6.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.llStart` | `unimplemented` | a link-local address given by its asker (SIOCLL_START of an address) |
+| `Machine.llStart` | `unimplemented` | a link-local address of an interface whose hardware address gives no identifier |
+| `Process.cardRawSend6` | `unimplemented` | a raw packet larger than the card's MTU, which the kernel would fragment |
+| `Process.cardRawSend6` | `unimplemented` | a raw packet to a neighbour on the card's link, whose hardware address would be found by neighbour discovery |
 
 </details>
 
@@ -875,10 +878,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Machine.received` | `stopKind` | kext %s%d receives a frame of %d bytes (%x...), and nothing on the machine takes frames |
 | `kextHost.ifnetAt` | `stopKind` | kext %s of %#x, which is not an interface the host made |
+| `kpiIfmaddrAddress` | `stopKind` | kext ifmaddr_address of %#x, which is not a group the host made |
 | `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of a native Skywalk interface (%s%d), which is not modelled |
 | `kpiIfnetAllocateExtended` | `stopKind` | kext ifnet_allocate_extended of an interface that is polled for what it receives (%s%d), which is not modelled |
 | `kpiIfnetDetach` | `stopKind` | kext ifnet_detach of %s%d, which is not modelled |
-| `kpiIfnetFreeMulticastList` | `stopKind` | kext ifnet_free_multicast_list of a list with groups in it, which the host never makes |
 | `kpiIfnetIoctl` | `stopKind` | kext ifnet_ioctl %#x of %s for the protocol %d, whose ioctls are not modelled |
 
 </details>
@@ -2135,6 +2138,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/wire.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `wire.fromMachine` | `stopKind` | the machine sends a frame (%x...) that the network's side does not take as modelled |
+
+</details>
+
+<details>
 <summary><code>emulator/workintervals.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -2296,9 +2308,12 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
-| `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | attaching the newer domain does not set up the interface's neighbour discovery or join its groups |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the interface does not join the all-hosts group (224.0.0.1) when given an address, nor tell the driver or ARP of it (ifnet_ioctl of SIOCSIFADDR by PF_INET) |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | what the card's interface has sent and received is not counted, and its queue's length and drops are said as none |
+| `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | a group joined is reported once (an MLDv2 state change of one record, as the first measured), not again as MLD's robustness has it, nor merged with others into one report; a group left is not reported |
+| `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | a packet to a group the machine itself listens to is not looped back to it, nor one to a neighbour's unicast address sent (no neighbour is resolved): the latter stops |
+| `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | groups that were reported are left at once when an address goes, where the kernel leaves them once MLD's timer has run (measured: about half a second later) |
+| `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | the secured (CGA) link-local address IPConfiguration makes where net.inet6.send.opmode says SEND is on, as on the VM, is not made: the sysctl is not there, so it asks for the plain one |
 | `divergence` | [`emulator/cardroute.go`](emulator/cardroute.go) | no route is cloned for a neighbour (an ARP entry): a lookup that would clone one stops |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
@@ -2316,7 +2331,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | of the kernel's device nodes the guest's /dev has those of disks alone; the others the kernel makes (console, klog, oslog and the drivers' own) are not there, and /dev/null, zero, random, urandom, tty and the terminals are answered by the host |
-| `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | an interface is in no multicast group, nothing on the machine joining one through it |
 | `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | an interface is numbered after the loopback, the interfaces a Mac's kernel makes of itself at start (gif0, stf0 and the like) not being there, where a virtual Mac's card is the interface 5 |
 | `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | the kernel's netif and flowswitch (Skywalk) are not put on an interface, so ifconfig -v shows neither |
 | `divergence` | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | what an interface has sent and received is not counted |
@@ -2343,6 +2357,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
+| `divergence` | [`emulator/wire.go`](emulator/wire.go) | the VM host's network advertises a prefix of its own (fdb2:… on the VM measured, the host's, by router advertisement), which is not known here: no router advertisement is sent, so the machine has no address of the newer domain but its link-local one |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | The memoryinfo entitlement check on release iOS follows XNU's mach_memory_info_security_check. |
@@ -2357,6 +2372,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
+| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
@@ -2432,6 +2448,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ICMP FIONREAD follows XNU sb_cc, including sender addresses and control bytes. Native loopback echo replies were unavailable. |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ip6_raw_ctloutput, from xnu's source (only root can set it): any even |
+| `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | of a raw or ICMP socket it is taken to be as measured of a UDP one, sosetopt having one case for all |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/jobenv.go`](emulator/jobenv.go) | a job of a user the local directory has no record of (the run's own, when there is no data volume) is given the run's home and temporary folder. |

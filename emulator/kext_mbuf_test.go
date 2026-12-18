@@ -127,6 +127,41 @@ func TestKextMbufsAndInterfaces(t *testing.T) {
 		}
 		k.ifnetStarts = nil
 		call(kpiMbufFreem, pkt)
+		// ifnet_dequeue_multi: as many as asked, linked, how many and their bytes.
+		var pkts []uint64
+		for range 3 {
+			call(kpiMbufGetHdr, 1, 1, out)
+			pkts = append(pkts, k.u64(out))
+			k.mbufs[k.u64(out)].pktLen = 10
+			call(kpiIfnetEnqueue, ifp, k.u64(out))
+		}
+		head, tail, cnt, n := out+8, out+16, out+24, out+28
+		if err := call(kpiIfnetDequeueMulti, ifp, 2, head, tail, cnt, n); err != 0 || k.u64(head) != pkts[0] || k.u64(tail) != pkts[1] ||
+			k.mbufs[pkts[0]].nextpkt != pkts[1] || k.mbufs[pkts[1]].nextpkt != 0 || k.u32(cnt) != 2 || k.u32(n) != 20 || len(i.sndq) != 1 {
+			t.Errorf("ifnet_dequeue_multi = %d: head %#x tail %#x count %d bytes %d, left %d", err, k.u64(head), k.u64(tail), k.u32(cnt), k.u32(n), len(i.sndq))
+		}
+		call(kpiIfnetDequeueMulti, ifp, 2, head, 0, 0, 0)
+		if err := call(kpiIfnetDequeueMulti, ifp, 2, head, 0, cnt, 0); err != eAGAIN || k.u64(head) != 0 || k.u32(cnt) != 0 {
+			t.Errorf("ifnet_dequeue_multi of nothing = %d, head %#x", err, k.u64(head))
+		}
+		for _, m := range pkts {
+			call(kpiMbufFreem, m)
+		}
+		k.ifnetStarts = nil
+		// The groups it listens to, as its driver reads them.
+		i.groups = []*cardGroup{{addr: []byte{0xff, 2, 15: 1}, refs: 1}, {addr: []byte{0x33, 0x33, 0, 0, 0, 1}, refs: 1}}
+		if err := call(kpiIfnetGetMulticastList, ifp, out); err != 0 {
+			t.Fatalf("ifnet_get_multicast_list = %d", err)
+		}
+		list := k.u64(out)
+		sa := page + 0x500
+		if err := call(kpiIfmaddrAddress, k.u64(list+8), sa, 20); err != 0 || !bytes.Equal(k.read(sa, 14), []byte{20, 18, 0, 0, 0, 0, 6, 0, 0x33, 0x33, 0, 0, 0, 1}) || k.u64(list+16) != 0 {
+			t.Errorf("ifmaddr_address of the link's group = %d, % x", err, k.read(sa, 20))
+		}
+		if err := call(kpiIfmaddrAddress, k.u64(list), sa, 16); err != eMSGSIZE {
+			t.Errorf("ifmaddr_address of a group of the newer domain into 16 bytes = %d", err)
+		}
+		call(kpiIfnetFreeMulticastList, list)
 		if err := call(kpiIfnetSetLladdr, ifp, sdl+8, 4); err != eINVAL {
 			t.Errorf("ifnet_set_lladdr of 4 bytes = %d", err)
 		}

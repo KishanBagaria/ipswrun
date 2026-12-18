@@ -55,6 +55,7 @@ type icmp struct {
 	proto     byte   // its protocol, which it sends and receives: ICMP's or ICMPv6's for a datagram socket, any for a raw one
 	cksum     int32  // IPV6_CHECKSUM: where the kernel puts a checksum in what it sends, or -1
 	flow      uint32 // its IPv6 flow label with 1<<31, once chosen
+	noDefunct bool   // SOF_NODEFUNCT, as of a datagram socket (udp.go)
 }
 
 func (p *Process) icmpSocket(six, raw bool, proto byte) int64 {
@@ -340,8 +341,9 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 	if s.cantSend {
 		return p.brokenPipe(f, flags&messageNoSignal != 0)
 	}
-	var hopsOverride, tclassOverride uint32
+	var hopsOverride, tclassOverride, pktIf uint32
 	var hasHops, hasTclass bool
+	var pktSrc []byte
 	for off := 0; off < len(beside); {
 		if len(beside)-off < besideHeader {
 			return -eINVAL
@@ -370,6 +372,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 			if ifidx != 0 && ifidx != 1 && ifidx != p.m.outsideIndex() {
 				return -eNXIO
 			}
+			pktIf, pktSrc = ifidx, cmsgData[:16]
 		case ic.six && level == levelSix && kind == 47: // IPV6_HOPLIMIT
 			if len(cmsgData) != 4 {
 				return -eINVAL
@@ -446,6 +449,8 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 			return -eHOSTUNREACH
 		case !loopback && !p.m.cfg.Network:
 			return -eNETUNREACH
+		case !loopback && ic.six && isLinkLocal6(dst[8:24]) && p.m.cardForScope(dst, pktIf) != nil:
+			return p.cardRawSend6(ic, p.m.cardForScope(dst, pktIf), pktSrc, [16]byte(dst[8:24]), class, hopsOverride, hasHops, data)
 		case !loopback:
 			p.icmpStops(s, "a send beyond the machine, where only root's sockets on the host could send", nil)
 			return -eNOSYS
@@ -659,6 +664,8 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 			return le32(ic.kept[[2]uint64{a[1], a[2]}]), 0, true
 		case optionDelegatedUUID:
 			return nil, -eNOPROTOOPT, true
+		case optionDefunct: // a socket of the Internet may be taken by default (socreate_internal)
+			return le32(uint32(truth(!ic.noDefunct))), 0, true
 		case optionSendTime, optionReceiveTime:
 			gives := ic.gives[truth(a[2] == optionReceiveTime)]
 			return append(le64(uint64(gives/time.Second)), le64(uint64(gives%time.Second/time.Microsecond))...), 0, true
@@ -741,6 +748,19 @@ func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	}
 	if !ic.six && a[1] == 0 && a[2] == 21 || ic.six && a[1] == levelSix && a[2] == 28 { // IP_IPSEC_POLICY, IPV6_IPSEC_POLICY
 		return p.ipsecPolicy(s, a)
+	}
+	if a[1] == levelSocket && a[2] == optionDefunct {
+		// SO_DEFUNCTOK (sosetopt), as of a datagram socket of the Internet (udp.go): it is the
+		// socket layer's, the same for every socket of the domain.
+		// limit(unmeasured): of a raw or ICMP socket it is taken to be as measured of a UDP one, sosetopt having one case for all
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if p.u32(a[3]) == 0 && p.uid != 0 {
+			return -ePERM
+		}
+		ic.noDefunct = p.u32(a[3]) == 0
+		return 0
 	}
 	if errno, ok := p.dgramCommonSetsockopt(ic.six, ic.kept, &ic.gives, a, func(what string, args []uint64) { p.icmpStops(s, what, args) }); ok {
 		return errno

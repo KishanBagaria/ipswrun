@@ -78,6 +78,9 @@ type kextIfnet struct {
 	metric    uint32          // if_metric
 	protocols map[uint32]bool // the families attached to it (proto_plumb)
 	in4       []cardAddr4     // its addresses of the Internet
+	in6       []cardAddr6     // its addresses of the newer domain (cardnet6.go)
+	addrSeq   int             // how many addresses it has been given, which orders them
+	groups    []*cardGroup    // the multicast groups it listens to, the last joined first
 	changed   time.Time       // when it last changed (if_lastchange), by the time of day
 }
 
@@ -456,11 +459,57 @@ func kpiIfnetDequeue(k *kextHost) {
 		return
 	}
 	if len(i.sndq) == 0 {
+		k.write(k.x(1), le64(0))
 		k.setX(0, eAGAIN)
 		return
 	}
 	k.write(k.x(1), le64(i.sndq[0]))
 	i.sndq = i.sndq[1:]
+	k.setX(0, 0)
+}
+
+// kpiIfnetDequeueMulti is ifnet_dequeue_multi(ifp, limit, &head, &tail, &count, &length): as
+// many as limit of the packets to be sent, linked as a list, how many and their bytes; EAGAIN
+// with none.
+func kpiIfnetDequeueMulti(k *kextHost) {
+	i := k.ifnetAt(k.x(0), "ifnet_dequeue_multi")
+	limit, headp, tailp, cntp, lenp := k.x(1)&0xFFFFFFFF, k.x(2), k.x(3), k.x(4), k.x(5)
+	switch {
+	case headp == 0 || limit < 1:
+		k.setX(0, eINVAL)
+		return
+	case i.start == 0:
+		k.setX(0, eNXIO)
+		return
+	}
+	n := min(uint64(len(i.sndq)), limit)
+	took := i.sndq[:n]
+	i.sndq = i.sndq[n:]
+	var head, tail, bytes uint64
+	for _, m := range took {
+		if tail != 0 {
+			k.mbufs[tail].nextpkt = m
+		} else {
+			head = m
+		}
+		tail = m
+		k.mbufs[m].nextpkt = 0
+		bytes += k.mbufs[m].pktLen
+	}
+	k.write(headp, le64(head))
+	if tailp != 0 {
+		k.write(tailp, le64(tail))
+	}
+	if cntp != 0 {
+		k.write(cntp, le32(uint32(n)))
+	}
+	if lenp != 0 {
+		k.write(lenp, le32(uint32(bytes)))
+	}
+	if n == 0 {
+		k.setX(0, eAGAIN)
+		return
+	}
 	k.setX(0, 0)
 }
 
@@ -524,27 +573,60 @@ func kpiIfnetStatIncrementOut(k *kextHost) {
 	k.setX(0, 0)
 }
 
-// kpiIfnetGetMulticastList is ifnet_get_multicast_list(ifp, &list): the groups it is to take,
-// a list ended by NULL.
-// limit(divergence): an interface is in no multicast group, nothing on the machine joining one through it
+// kpiIfnetGetMulticastList is ifnet_get_multicast_list(ifp, &list): the groups it listens to
+// (cardnet6.go), those of the network and those of the link, as the kernel keeps them, a list
+// ended by NULL. A group is an address nothing is mapped at, which ifmaddr_address reads.
 func kpiIfnetGetMulticastList(k *kextHost) {
-	k.ifnetAt(k.x(0), "ifnet_get_multicast_list")
+	i := k.ifnetAt(k.x(0), "ifnet_get_multicast_list")
 	if k.x(1) == 0 {
 		k.setX(0, eINVAL)
 		return
 	}
-	list := k.mallocZero(8)
+	list := k.mallocZero(8 * uint64(len(i.groups)+1))
+	for n, g := range i.groups {
+		if g.handle == 0 {
+			if k.ifmas == nil {
+				k.ifmas = map[uint64]*cardGroup{}
+			}
+			g.handle = kextIfmaBase + uint64(len(k.ifmas)+1)<<8
+			g.ifp = i
+			k.ifmas[g.handle] = g
+		}
+		k.write(list+8*uint64(n), le64(g.handle))
+	}
 	k.write(k.x(1), le64(list))
 	k.setX(0, 0)
 }
 
 func kpiIfnetFreeMulticastList(k *kextHost) {
 	if list := k.x(0); list != 0 {
-		if k.u64(list) != 0 {
-			stopKind(StopUnimplemented, "kext ifnet_free_multicast_list of a list with groups in it, which the host never makes\n%s", k.backtrace())
-		}
 		k.free(list)
 	}
+}
+
+const kextIfmaBase uint64 = 0x0000_0055_0000_0000
+
+// kpiIfmaddrAddress is ifmaddr_address(ifma, out, size): the group's address, as much of it as
+// fits (EMSGSIZE where it does not all).
+func kpiIfmaddrAddress(k *kextHost) {
+	g, out, size := k.ifmas[k.x(0)], k.x(1), k.x(2)&0xFFFFFFFF
+	switch {
+	case k.x(0) == 0 || out == 0:
+		k.setX(0, eINVAL)
+		return
+	case g == nil:
+		stopKind(StopUnimplemented, "kext ifmaddr_address of %#x, which is not a group the host made\n%s", k.x(0), k.backtrace())
+	}
+	sa := linkGroup(g.addr)
+	if len(g.addr) == 16 {
+		sa = sockaddrIn6([16]byte(g.addr), g.ifp.index)
+	}
+	k.write(out, sa[:min(uint64(len(sa)), size)])
+	if uint64(len(sa)) > size {
+		k.setX(0, eMSGSIZE)
+		return
+	}
+	k.setX(0, 0)
 }
 
 // kpiIfnetIoctl is ifnet_ioctl(ifp, protocol, cmd, arg): the interface's driver's ioctl, there
@@ -612,9 +694,11 @@ func (k *kextHost) hookIfnets() {
 		"_ifnet_set_wake_flags": kpiIfnetSetWakeFlags, "_ifnet_get_wake_flags": kpiIfnetGetWakeFlags,
 		"_ifnet_set_rcvq_maxlen": kpiIfnetSetRcvqMaxlen, "_ifnet_set_poll_params": kpiIfnetSetPollParams,
 		"_bpfattach": kpiBpfAttach, "_ifnet_enqueue": kpiIfnetEnqueue, "_ifnet_dequeue": kpiIfnetDequeue,
-		"_ifnet_get_sndq_len": kpiIfnetGetSndqLen, "_ifnet_purge": kpiIfnetPurge, "_ifnet_start": kpiIfnetStart,
+		"_ifnet_dequeue_multi": kpiIfnetDequeueMulti,
+		"_ifnet_get_sndq_len":  kpiIfnetGetSndqLen, "_ifnet_purge": kpiIfnetPurge, "_ifnet_start": kpiIfnetStart,
 		"_ifnet_input_extended": kpiIfnetInputExtended, "_ifnet_stat_increment_out": kpiIfnetStatIncrementOut,
 		"_ifnet_get_multicast_list": kpiIfnetGetMulticastList, "_ifnet_free_multicast_list": kpiIfnetFreeMulticastList,
+		"_ifmaddr_address": kpiIfmaddrAddress,
 	} {
 		k.patchSymbol(name, h)
 	}

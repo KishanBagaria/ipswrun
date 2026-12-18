@@ -40,8 +40,17 @@ const (
 )
 
 type virtioNet struct {
-	v   *virtioPCI
-	mac []byte
+	v    *virtioPCI
+	mac  []byte
+	link *wire // the network on its other side
+}
+
+// wire is the network on the card's other side, made when it is first used.
+func (n *virtioNet) wire() *wire {
+	if n.link == nil {
+		n.link = newWire(n)
+	}
+	return n.link
 }
 
 // newNetworkCard is the network card on the bus, of that address.
@@ -66,18 +75,80 @@ func (n *virtioNet) fill() {
 	binary.LittleEndian.PutUint16(c[10:], virtioNetMTU)
 }
 
-// notified is the driver's notification of a queue: buffers for frames to come (the network's
-// side sends none yet), or frames to send.
+// notified is the driver's notification of a queue: buffers for frames to come, which wait
+// for the wire, or frames to send, each given to the wire and given back as used.
 func (n *virtioNet) notified(qi int) {
 	if qi != virtioNetTX {
 		return
 	}
 	v := n.v
 	q := &v.queues[qi]
-	if _, bufs, ok := v.take(q); ok {
-		frame := n.frame(bufs)
-		v.stop("the machine sends a frame of %d bytes (%x...), and the network's side of the wire is not modelled", len(frame), frame[:min(len(frame), 64)])
+	old := q.usedIdx
+	var frames [][]byte
+	for {
+		head, bufs, ok := v.take(q)
+		if !ok {
+			break
+		}
+		if bufs == nil {
+			v.needsReset()
+			return
+		}
+		frames = append(frames, n.frame(bufs))
+		if !v.put(q, head, 0) {
+			v.needsReset()
+			return
+		}
 	}
+	v.signal(qi, old)
+	for _, f := range frames {
+		if f != nil {
+			n.wire().fromMachine(f)
+		}
+	}
+}
+
+// deliver gives the machine a frame from the wire, in the next buffer the driver has made
+// ready for one, after a virtio_net_hdr that says nothing of it but that it is in one buffer;
+// with none ready, or one too small, the frame is lost, as the device's would be.
+func (n *virtioNet) deliver(frame []byte) {
+	v := n.v
+	q := &v.queues[virtioNetRX]
+	if !q.enabled || v.status&virtioDriverOK == 0 {
+		return
+	}
+	old := q.usedIdx
+	head, bufs, ok := v.take(q)
+	if !ok {
+		return
+	}
+	if bufs == nil {
+		v.needsReset()
+		return
+	}
+	hdr := make([]byte, virtioNetHdrLen)
+	hdr[10] = 1 // num_buffers
+	data := append(hdr, frame...)
+	written := 0
+	for _, b := range bufs {
+		if !b.write || written == len(data) {
+			continue
+		}
+		part := data[written:min(len(data), written+int(b.len))]
+		if v.f.h.k.dmaWrite(b.addr, part) != nil {
+			v.needsReset()
+			return
+		}
+		written += len(part)
+	}
+	if written < len(data) {
+		written = 0 // too small: given back empty
+	}
+	if !v.put(q, head, uint32(written)) {
+		v.needsReset()
+		return
+	}
+	v.signal(virtioNetRX, old)
 }
 
 // frame is what the driver gave to send: the frame after its virtio_net_hdr.

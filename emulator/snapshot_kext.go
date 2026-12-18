@@ -396,6 +396,8 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiBpfAttach":                     kpiBpfAttach,
 	"kpiIfnetEnqueue":                  kpiIfnetEnqueue,
 	"kpiIfnetDequeue":                  kpiIfnetDequeue,
+	"kpiIfnetDequeueMulti":             kpiIfnetDequeueMulti,
+	"kpiIfmaddrAddress":                kpiIfmaddrAddress,
 	"kpiIfnetGetSndqLen":               kpiIfnetGetSndqLen,
 	"kpiIfnetPurge":                    kpiIfnetPurge,
 	"kpiIfnetStart":                    kpiIfnetStart,

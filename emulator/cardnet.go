@@ -21,6 +21,7 @@ import "crypto/sha256"
 type cardAddr4 struct {
 	addr, mask, broad [4]byte
 	routed            bool // its route to its subnet is made (IFA_ROUTE)
+	seq               int  // when it was given, among the interface's addresses
 }
 
 func (a cardAddr4) subnet() [4]byte {
@@ -348,7 +349,8 @@ func (p *Process) cardIoctl6(i *kextIfnet, request uint32, at uint64) int64 {
 		}
 		return 0
 	case llStop6:
-		return 0 // no link-local address is on it, nor its prefix (in6ctl_llstop)
+		p.m.llStop(p, i)
+		return 0
 	case getNeighbours6:
 		// SIOCGIFINFO_IN6 (struct in6_ondireq): what nd6_ifattach made of it when the
 		// protocol was attached (EINVAL before), as the VM's en0 says it: the link's MTU
@@ -363,13 +365,26 @@ func (p *Process) cardIoctl6(i *kextIfnet, request uint32, at uint64) int64 {
 		p.write(at+16, append(le32(i.mtu, i.mtu, 30000, reachable, 1000, 0x201, 0), 64, 0, 0, 0))
 		return 0
 	case getAddressFlags6, getLifetime6:
-		return -eADDRNOTAVAIL // it has no address of the newer domain
+		// SIOCGIFAFLAG_IN6 and SIOCGIFALIFETIME_IN6 (struct in6_ifreq): the address's flags, or
+		// its lifetimes (struct in6_addrlifetime: when it expires and stops being preferred,
+		// none for one that does not, and how long it is valid and preferred), as measured
+		a := i.address6Asked(p.read(at+16, 28))
+		if a == nil {
+			return -eADDRNOTAVAIL
+		}
+		if request == getAddressFlags6 {
+			p.write(at+16, le32(a.flags))
+		} else {
+			p.write(at+16, append(make([]byte, 16), le32(a.vltime, a.pltime)...))
+		}
+		return 0
 	case llStart6:
-		p.unimplemented("a link-local address made for the card's interface (SIOCLL_START: in6_ifattach_linklocal and its duplicate address detection), which is not modelled", nil)
-		return -eNOSYS
+		return p.m.llStart(p, i, p.read(at, 128))
 	case protoAttach6:
 		return p.m.attachProtocol(p, i, pfInet6)
 	case protoDetach6:
+		// in6_purgeif, then proto_unplumb
+		p.m.purge6(p, i)
 		return p.m.detachProtocol(p, i, pfInet6)
 	}
 	p.unimplemented("an ioctl of the newer domain of the card's interface that is not modelled", []uint64{uint64(request)})
@@ -381,7 +396,6 @@ func (p *Process) cardIoctl6(i *kextIfnet, request uint32, at uint64) int64 {
 // the interface then has), and the interface brought up, its driver told and the event sockets
 // told so (dlil_handle_proto_attach: KEV_DL_SIFFLAGS), as measured of a feth interface; EEXIST
 // if it is.
-// limit(divergence): attaching the newer domain does not set up the interface's neighbour discovery or join its groups
 func (m *Machine) attachProtocol(p *Process, i *kextIfnet, family uint32) int64 {
 	if i.protocols[family] {
 		return -eEXIST
@@ -576,6 +590,9 @@ func (m *Machine) addAddress4(p *Process, i *kextIfnet, r []byte) int64 {
 	ia.routed = false
 	if !isNew {
 		i.in4 = i.in4[1:]
+	} else {
+		i.addrSeq++
+		ia.seq = i.addrSeq
 	}
 	i.in4 = append(i.in4, ia)
 	p.routeMessage(domainInternet, p.addressMessage(i, ia, rtmNewAddr, true))
@@ -721,12 +738,24 @@ func roundup4(n int) int {
 }
 
 // cardList is the card's interface in NET_RT_IFLIST or NET_RT_IFLIST2 of a family (0 for all).
+// Its addresses are in the order they were given, and the groups it listens to follow, in the
+// newer list.
 func (p *Process) cardList(i *kextIfnet, family int32, newer bool) []byte {
 	list := p.interfaceMessage(i, newer, true)
-	if family == 0 || family == domainInternet {
+	for seq := 1; seq <= i.addrSeq; seq++ {
 		for _, a := range i.in4 {
-			list = append(list, p.addressMessage(i, a, rtmNewAddr, false)...)
+			if a.seq == seq && (family == 0 || family == domainInternet) {
+				list = append(list, p.addressMessage(i, a, rtmNewAddr, false)...)
+			}
 		}
+		for _, a := range i.in6 {
+			if a.seq == seq && (family == 0 || family == pfInet6) {
+				list = append(list, p.cardList6(i, a)...)
+			}
+		}
+	}
+	if newer {
+		list = append(list, p.cardGroupList(i, family)...)
 	}
 	return list
 }
@@ -736,8 +765,17 @@ func (p *Process) cardConf(i *kextIfnet) [][]byte {
 	var name [16]byte
 	copy(name[:], i.String())
 	out := [][]byte{append(name[:], p.linkAddress(i)...)}
-	for _, a := range i.in4 {
-		out = append(out, append(name[:], sockaddrIn(a.addr)...))
+	for seq := 1; seq <= i.addrSeq; seq++ {
+		for _, a := range i.in4 {
+			if a.seq == seq {
+				out = append(out, append(name[:], sockaddrIn(a.addr)...))
+			}
+		}
+		for _, a := range i.in6 {
+			if a.seq == seq {
+				out = append(out, append(name[:], sockaddrIn6(a.addr, i.index)...))
+			}
+		}
 	}
 	return out
 }
