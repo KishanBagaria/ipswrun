@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 110 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 817 sites across 136 files |
 | Structured `// limit(...)` annotations | 360 |
-| Source-comment epistemic caveats | 177 (75 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 176 (75 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2620,7 +2620,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (69)</summary>
+<summary>Other unmeasured (68)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2666,7 +2666,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
-| [`emulator/ports.go`](emulator/ports.go) | A right to send once, which the trap takes, and anything else was not measured here. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |

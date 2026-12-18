@@ -26,23 +26,24 @@ var machNames = map[int64]string{
 
 // Kernel and message return codes.
 const (
-	kernInvalidAddress = 1
-	kernProtFailure    = 2
-	kernNoSpace        = 3
-	kernInvalidArg     = 4
-	kernFailure        = 5
-	kernMemoryError    = 10
-	kernAlreadyInSet   = 11
-	kernNotInSet       = 12
-	kernInvalidName    = 15
-	kernInvalidRight   = 17
-	kernInvalidValue   = 18
-	kernTerminated     = 37
-	kernNotSupported   = 46
-	sendInvalidDest    = 0x10000003
-	sendTooSmall       = 0x10000008
-	rcvTimedOut        = 0x10004003
-	bootstrapPort      = 0x707
+	kernInvalidAddress    = 1
+	kernProtFailure       = 2
+	kernNoSpace           = 3
+	kernInvalidArg        = 4
+	kernFailure           = 5
+	kernMemoryError       = 10
+	kernAlreadyInSet      = 11
+	kernNotInSet          = 12
+	kernInvalidName       = 15
+	kernInvalidRight      = 17
+	kernInvalidValue      = 18
+	kernInvalidCapability = 20
+	kernTerminated        = 37
+	kernNotSupported      = 46
+	sendInvalidDest       = 0x10000003
+	sendTooSmall          = 0x10000008
+	rcvTimedOut           = 0x10004003
+	bootstrapPort         = 0x707
 )
 
 var machHandlers map[string]handler

@@ -12,15 +12,24 @@ const (
 // right (not of a set), or one of the process's moved in, which the caller keeps. Any other
 // disposition is refused first, of a name or of none (MACH_SEND_INVALID_DEST). A null name is
 // none, and one the space does not have is refused as such (KERN_INVALID_NAME, as measured
-// natively on macOS 27.3).
+// natively on macOS 27.3). A dead name, or a dead name's right moved (which is given up), is a
+// dead port to be told on, which the request refuses before anything else
+// (KERN_INVALID_CAPABILITY, as measured natively on macOS 27.2, tests/kernel/mach/notifyrights.c).
 func (p *Process) notifyRight(target, disposition uint32) (*port, int64) {
+	r := p.names[target]
 	switch {
 	case disposition != makeSendOnce && disposition != moveSendOnce:
 		return nil, sendInvalidDest
 	case target == 0:
 		return nil, 0
-	case p.names[target] == nil:
+	case target == portDead:
+		return nil, kernInvalidCapability
+	case r == nil:
 		return nil, kernInvalidName
+	case disposition == moveSendOnce && !r.receive && r.port.dead && r.sends > 0:
+		r.sends--
+		p.forget(target)
+		return nil, kernInvalidCapability
 	case disposition == makeSendOnce:
 		to := p.owned(target)
 		if to == nil || to.set {
@@ -28,7 +37,7 @@ func (p *Process) notifyRight(target, disposition uint32) (*port, int64) {
 		}
 		to.onces++
 		return to, 0
-	case !p.names[target].once:
+	case !r.once:
 		return nil, kernInvalidRight
 	}
 	return p.takeIn(target, moveSendOnce).port, 0

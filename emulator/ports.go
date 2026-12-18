@@ -443,6 +443,12 @@ func destroy(q *port) {
 	queue := q.queue
 	q.queue = nil
 	q.unhold()
+	// The right to send once that a no-senders request holds is spent with the port, which its
+	// port is told (ipc_port_destroy; as measured, tests/kernel/mach/notifyrights.c).
+	if to := q.noSenders; to != nil {
+		q.noSenders = nil
+		notify(to, notifySendOnce, nil)
+	}
 	// Every right to send to it once is spent with it, and whoever asked is told that the name it
 	// has for the port is now dead: in the order of the names, for a run to repeat.
 	for _, other := range q.m.procs {
@@ -914,9 +920,10 @@ func (p *Process) requestPortNotification(name, id, sync uint32, to *port) (uint
 // libsystem asks when the trap refuses the right to be told with as no right to send once. The
 // kernel's routine takes only a right to send once: a right made, copied or moved to send, or a
 // receive right moved, is refused as of the wrong type (MIG_TYPE_ERROR) and given up with the
-// message, as measured natively (macOS 27.3), and one the sender does not have is refused at
-// the send (MACH_SEND_INVALID_RIGHT). A right to send once, which the trap takes, and anything
-// else was not measured here.
+// message, and so is a null or dead name, which is no right to take in. One the sender does not
+// have is refused at the send (MACH_SEND_INVALID_RIGHT), and nothing of it is taken: a send right
+// copied or moved of a name with none (a receive right alone, or a set), and one made of a set
+// or a dead name. As measured natively of each (macOS 27.2, tests/kernel/mach/notifyrights.c).
 func migPortRequestNotification(p *Process, body []byte) migReply {
 	if len(body) < 60 || p.asked.bits&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[39] != 0 {
 		return migReply{none: true}
@@ -925,11 +932,17 @@ func migPortRequestNotification(p *Process, body []byte) migReply {
 	if disposition != makeSend && disposition != copySend && disposition != moveSend && disposition != moveReceive {
 		return migReply{none: true}
 	}
-	c := p.takeIn(name, disposition)
-	if c.port == nil {
+	if name == 0 || name == portDead {
+		return migCode(migTypeError)
+	}
+	r := p.names[name]
+	switch {
+	case r == nil,
+		(disposition == makeSend || disposition == moveReceive) && (!r.receive || r.port.set),
+		(disposition == copySend || disposition == moveSend) && r.sends == 0:
 		return migReply{refused: sendInvalidRight}
 	}
-	discard(machMessage{rights: []carried{c}})
+	discard(machMessage{rights: []carried{p.takeIn(name, disposition)}})
 	return migCode(migTypeError)
 }
 

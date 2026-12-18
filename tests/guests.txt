@@ -304,6 +304,7 @@ exitnotify	tests/kernel/mach	macos,ios
 portdestroyed	tests/kernel/mach	macos,ios
 queuelimit	tests/kernel/mach	macos,ios
 queuerights	tests/kernel/mach	macos,ios
+notifyrights	tests/kernel/mach	macos,ios
 sendpossible	tests/kernel/mach	macos,ios
 sendreturn	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
