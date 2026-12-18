@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 872 sites across 145 files |
-| Structured `// limit(...)` annotations | 402 |
+| Structured `// limit(...)` annotations | 408 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -152,7 +152,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/ndrv.go`](emulator/ndrv.go) | 15 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
-| [`emulator/necp_client.go`](emulator/necp_client.go) | 3 | unimplemented |
+| [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
@@ -183,7 +183,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
-| [`emulator/routesocket.go`](emulator/routesocket.go) | 7 | unimplemented |
+| [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
@@ -1468,11 +1468,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/necp_client.go</code> (3)</summary>
+<summary><code>emulator/necp_client.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.necpInterfaceDetails` | `unimplemented` | necp_client_action for the card's interface, whose details are not modelled |
 | `Process.necpInterfaceDetails` | `unimplemented` | necp_client_action for the interface beyond the machine, which this host cannot be asked of |
 | `sysNecpClientAction` | `unimplemented` | necp_client_action(%d) |
 
@@ -1860,11 +1859,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/routesocket.go</code> (7)</summary>
+<summary><code>emulator/routesocket.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.routeGet` | `unimplemented` | routing lookup outside the measured loopback routes |
+| `Process.routeGet` | `unimplemented` | routing lookup of %x outside the routes modelled |
+| `Process.routeGet` | `unimplemented` | routing lookup outside the measured loopback routes (of %x) |
 | `Process.routeIoctl` | `unimplemented` | ioctl of a routing socket that was not measured |
 | `Process.routeOption` | `unimplemented` | getsockopt of a routing socket that was not measured |
 | `Process.routeSend` | `unimplemented` | a message written to a routing socket, which asks about or changes the machine's routes |
@@ -2366,12 +2366,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/cardin.go`](emulator/cardin.go) | the machine keeps no table of its neighbours: an ARP reply is taken by bpf only, and adds no entry (netstat -rn shows none) |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the interface does not join the all-hosts group (224.0.0.1) when given an address, nor tell the driver or ARP of it (ifnet_ioctl of SIOCSIFADDR by PF_INET) |
+| `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the kernel keeps a family's signature once the family was ever attached (if_inetdata), here only while it is |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | what the card's interface has sent and received is not counted, and its queue's length and drops are said as none |
 | `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | a group joined is reported once (an MLDv2 state change of one record, as the first measured), not again as MLD's robustness has it, nor merged with others into one report; a group left is not reported |
 | `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | a packet to a group the machine itself listens to is not looped back to it, nor one to a neighbour's unicast address sent (no neighbour is resolved): the latter stops |
 | `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | groups that were reported are left at once when an address goes, where the kernel leaves them once MLD's timer has run (measured: about half a second later) |
 | `divergence` | [`emulator/cardnet6.go`](emulator/cardnet6.go) | the secured (CGA) link-local address IPConfiguration makes where net.inet6.send.opmode says SEND is on, as on the VM, is not made: the sysctl is not there, so it asks for the plain one |
-| `divergence` | [`emulator/cardroute.go`](emulator/cardroute.go) | no route is cloned for a neighbour (an ARP entry): a lookup that would clone one stops |
+| `divergence` | [`emulator/cardroute.go`](emulator/cardroute.go) | there are no neighbours' routes (ARP entries), so the router and the broadcast address are answered by the subnet's route, where the VM answers them by their own |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | the time of day and kern.boottime step ahead of Mach time by whole seconds of what the host was away, with no calendar-change notification for it |
 | `divergence` | [`emulator/devtimes.go`](emulator/devtimes.go) | a change of these nodes' times or owner is refused as of any file the host has (EPERM); a Mac lets root give them times, a user that may write them make them now, and a user chown them to the owner they have (their mode a Mac refuses to change, as here) |
@@ -2379,6 +2380,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read moves the node's time of access on at once; devfs does so only where that time is of an earlier second, and leaves it for when the node is next asked about otherwise (as devtimes.go has it of the nodes the host answers for, measured of /dev/zero) |
 | `divergence` | [`emulator/disknodes.go`](emulator/disknodes.go) | a read of a disk's block node, which the kernel reads through its buffer cache in the device's blocks, stops the run; its raw node is read as a Mac's is |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | after unlink, file-ID lookup misses surviving hard links outside the known names. |
+| `divergence` | [`emulator/interfaces.go`](emulator/interfaces.go) | the order of interfaces is kept and used for nothing: NECP's and the routes' choice of interface does not follow it |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
@@ -2481,7 +2483,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | SIOCSIFNETSIGNATURE's errors are from xnu's source (ifnet_set_netsignature) and were not measured |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | an interface a driver allocates by ifnet_allocate_extended is taken to have IFXF_ALLOC_KPI and IFXF_INBAND_WAKE_PKT_TAGGING, from xnu's source; the measured VM's en0 is a native Skywalk interface, which has only the second |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | every event told of the card's interface is taken to count its generation up; the VM's en0 says 18 after boot, which was not reproduced |
+| `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | the details' last byte, past l4s_mode and not in xnu's source, is taken to be the link quality (the VM's en0 and lo0 say 100, a feth -1) |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | the scheduler of an interface whose driver dequeues is taken from the VM's native one's, not measured of a driver like this one |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | who is shown an Ethernet's hardware address is taken to be root and Apple's own programs, of which only ifconfig and an ad-hoc signed probe were measured; the Sandbox's rule (mac_system_check_info of net.link.addr) was not read |
 | `unmeasured` | [`emulator/cardroute.go`](emulator/cardroute.go) | the route's metrics (rt_getmetrics) are left as the request had them; a route here keeps none |
@@ -2514,6 +2519,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | of a raw or ICMP socket it is taken to be as measured of a UDP one, sosetopt having one case for all |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
+| `unmeasured` | [`emulator/interfaces.go`](emulator/interfaces.go) | SIOCSIFORDER is from xnu's source and was not measured |
 | `unmeasured` | [`emulator/jobenv.go`](emulator/jobenv.go) | a job of a user the local directory has no record of (the run's own, when there is no data volume) is given the run's home and temporary folder. |
 | `unmeasured` | [`emulator/jobenv.go`](emulator/jobenv.go) | an iPhone's jobs are given the run's home and temporary folder whoever they run as; what launchd gives them was not measured. |
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |

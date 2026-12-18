@@ -8,11 +8,9 @@ import "slices"
 // those root asks for by a routing socket (RTM_ADD) and takes away (RTM_DELETE). Each is told
 // to the routing sockets as the kernel's rt_msg1 tells it: a struct rt_msghdr and the addresses
 // it has, each but the last rounded to four bytes, the mask as the kernel's tree keeps it.
-// What is asked of them (RTM_GET) is not modelled.
+// What is asked of them (RTM_GET) is cardRouteGet's.
 //
 // The loopback's routes are those of routesocket.go and are not in this table.
-//
-// limit(divergence): no route is cloned for a neighbour (an ARP entry): a lookup that would clone one stops
 
 type route4 struct {
 	dst, mask [4]byte
@@ -20,6 +18,7 @@ type route4 struct {
 	flags     uint32
 	ifp       *kextIfnet
 	ifa       [4]byte
+	expire    int32 // rmx_expire: when an interface's route was made, as the calendar has it
 }
 
 const (
@@ -28,7 +27,10 @@ const (
 	rtfDone      = 0x40
 	rtfStatic    = 0x800
 	rtfIfScope   = 0x1000000
+	rtfMulticast = 0x800000 // RTF_MULTICAST
+	rtfGlobal    = 0x40000000
 	rtfCondemned = 0x2000000
+	rtfProxy     = 0x8000000
 	rtfPRCloning = 0x10000
 
 	rtaDst, rtaGateway, rtaNetmask, rtaGenmask, rtaIfp, rtaIfa = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20
@@ -85,7 +87,7 @@ func (m *Machine) addInterfaceRoute(p *Process, i *kextIfnet, a cardAddr4) bool 
 	if m.findRoute4(a.subnet(), a.mask, nil) != nil {
 		return false
 	}
-	r := &route4{dst: a.subnet(), mask: a.mask, gateway: cardLink(i), flags: rtfUp | rtfCloning, ifp: i, ifa: a.addr}
+	r := &route4{dst: a.subnet(), mask: a.mask, gateway: cardLink(i), flags: rtfUp | rtfCloning, ifp: i, ifa: a.addr, expire: m.routeMadeAt()}
 	m.routes4 = append(m.routes4, r)
 	p.routeMessage(domainInternet, routeMsg1(routeHead(1, r, rtaDst|rtaGateway|rtaNetmask), sockaddrIn(r.dst), r.gateway, rnMask(r.mask)))
 	return true
@@ -101,6 +103,12 @@ func (m *Machine) removeInterfaceRoute(p *Process, i *kextIfnet, a cardAddr4) {
 	m.routes4 = slices.DeleteFunc(m.routes4, func(x *route4) bool { return x == r })
 	r.flags = r.flags&^rtfUp | rtfCondemned // as rtrequest leaves it, as measured
 	p.routeMessage(domainInternet, routeMsg1(routeHead(2, r, rtaDst|rtaGateway|rtaNetmask), sockaddrIn(r.dst), r.gateway, rnMask(r.mask)))
+}
+
+// routeMadeAt is the expiry the kernel gives a route by a link as it is made (rt_setexpire of
+// the time since boot, at least a second): the calendar's second then.
+func (m *Machine) routeMadeAt() int32 {
+	return int32(max(m.clock.wall().Unix(), m.clock.reportedBoot().Unix()+1))
 }
 
 // findRoute4 is the route to exactly that destination and mask, scoped to an interface or not.
@@ -216,12 +224,33 @@ func (p *Process) cardRouteSend(writer *socket, data []byte) (int64, bool) {
 	}
 	gw := addrs[rtaGateway]
 	r := &route4{dst: dest, mask: mask, flags: flags &^ rtfDone, gateway: slices.Clone(gw)}
+	if dest == ([4]byte{}) && flags&rtfHost == 0 {
+		r.flags |= rtfGlobal // a default route may lead to the Internet (rtrequest)
+	}
+	// in_addroute: a route to a group is a multicast one, and one to a network that does not
+	// clone clones by protocol.
+	if dest[0]&0xf0 == 0xe0 {
+		r.flags |= rtfMulticast
+	}
+	if r.flags&(rtfHost|rtfCloning|rtfMulticast) == 0 {
+		r.flags |= rtfPRCloning
+	}
 	switch {
 	case len(gw) >= 8 && gw[1] == 18: // the interface as a link
 		r.ifp = p.m.cardIndexed(uint32(le.Uint16(gw[2:])))
 		if r.ifp == nil {
 			p.unimplemented("a route by a link that is not the card's interface", nil)
 			return -eNOSYS, true
+		}
+		// arp_rtrequest of a route by the link: one to a network clones (but one to all), and
+		// one that clones is by the interface as a link of no address, made now.
+		if flags&rtfGateway == 0 {
+			if flags&rtfHost == 0 && mask != [4]byte{255, 255, 255, 255} {
+				r.flags |= rtfCloning
+			}
+			if r.flags&rtfCloning != 0 {
+				r.gateway, r.expire = cardLink(r.ifp), p.m.routeMadeAt()
+			}
 		}
 	case len(gw) >= 8 && gw[1] == domainInternet:
 		g := [4]byte(gw[4:8])
@@ -235,6 +264,11 @@ func (p *Process) cardRouteSend(writer *socket, data []byte) (int64, bool) {
 			return fail(eNETUNREACH)
 		}
 		r.ifp = via
+		// rt_setgate: the gateway's own route, which the kernel clones for it, is scoped to the
+		// interface, and the gateway is given its scope (as measured of the VM's default route).
+		if flags&rtfGateway != 0 && len(r.gateway) >= 12 {
+			le.PutUint32(r.gateway[8:], via.index)
+		}
 	default:
 		p.unimplemented("a route whose gateway is neither an address of the Internet nor a link", nil)
 		return -eNOSYS, true
@@ -276,4 +310,74 @@ func routeReport(request []byte, r *route4, asked uint32) []byte {
 	}
 	le.PutUint16(h, uint16(len(h)))
 	return h
+}
+
+// cardRouteGet is RTM_GET (or RTM_GET_SILENT) of an address of the Internet beyond the loopback
+// on a machine with a card: the route it falls in, not cloned, its header and addresses as
+// route_output tells them (rt_msg2, each rounded to four bytes), as measured on the VM's en0 of
+// its broadcast address, a neighbour's, its own and one beyond (macOS 27.2): where to and by
+// what, the mask as the tree keeps it, and the interface as a link and its address where they
+// were asked. With a mask (route get default), it is the route of exactly that destination and
+// mask, unscoped (rtalloc of a mask). It is false of an address the loopback's routes answer.
+// limit(divergence): there are no neighbours' routes (ARP entries), so the router and the broadcast address are answered by the subnet's route, where the VM answers them by their own
+func (p *Process) cardRouteGet(data, addr []byte, want uint32) ([]byte, int64, bool) {
+	// Of the flags route_output looks only at RTF_PROXY (EINVAL) and RTF_IFSCOPE, whose lookup
+	// on one interface was not modelled and stops.
+	if len(addr) < 16 || addr[0] != 16 || addr[1] != domainInternet || addr[4] == 127 || want&^uint32(rtaDst|rtaNetmask|rtaIfp|rtaIfa) != 0 ||
+		le.Uint32(data[8:])&rtfIfScope != 0 {
+		return nil, 0, false
+	}
+	if le.Uint32(data[8:])&rtfProxy != 0 {
+		return nil, eINVAL, true
+	}
+	dst := [4]byte(addr[4:8])
+	r := p.m.lookupRoute4(dst)
+	if want&rtaNetmask != 0 {
+		m := routeAddresses(data, want)[rtaNetmask]
+		var mask [4]byte
+		if len(m) > 4 {
+			copy(mask[:], m[4:min(len(m), 8)])
+		}
+		for k := range dst {
+			dst[k] &= mask[k]
+		}
+		r = p.m.findRoute4(dst, mask, nil)
+	}
+	if r == nil {
+		return nil, eSRCH, true
+	}
+	h := slices.Clone(data[:92])
+	h[3] = 4
+	le.PutUint32(h[8:], r.flags|rtfDone)
+	clear(h[36:92])
+	addrs := uint32(rtaDst | rtaGateway)
+	body := [][]byte{sockaddrIn(r.dst), r.gateway}
+	if r.flags&rtfHost == 0 {
+		addrs |= rtaNetmask
+		mask := rnMask(r.mask)
+		if r.mask == ([4]byte{}) {
+			// The tree's mask of none, which rtm_scrub trims to nothing: of sa_len 0, in four
+			// bytes, as a lookup that fell to the default route was answered on macOS 27.2.
+			mask = []byte{0, 0, 0, 0}
+		}
+		body = append(body, mask)
+	}
+	if r.ifp != nil {
+		le.PutUint16(h[4:], uint16(r.ifp.index))
+		le.PutUint32(h[40:], r.ifp.mtu)
+		le.PutUint32(h[48:], uint32(r.expire))
+		if want&(rtaIfp|rtaIfa) != 0 {
+			addrs |= rtaIfp | rtaIfa
+			body = append(body, (*Process)(nil).linkAddress(r.ifp), sockaddrIn(r.ifa))
+		}
+	}
+	le.PutUint32(h[12:], addrs)
+	for _, a := range body {
+		h = append(h, a...)
+		for len(h)%4 != 0 {
+			h = append(h, 0)
+		}
+	}
+	le.PutUint16(h, uint16(len(h)))
+	return h, 0, true
 }

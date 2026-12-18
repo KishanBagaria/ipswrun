@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 )
 
@@ -296,8 +297,19 @@ func (p *Process) routeGet(writer *socket, data []byte) int64 {
 		}
 		le.PutUint32(reply[12:], have)
 		le.PutUint16(reply, uint16(len(reply)))
+	case p.m.hasCard():
+		got, failed, ok := p.cardRouteGet(data, addr, want)
+		if !ok {
+			p.unimplemented(fmt.Sprintf("routing lookup of %x outside the routes modelled", addr), []uint64{uint64(want), uint64(len(addr))})
+			return -eNOSYS
+		}
+		family, errno = domainInternet, failed
+		if got != nil {
+			le.PutUint32(got[16:], p.pid)
+			reply = got
+		}
 	default:
-		p.unimplemented("routing lookup outside the measured loopback routes", []uint64{uint64(want), uint64(len(addr))})
+		p.unimplemented(fmt.Sprintf("routing lookup outside the measured loopback routes (of %x)", addr), []uint64{uint64(want), uint64(len(addr))})
 		return -eNOSYS
 	}
 	if errno != 0 {

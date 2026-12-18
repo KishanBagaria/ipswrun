@@ -1467,6 +1467,7 @@ type snapshotMachine struct {
 	UDPCounts         map[uint64]udpCounters
 	AgentSessions     []*snapKernControl
 	Default6          uint32
+	InterfaceOrder    []uint32
 	ExceptionsID      uint32
 	PowerFlags        map[string]bool
 	PowerSettingsGob  []byte
@@ -2095,6 +2096,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		JobMonitors:       map[uint32][]uint32{},
 		Marks:             cloneValues(m.marks, maps.Clone),
 		Default6:          m.default6,
+		InterfaceOrder:    slices.Clone(m.interfaceOrder),
 		ExceptionsID:      e.portID(m.exceptions),
 		Profiles:          slices.Clone(m.profiles),
 		ProfilesErr:       errText(m.profilesErr),
@@ -4438,6 +4440,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		jobMonitors:          map[*Process][]*port{},
 		marks:                cloneValues(s.state.Marks, maps.Clone),
 		default6:             s.state.Default6,
+		interfaceOrder:       slices.Clone(s.state.InterfaceOrder),
 		profiles:             slices.Clone(s.state.Profiles),
 		profilesErr:          errFromText(s.state.ProfilesErr),
 		sandboxSetClassCall:  s.state.SetClassCall,

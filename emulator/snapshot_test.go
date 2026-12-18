@@ -226,6 +226,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
 				m.queuedSleepUUID = "queued"
+				m.interfaceOrder = []uint32{1}
 				m.nfsExports = []nfsExport{{FSPath: "/offline", Subpath: "docs", FSID: 3, ID: 7}}
 				p.networkUUID = [16]byte{7, 8, 9}
 				expectedTag = m.necpApplicationTag(p.networkUUID)
@@ -543,6 +544,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					alarm, _ := m2.powerSettings["PowerByCalendarDate"].([]byte)
 					if !m2.powerFlags["SleepDisabled"] || !bytes.Equal(alarm, []byte{1, 2}) || m2.queuedSleepUUID != "queued" {
 						vErr = fmt.Errorf("%s lost power settings", name)
+						return
+					}
+					if !slices.Equal(m2.interfaceOrder, []uint32{1}) {
+						vErr = fmt.Errorf("%s lost the interfaces' order", name)
 						return
 					}
 					if !reflect.DeepEqual(m2.overrides, m.overrides) {

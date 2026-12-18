@@ -1,6 +1,9 @@
 package emulator
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+	"slices"
+)
 
 // The machine's own network layer over the interface its network card's driver attaches
 // (kext_ifnet.go): what bsd/net and bsd/netinet keep of an interface beyond what its driver
@@ -321,6 +324,27 @@ func (p *Process) cardIoctl(i *kextIfnet, six bool, request uint32, at uint64) i
 			return -ePERM
 		}
 		return p.cardIoctl6(i, request, at)
+	case 0xc02869ae: // SIOCSIFNETSIGNATURE (struct if_nsreq): the network it is on, as root says, by family
+		// limit(unmeasured): SIOCSIFNETSIGNATURE's errors are from xnu's source (ifnet_set_netsignature) and were not measured
+		if !root {
+			return -ePERM
+		}
+		b := p.read(at, 40)
+		family, n := b[16], b[17]
+		switch {
+		case n > 20:
+			return -eINVAL
+		case family != pfInet && family != pfInet6:
+			return -eINVAL
+		case !i.protocols[uint32(family)]:
+			// limit(divergence): the kernel keeps a family's signature once the family was ever attached (if_inetdata), here only while it is
+			return -eNOMEM
+		}
+		if i.signatures == nil {
+			i.signatures = map[byte][]byte{}
+		}
+		i.signatures[family] = slices.Clone(b[20 : 20+n])
+		return 0
 	case getRTRefCount:
 		p.unimplemented("how many routes hold the card's interface (SIOCGIFGETRTREFCNT), which the routes here do not count", nil)
 		return -eNOSYS
@@ -405,7 +429,7 @@ func (m *Machine) attachProtocol(p *Process, i *kextIfnet, family uint32) int64 
 	}
 	i.protocols[family] = true
 	data := append(i.netEventData(), le32(family, uint32(len(i.protocols)))...)
-	p.kernelEvent(kevNetworkClass, kevDLSubclass, kevDLProtoAttach, data)
+	p.interfaceEvent(i, kevDLSubclass, kevDLProtoAttach, data)
 	m.protocolsChanged(p, i, iffUp)
 	return 0
 }
@@ -419,7 +443,7 @@ func (m *Machine) detachProtocol(p *Process, i *kextIfnet, family uint32) int64 
 	}
 	delete(i.protocols, family)
 	data := append(i.netEventData(), le32(family, uint32(len(i.protocols)))...)
-	p.kernelEvent(kevNetworkClass, kevDLSubclass, kevDLProtoDetach, data)
+	p.interfaceEvent(i, kevDLSubclass, kevDLProtoDetach, data)
 	if len(i.protocols) == 0 {
 		m.protocolsChanged(p, i, 0)
 	}
@@ -431,7 +455,7 @@ func (m *Machine) detachProtocol(p *Process, i *kextIfnet, family uint32) int64 
 func (m *Machine) protocolsChanged(p *Process, i *kextIfnet, up uint16) {
 	m.kext.ifnetSetFlags(i, up, iffUp)
 	p.driverIoctlNothing(i, 0x80206910)
-	p.kernelEvent(kevNetworkClass, kevDLSubclass, kevDLSIFFlags, i.netEventData())
+	p.interfaceEvent(i, kevDLSubclass, kevDLSIFFlags, i.netEventData())
 }
 
 // setInterfaceFlags is SIOCSIFFLAGS: the flags but those that cannot change (ifnet_set_flags,
@@ -443,7 +467,7 @@ func (m *Machine) setInterfaceFlags(p *Process, i *kextIfnet, want uint16) {
 	copy(b, i.String())
 	le.PutUint16(b[16:], want)
 	p.driverIoctlBytes(i, 0x80206910, b)
-	p.kernelEvent(kevNetworkClass, kevDLSubclass, kevDLSIFFlags, i.netEventData())
+	p.interfaceEvent(i, kevDLSubclass, kevDLSIFFlags, i.netEventData())
 	i.changed = p.m.clock.wall()
 }
 
@@ -601,7 +625,7 @@ func (m *Machine) addAddress4(p *Process, i *kextIfnet, r []byte) int64 {
 	if !isNew {
 		code = kevInetChanged
 	}
-	p.kernelEvent(kevNetworkClass, kevInetSubclass, code, inetEventData(i, ia))
+	p.interfaceEvent(i, kevInetSubclass, code, inetEventData(i, ia))
 	return 0
 }
 
@@ -625,7 +649,7 @@ func (m *Machine) deleteAddress4(p *Process, i *kextIfnet, addr []byte) int64 {
 		p.m.removeInterfaceRoute(p, i, ia)
 	}
 	p.routeMessage(domainInternet, p.addressMessage(i, ia, rtmDelAddr, true))
-	p.kernelEvent(kevNetworkClass, kevInetSubclass, kevInetDeleted, inetEventData(i, ia))
+	p.interfaceEvent(i, kevInetSubclass, kevInetDeleted, inetEventData(i, ia))
 	return 0
 }
 
@@ -778,4 +802,55 @@ func (p *Process) cardConf(i *kextIfnet) [][]byte {
 		}
 	}
 	return out
+}
+
+// interfaceEvent is a kernel event of the interface, which counts its generation up as
+// dlil_post_complete_msg does.
+// limit(unmeasured): every event told of the card's interface is taken to count its generation up; the VM's en0 says 18 after boot, which was not reproduced
+func (p *Process) interfaceEvent(i *kextIfnet, subclass, code uint32, data []byte) {
+	i.generation++
+	p.kernelEvent(kevNetworkClass, subclass, code, data)
+}
+
+// necpCardDetails is what NECP says of the card's interface (struct necp_interface_details,
+// necp_client_copy_interface): its name, number, generation and kind; its driver's start, its
+// multicast and whether a default route is scoped to it; its MTU; its network signatures; its
+// mask and broadcast address; no segmentation offload or checksums, which the kext does not
+// offer; and its link quality last, as measured of the VM's en0 and a feth interface.
+// limit(unmeasured): the details' last byte, past l4s_mode and not in xnu's source, is taken to be the link quality (the VM's en0 and lo0 say 100, a feth -1)
+func (p *Process) necpCardDetails(i *kextIfnet) []byte {
+	var b [necpIfDetailsSize]byte
+	copy(b[:24], i.String())
+	le.PutUint32(b[24:], i.index)
+	le.PutUint32(b[28:], i.generation)
+	le.PutUint32(b[32:], functionalWired)
+	flags := uint32(0)
+	if i.start != 0 {
+		flags |= necpIfFlagTxStart
+	}
+	if i.flags&iffMulticast != 0 {
+		flags |= necpIfFlagSupportsMulticast
+	}
+	for _, r := range p.m.routes4 {
+		if r.dst == ([4]byte{}) && r.mask == ([4]byte{}) && r.ifp == i {
+			flags |= necpIfFlagIPv4Routable
+		}
+	}
+	for _, a := range i.in4 {
+		flags |= necpIfFlagHasNetmask
+		copy(b[92:96], a.mask[:])
+		if i.flags&iffBroadcast != 0 {
+			flags |= necpIfFlagHasBroadcast
+			copy(b[96:100], a.broad[:])
+		}
+	}
+	le.PutUint32(b[40:], flags)
+	le.PutUint32(b[44:], i.mtu)
+	for at, family := range map[int]byte{48: pfInet, 69: pfInet6} {
+		sig := i.signatures[family]
+		copy(b[at:at+20], sig)
+		b[at+20] = byte(len(sig))
+	}
+	b[115] = byte(int8(i.quality))
+	return b[:]
 }

@@ -205,9 +205,8 @@ func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
 
 func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 	var b [necpIfDetailsSize]byte
-	if ifIndex > 1 && p.m.cardIndexed(ifIndex) != nil {
-		p.unimplemented("necp_client_action for the card's interface, whose details are not modelled", nil)
-		return nil, false
+	if i := p.m.cardIndexed(ifIndex); ifIndex > 1 && i != nil {
+		return p.necpCardDetails(i), true
 	}
 	switch ifIndex {
 	case 0:

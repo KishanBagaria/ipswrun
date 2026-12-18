@@ -78,11 +78,15 @@ type kextIfnet struct {
 	metric    uint32          // if_metric
 	protocols map[uint32]bool // the families attached to it (proto_plumb)
 	promisc   int             // how many ask for promiscuous mode (bpf.go)
-	in4       []cardAddr4     // its addresses of the Internet
-	in6       []cardAddr6     // its addresses of the newer domain (cardnet6.go)
-	addrSeq   int             // how many addresses it has been given, which orders them
-	groups    []*cardGroup    // the multicast groups it listens to, the last joined first
-	changed   time.Time       // when it last changed (if_lastchange), by the time of day
+	// generation is if_generation, counted up as the kernel tells of a change to it
+	// (dlil_post_complete_msg), which NECP gives its clients.
+	generation uint32
+	signatures map[byte][]byte // the network it is on by family, as root said (SIOCSIFNETSIGNATURE)
+	in4        []cardAddr4     // its addresses of the Internet
+	in6        []cardAddr6     // its addresses of the newer domain (cardnet6.go)
+	addrSeq    int             // how many addresses it has been given, which orders them
+	groups     []*cardGroup    // the multicast groups it listens to, the last joined first
+	changed    time.Time       // when it last changed (if_lastchange), by the time of day
 }
 
 func (k *kextHost) ifnetAt(at uint64, call string) *kextIfnet {
@@ -215,7 +219,9 @@ const (
 // its family, unit and name) to the event sockets of every program.
 func (k *kextHost) tellInterface(i *kextIfnet, code uint32) {
 	if p := k.anyProcess(); p != nil {
-		p.kernelEvent(kevNetworkClass, kevDLSubclass, code, i.netEventData())
+		p.interfaceEvent(i, kevDLSubclass, code, i.netEventData())
+	} else {
+		i.generation++
 	}
 }
 

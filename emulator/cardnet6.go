@@ -222,7 +222,7 @@ func (m *Machine) addAddress6(p *Process, i *kextIfnet, a cardAddr6) {
 	var prefix [16]byte
 	copy(prefix[:8], a.addr[:8])
 	m.addRoute6(p, &route6{dst: prefix, plen: a.plen, flags: rtfUp | rtfCloning | rtfDone | rtfIfScope, ifp: i, ifa: a.addr}, true)
-	p.kernelEvent(kevNetworkClass, kevInet6Subclass, kevInet6NewLL, inet6EventData(i, a))
+	p.interfaceEvent(i, kevInet6Subclass, kevInet6NewLL, inet6EventData(i, a))
 	m.startDAD(i, a.addr, a.seq)
 }
 
@@ -247,7 +247,7 @@ func (m *Machine) startDAD(i *kextIfnet, addr [16]byte, seq int) {
 		}
 		a.flags &^= in6IffOptimistic
 		if p := m.kext.anyProcess(); p != nil {
-			p.kernelEvent(kevNetworkClass, kevInet6Subclass, kevInet6NewUser, inet6EventData(i, *a))
+			p.interfaceEvent(i, kevInet6Subclass, kevInet6NewUser, inet6EventData(i, *a))
 		}
 	})
 }
@@ -285,7 +285,7 @@ func (m *Machine) purgeAddress6(p *Process, i *kextIfnet, a cardAddr6) {
 	}
 	p.routeMessage(pfInet6, p.address6Message(i, a, rtmDelAddr))
 	a.flags = 0
-	p.kernelEvent(kevNetworkClass, kevInet6Subclass, kevInet6Deleted, inet6EventData(i, a))
+	p.interfaceEvent(i, kevInet6Subclass, kevInet6Deleted, inet6EventData(i, a))
 	// The groups never reported go at once; those reported, after.
 	sol := [16]byte{0xff, 0x02, 11: 1, 12: 0xff}
 	copy(sol[13:], a.addr[13:])

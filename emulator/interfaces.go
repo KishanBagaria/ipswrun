@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 )
 
@@ -210,6 +211,9 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	)
 	if request == getIfConf {
 		return p.ifconfIoctl(at), true
+	}
+	if request == 0xc01069b2 { // SIOCSIFORDER
+		return p.interfaceOrder(at), true
 	}
 	if request == createIf {
 		if p.uid != 0 {
@@ -557,5 +561,47 @@ func (p *Process) defaultInterface(six, set bool, at uint64) int64 {
 		return -eINVAL
 	}
 	p.m.default6 = to
+	return 0
+}
+
+// interfaceOrder is SIOCSIFORDER (struct if_order: a count and where so many interface numbers
+// are): root's (EPERM), no more than there are interfaces, each once, each an interface the
+// machine has (ifnet_reset_order, EINVAL); none clears it. The kernel keeps the order, which a
+// release kernel tells nobody of (SIOCGIFORDER is a development kernel's), as xnu's source has it.
+// limit(divergence): the order of interfaces is kept and used for nothing: NECP's and the routes' choice of interface does not follow it
+// limit(unmeasured): SIOCSIFORDER is from xnu's source and was not measured
+func (p *Process) interfaceOrder(at uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	b := p.read(at, 16)
+	count, list := le.Uint32(b), le.Uint64(b[8:])
+	top := max(1, p.m.outsideIndex())
+	for _, i := range p.m.cardInterfaces {
+		top = max(top, i.index)
+	}
+	if count > top {
+		return -eINVAL
+	}
+	if count == 0 {
+		p.m.interfaceOrder = nil
+		return 0
+	}
+	if list == 0 {
+		return -eINVAL
+	}
+	if !p.readableAll(list, uint64(count)*4) {
+		return -eFAULT
+	}
+	raw := p.read(list, uint64(count)*4)
+	var order []uint32
+	for k := range count {
+		n := le.Uint32(raw[4*k:])
+		if n == 0 || slices.Contains(order, n) || n != 1 && n != p.m.outsideIndex() && p.m.cardIndexed(n) == nil {
+			return -eINVAL
+		}
+		order = append(order, n)
+	}
+	p.m.interfaceOrder = order
 	return 0
 }
