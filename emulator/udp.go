@@ -34,10 +34,11 @@ type ipv4McastKey struct {
 
 type udp struct {
 	baseProto
-	info   udpPCBInfo
-	six    bool // of the newer Internet domain (AF_INET6)
-	only   bool // told to have nothing to do with the older (IPV6_V6ONLY)
-	mapped bool // of the newer, bound to ::ffff:127.0.0.1
+	noDefunct bool // SOF_NODEFUNCT: told by root it is not to be taken from a process put to sleep
+	info      udpPCBInfo
+	six       bool // of the newer Internet domain (AF_INET6)
+	only      bool // told to have nothing to do with the older (IPV6_V6ONLY)
+	mapped    bool // of the newer, bound to ::ffff:127.0.0.1
 	// Its name: a port, 0 while it has none, and whether it is at every address of the
 	// machine, as one is that was given its port by sending.
 	port uint16
@@ -1321,6 +1322,8 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 			return le32(0), 0, true
 		case optionToSend:
 			return le32(0), 0, true
+		case optionDefunct: // a socket of the Internet may be taken by default (socreate_internal)
+			return le32(uint32(truth(!u.noDefunct))), 0, true
 		case optionReuse:
 			return flag(u.reuse), 0, true
 		case optionShare:
@@ -1484,6 +1487,18 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		return p.setBoundInterface(s, a, u.six, u.mapped || u.six && !u.only && u.farOlder, u.host != nil)
 	case a[1] == levelSocket && a[2] == optionRestrictions:
 		return p.restrict(s, a)
+	case a[1] == levelSocket && a[2] == optionDefunct:
+		// SO_DEFUNCTOK (sosetopt): anyone may let the kernel take the socket from a process
+		// it puts to sleep, only root say it is not to; nothing here puts one to sleep.
+		// As measured of both domains, by a user and by root (tests/kernel/sockets/defunctok.c).
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if p.u32(a[3]) == 0 && p.uid != 0 {
+			return -ePERM
+		}
+		u.noDefunct = p.u32(a[3]) == 0
+		return 0
 	case a[1] != levelSix || !u.six:
 	case a[2] == optionIPv6OldPktInfo:
 		if a[4] != 4 {

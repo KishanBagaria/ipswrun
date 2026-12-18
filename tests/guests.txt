@@ -466,6 +466,7 @@ sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios
 deadrefs	tests/kernel/mach	macos,ios
 oldpktinfo	tests/kernel/sockets	macos,ios
+defunctok	tests/kernel/sockets	macos
 tokennotthere	tests/kernel/system	macos
 inspectport	tests/kernel/mach	macos,ios
 sandboxops	tests/kernel/system	macos

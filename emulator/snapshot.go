@@ -556,6 +556,7 @@ type snapUDP struct {
 	Ephemeral, Older  bool
 	Sent              bool
 	Flow              uint32
+	NoDefunct         bool
 }
 
 type snapSocket struct {
@@ -3080,6 +3081,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Mcast4: m4, Mcast6: m6,
 			Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
 			Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant), Ephemeral: pr.ephemeral, Older: pr.older, Sent: pr.sent, Flow: pr.flow,
+			NoDefunct: pr.noDefunct,
 		}
 	case *icmp:
 		ss.ProtoKind = "icmp"
@@ -5960,6 +5962,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				mcast4: m4, mcast6: m6,
 				sends: u.Sends, takes: u.Takes, gives: u.Gives,
 				local: slices.Clone(u.Local), distant: slices.Clone(u.Distant), ephemeral: u.Ephemeral, older: u.Older, sent: u.Sent, flow: u.Flow,
+				noDefunct: u.NoDefunct,
 			}
 		}
 	case "icmp":

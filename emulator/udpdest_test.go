@@ -32,3 +32,17 @@ func TestSnapshotUDPMappedPeer(t *testing.T) {
 		}
 	}
 }
+
+// A socket root has told SO_DEFUNCTOK off keeps it off across a snapshot.
+func TestSnapshotUDPNoDefunct(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		u := &udp{noDefunct: off, sends: udpSends}
+		e := snapEncoder{pairIDs: make(map[*socketPair]uint32)}
+		saved := e.encodeSocket(&socket{proto: u, pair: &socketPair{id: 1}}, 1)
+		d := snapDecoder{sockets: map[uint32]*socket{1: {}}, pairs: map[uint32]*socketPair{saved.PairID: {id: 1}}}
+		d.decodeSocket(&saved)
+		if got := d.sockets[1].udpProto().noDefunct; got != off {
+			t.Fatalf("restored SOF_NODEFUNCT %v, want %v", got, off)
+		}
+	}
+}
