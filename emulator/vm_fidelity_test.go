@@ -569,3 +569,63 @@ func TestMappedFileLetGoWhenEndedMemoryIsGivenBack(t *testing.T) {
 		}
 	})
 }
+
+// A mapped file is looked at again only once the host's kqueue tells of a change to it, by
+// whoever made it: here another descriptor of the host's, and its name.
+func TestMappedFileHostWatch(t *testing.T) {
+	w := newHostWatch()
+	if w == nil {
+		t.Skip("the host has no kqueue")
+	}
+	w.close()
+	p := newProcess(t)
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "watched")
+		if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Open(path, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: fd})
+		defer p.closeFD(n)
+		start := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, n, 0})
+		if start < 0 {
+			t.Fatalf("mmap: %d", start)
+		}
+		addr := uint64(start)
+		p.m.refreshMapped()
+		mf := p.m.beforeRead(fd)
+		if !mf.watched.on {
+			t.Fatal("the mapped file is not watched")
+		}
+		// Unchanged, it is not looked at: the time of change it was last seen with, made
+		// another, is not seen again and put back.
+		mf.mtime--
+		seen := mf.mtime
+		p.m.refreshMapped()
+		if mf.mtime != seen {
+			t.Fatal("an unchanged file was looked at again")
+		}
+		other, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		if _, err := other.WriteAt([]byte("X"), 2); err != nil {
+			t.Fatal(err)
+		}
+		p.m.refreshMapped()
+		if got := string(p.read(addr, 3)); got != "abX" {
+			t.Fatalf("after a write by another descriptor: %q", got)
+		}
+		if err := os.Truncate(path, 1); err != nil {
+			t.Fatal(err)
+		}
+		p.m.refreshMapped()
+		if got := string(p.read(addr, 3)); got != "a\x00\x00" {
+			t.Fatalf("after a cut by name: %q", got)
+		}
+	})
+}

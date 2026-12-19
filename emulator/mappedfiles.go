@@ -39,6 +39,13 @@ type mappedFile struct {
 	// faults even if it leaves the bytes unchanged.
 	unsynced map[int]bool
 	evicted  map[uint64]bool // known absent when neither referenced nor cached by descriptor I/O
+	// watched is the descriptor and the file the host's kqueue watches for it (see
+	// refreshMapped), none until it does.
+	watched struct {
+		host int
+		id   hostFile
+		on   bool
+	}
 }
 
 // mappedInitialRoom is the starting MAP_NORESERVE host virtual address reservation for a newly
@@ -211,10 +218,36 @@ func (mf *mappedFile) remember(st *syscall.Stat_t) {
 }
 
 // Host writes bypass afterWrite. Compare the inode at BSD boundaries, including
-// when a guest synchronizes with an external writer through another file.
+// when a guest synchronizes with an external writer through another file. Only a file the host
+// has told of a change to since (hostWatch) is looked at again, and each file the first time,
+// or every file at every call where the host cannot tell.
 // limit(diverge): Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest.
 func (m *Machine) refreshMapped() {
+	if len(m.mappedFiles) == 0 {
+		return
+	}
+	if !m.mappedWatchTried {
+		m.mappedWatchTried = true
+		m.mappedWatch = newHostWatch()
+	}
+	w := m.mappedWatch
+	var changed map[int]bool
+	ok := w != nil
+	if ok {
+		changed, ok = w.changed()
+	}
 	for _, mf := range m.mappedFiles {
+		switch {
+		case !ok:
+		case mf.watched.on && mf.watched.host == mf.host && mf.watched.id == mf.id:
+			if !changed[mf.host] {
+				continue
+			}
+		default:
+			// Watched from now on, and looked at now: what changed before is not told.
+			mf.watched.on = w.add(mf.host)
+			mf.watched.host, mf.watched.id = mf.host, mf.id
+		}
 		m.refreshOne(mf)
 	}
 }
@@ -661,4 +694,8 @@ func (m *Machine) closeMapped() {
 		syscall.Close(mf.host)
 	}
 	m.mappedFiles = nil
+	if m.mappedWatch != nil {
+		m.mappedWatch.close()
+		m.mappedWatch = nil
+	}
 }
