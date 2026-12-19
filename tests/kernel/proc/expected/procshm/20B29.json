@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "new 1192 flags 3 status 2 type 3 mode 600 size 0 owner 1 addr 1 name 1 zero 1\nsized 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nduplicate 1192 flags 3 status 1 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nmapped 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nother 1192 flags 1 status 2 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nfileport 1192 flags 3 status 1 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nunmapped 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nport alone 1192 flags 3 status 0 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1\nshort -1 errno 12\nfault -1 errno 14\nclosed -1 errno 9\nport short -1 errno 12\nport fault -1 errno 14\nnot fileport -1 errno 22\nwrong type -1 errno 9\nport wrong type -1 errno 9\n",
+  "version": "11.0.1"
+}

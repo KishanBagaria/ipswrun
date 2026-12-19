@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "low water send 1, receive 1\nfirst 0, packets 0, sender pending 0, receiver pending 0\nout of band send -102\nrecv 0x1 room 8: -102, flags 0, first byte 0\nwithout routing 3\nfirst 3, packets 3, sender pending 0, receiver pending 0\nrecv 0x3 room 8: -102, flags 0, first byte 0\nrecv 0x42 room 8: 3, flags 0xc2, first byte 97\nfirst 3, packets 3, sender pending 0, receiver pending 0\nrecv 0x40 room 8: 3, flags 0xc0, first byte 97\nfirst 0, packets 2, sender pending 0, receiver pending 0\nrecv 0x40 room 8: 0, flags 0xc0, first byte 0\nfirst 5, packets 1, sender pending 0, receiver pending 0\nrecv 0x40 room 2: 2, flags 0xd0, first byte 100\nfirst 0, packets 0, sender pending 0, receiver pending 0\nrecv 0x40 room 8: -35, flags 0, first byte 0\nsend low water -1 length 4: -22, now 1, poll 4 space 1024\nsend low water 0 length 4: -22, now 1, poll 4 space 1024\nsend low water 4 length 4: 0, now 4, poll 4 space 1024\nsend low water 10000 length 4: 0, now 2048, poll 0 space 0\nsend low water 9 length 8: 0, now 9, poll 4 space 1024\nsend low water 10 length 2: -22, now 9, poll 4 space 1024\nreceive low water after shutdown 0\nfirst 0, packets 0, sender pending 0, receiver pending 0\n",
+  "version": "11.0.1"
+}

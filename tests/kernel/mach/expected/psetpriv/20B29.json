@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "default 0 valid 1\nwrong host 4\nwrong set 4\nnull set 4\ndefault set 4\ntasks via name 4\nflavor 0 via name 4\nflavor 1 via name 4\nflavor 2 via name 4\nflavor 3 via name 4\nflavor 4 via name 4\n",
+  "version": "11.0.1"
+}

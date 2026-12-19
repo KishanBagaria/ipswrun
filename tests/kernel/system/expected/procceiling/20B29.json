@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "kern.maxproc 0 size 4 by name 0 same 1\nkern.maxprocperuid 0 size 4 by name 0 same 1\nlimits soft 1 hard 1\nclamped soft 1 hard 1\nspawn 35\nfork 35\n",
+  "version": "11.0.1"
+}

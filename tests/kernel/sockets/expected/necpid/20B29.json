@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "null -22 -22 width -22 -22 short -22\ntype -2 input -14 output -14 untouched 1\nget 0 executable 1 length 32 nonzero 1 tail 1\nagain 0 same 1\nset null -80 self -80\n",
+  "version": "11.0.1"
+}

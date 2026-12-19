@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "/usr/lib 0x40000 result -1 errno 22\n/dev 0x40001 result -1 errno 45\n/dev 0 result -1 errno 1\n/ 0x81 result -1 errno 1\n/System/Volumes/Data 0x40000 result -1 errno 45\n/System/Volumes/Data 0 result -1 errno 22\n/System/Volumes/Data 0x80 result -1 errno 1\n",
+  "version": "11.0.1"
+}

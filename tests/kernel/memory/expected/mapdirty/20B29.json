@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "read 0\nadjacent 0\nsame 1\nclean 0\nrepeat 1\nrestored 1\naliases 1\nother alias 1\nfsync 0\nafter fsync 1\nprotect 0\nafter protect 1\ncopyout 1\nlast 1\nmiddle 0\nfirst 1\nunmapped writer 1\npwrite flag 16 fsync 1 event 0\nclean again 0\npwrite flag 1 fsync 0 event 1\nclean again 0\npwrite flag 2 fsync 0 event 1\nclean again 0\npwrite flag 16 fsync 0 event 1\nclean again 0\n",
+  "version": "11.0.1"
+}

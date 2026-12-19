@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "published PMStatusCode 0\npublished TimeZoneOffsetSeconds 0\npublished Sleep On Power Button 0\npublished PowerByCalendarDate 0\npublished WakeByCalendarDate 0\nscalar 0xe00002c2\nempty 0xe00002e2\nSleepDisabled 0xe00002e2\nStandby Enabled 0xe00002e2\nDestroyFVKeyOnStandby 0xe00002e2\nSleepWakeUUID 0xe00002e2\nSleep On Power Button 0xe00002e2\nTimeZoneOffsetSeconds 0xe00002e2\nPowerByCalendarDate 0xe00002c1\nWakeByCalendarDate 0xe00002c1\nwake 0xe00002c1\npoweron 0xe00002c1\nWakeRelativeToSleep 0xe00002c1\nPowerRelativeToShutdown 0xe00002c1\npair 0xe00002e2\n",
+  "version": "11.0.1"
+}

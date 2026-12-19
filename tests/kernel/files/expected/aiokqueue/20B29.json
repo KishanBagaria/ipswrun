@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "read: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 0 3, aio_error -1 errno 22\nbad buffer: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 14 0, aio_error -1 errno 22\nnowait block: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 0 3, aio_error -1 errno 22\nnowait list: events 1, ident 1 filter -19 flags 0x1135 fflags 0x1 data 0 udata 42 ext 0 3, aio_error -1 errno 22\nnowait both: refused 22\nwait block: events 0, aio_error 0 errno 0\naio_return -1 errno 22\nwait list: events 0, aio_error 0 errno 0\naio_return 3 errno 0\n",
+  "version": "11.0.1"
+}

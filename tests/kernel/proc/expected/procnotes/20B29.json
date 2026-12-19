@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "vnode flags 21 udata 11 pending 0 ext 33 55 saved 44 mask 3 status 0\nwrite flags 21 udata 11 pending 2 ext 33 55 saved 44 mask 3 status 3\nchange flags 21 udata 22 pending 2 ext 33 55 saved 44 mask 1 status 3\nunlink flags 21 udata 22 pending 13 ext 33 55 saved 44 mask 1 status 3\ndrain flags 21 udata 22 pending 0 ext 33 55 saved 44 mask 1 status 0\nrelative flags 21 mask 10 status 0 saved 120000000 leeway 2400000 deadline 1\nrearm flags 21 mask 2 status 0 saved 60000000 leeway 0 deadline 1\nticks flags 21 mask 110 status 0 saved 48000001 leeway 123 deadline 1\nnegative flags 21 mask 0 status 5 saved 0 leeway 0 deadline 1\nonce flags 31 mask 1 status 0 saved 96000000 leeway 0 deadline 1\nabsolute flags 31 mask 108 status 0 saved 0 leeway 0 deadline 1\nchange absolute -1 errno 22\npast flags 31 mask 9 status 3 saved 0 leeway 0 deadline 1\nremaining 0\n",
+  "version": "11.0.1"
+}

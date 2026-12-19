@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "IOServicePublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceFirstPublish 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceMatched 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceFirstMatch 0 class IOServiceUserNotification refs 3 valid 1 11111 1 0 0\nIOServiceTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0\nIOServiceWillTerminate 0 class IOServiceUserNotification refs 3 valid 1 11111 0 0 0\n",
+  "version": "11.0.1"
+}

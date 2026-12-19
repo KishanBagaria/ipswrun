@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "image: ids 3 links 1 entries 1 length 1 descriptor 1\n1024: bytes -1 errno 9 base 0 advanced 0 trailer 42\n196: bad buffer errno 14 unchanged 1\n344: bad buffer errno 14 unchanged 1\n24: bytes -1 errno 22 base 0 advanced 0 trailer 42\n32: bytes -1 errno 22 base 0 advanced 0 trailer 42\n40: bytes -1 errno 22 base 0 advanced 0 trailer 42\n48: bytes -1 errno 22 base 0 advanced 0 trailer 42\n56: bytes -1 errno 22 base 0 advanced 0 trailer 42\n64: bytes 64 errno 0 base 1 advanced 1 trailer 42\n1024: bytes 64 errno 0 base 1 advanced 1 trailer 1\n1024: bytes 0 errno 0 base 1 advanced 0 trailer 1\n1024: bytes -1 errno 14 base 0 advanced 1 trailer 42\n344: matching file numbers 2 dots 2\n196: matching file numbers 2 dots 2\n344: matching file numbers 2 dots 2\n196: matching file numbers 2 dots 2\n",
+  "version": "11.0.1"
+}

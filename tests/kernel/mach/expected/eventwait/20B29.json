@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "competing 4/9 worker 0/3\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 14/1\n",
+  "version": "11.0.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "reader errno 0 same 1 owner 1 links 1 mode 1640 path 1640\nno change errno 0 same 1 owner 1 links 1 mode 1640 path 1640\nowner errno 0 same 1 owner 1 links 1 mode 1640 path 1640\ndenied errno 1 same 1 owner 1 links 1 mode 1640 path 1640\nduplicate errno 0 same 1 owner 1 links 1 mode 620 path 620\ngroup errno 0 same 1 owner 1 links 1 mode 620 path 620\nrenamed errno 0 same 1 owner 1 links 1 mode 610 path 600\nnew name errno 0 same 1 owner 1 links 1 mode 610 path 610\nunlinked errno 0 same 1 owner 1 links 0 mode 641 path 600\nctime advanced 1 unchanged 0 mtime unchanged 1\ndetached errno 0 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 1 unchanged 0 mtime unchanged 1\nsame mode errno 0 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 1 unchanged 0 mtime unchanged 1\ndetached denied errno 1 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 0 unchanged 1 mtime unchanged 1\ndetached owner errno 0 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 1 unchanged 0 mtime unchanged 1\ndetached group errno 0 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 1 unchanged 0 mtime unchanged 1\ndetached no change errno 0 same 1 owner 1 links 0 mode 1611 path 600\nctime advanced 0 unchanged 1 mtime unchanged 1\n",
+  "version": "11.0.1"
+}

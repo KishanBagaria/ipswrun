@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "check null 14 missing 2 nonroot 22\nflag 0x10 null 14 size 0/ffffffff0000000c short 12/ffffffff0000000c full 0/ffffffff0000000c words 1 0 0 ffffffff\nflag 0x20 null 14 size 12/ffffffffffffffff short 12/ffffffffffffffff full 0/ffffffff00000008 words 1 0 ffffffff ffffffff\nflag 0x40 null 14 size 0/4 short 12/4 full 0/ffffffffffffffff words 0 ffffffff ffffffff ffffffff\n",
+  "version": "11.0.1"
+}

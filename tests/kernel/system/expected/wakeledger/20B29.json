@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "SFI classes 10 interrupt limit 45000 period 300000000000 elapsed advanced 1\nready interrupts 0 debit 0 idle subset 1 bins 0/0 SFI 0\n1 ms interrupts 1 debit 0 idle subset 1 bins 1/0 SFI 0\n3 ms interrupts 1 debit 0 idle subset 1 bins 0/1 SFI 0\n8 ms interrupts 1 debit 0 idle subset 1 bins 0/0 SFI 0\n",
+  "version": "11.0.1"
+}

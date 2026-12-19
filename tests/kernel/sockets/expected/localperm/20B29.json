@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "regular 0000: stream 38, datagram 38, sendto 38\nbound 0000: stream 13, datagram 13, sendto 13\nbound 0200: stream 61, datagram 41, sendto 41\nlistening 0400: stream 13, datagram 13, sendto 13\nlistening 0077: stream 13, datagram 13, sendto 13\nlistening 0200: stream 0, datagram 41, sendto 41\nclosed 0000: stream 13, datagram 13, sendto 13\nclosed 0200: stream 61, datagram 61, sendto 61\ndatagram 0400: stream 13, datagram 13, sendto 13\ndatagram 0077: stream 13, datagram 13, sendto 13\ndatagram 0200: stream 41, datagram 0, sendto 0\nclosed 0000: stream 13, datagram 13, sendto 13\nclosed 0200: stream 61, datagram 61, sendto 61\n",
+  "version": "11.0.1"
+}
