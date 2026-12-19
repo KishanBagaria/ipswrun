@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "taking away a registration there is not: refused with flags 0x4006: No such file or directory\nthe same, with EV_ADD too: 0\nwoken before it waits: 0\nthen it waits: 0\nthen its registration is taken away: 0\nand taken away again: refused with flags 0x4006: No such file or directory\n",
+  "version": "26.0"
+}

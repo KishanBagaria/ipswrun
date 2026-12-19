@@ -6869,6 +6869,9 @@ func (d *snapDecoder) decodeProcKqueue(sk snapKqueue) *kqueue {
 		owner:    d.thread(sk.OwnerID),
 		made:     sk.Made,
 	}
+	if kq.woken == nil {
+		kq.woken = map[uint64]bool{} // gob leaves out an empty map
+	}
 	for k, ev := range sk.Users {
 		kq.users[k] = fromSnapKevent(ev)
 	}

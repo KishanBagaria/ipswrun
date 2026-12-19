@@ -544,8 +544,8 @@ func (p *Process) ulockWord(t *thread) string {
 }
 
 // workloopState says who has a workloop a thread waits for its turn on: the thread that serves
-// it, the one that owns it, whether a thread is asked for, how many events wait for one, and how
-// many turns were given that have not been taken away.
+// it, the one that owns it, whether a thread is asked for, how many events wait for one, how many
+// threads wait for a turn, and how many turns were given that have not been taken away.
 func (p *Process) workloopState(id uint64) string {
 	q := p.kqueues[id]
 	if q == nil {
@@ -557,8 +557,14 @@ func (p *Process) workloopState(id uint64) string {
 		}
 		return fmt.Sprintf("thread %d", t.id)
 	}
-	return fmt.Sprintf(", served by %s, owned by %s, a thread asked for %t, %d events ready, %d turns given",
-		who(q.servicer), who(q.owner), q.request != nil, len(q.ready), len(q.woken))
+	given := 0
+	for _, woken := range q.woken {
+		if woken {
+			given++
+		}
+	}
+	return fmt.Sprintf(", served by %s, owned by %s, a thread asked for %t, %d events ready, %d waiting for a turn, %d turns given",
+		who(q.servicer), who(q.owner), q.request != nil, len(q.ready), len(q.woken)-given, given)
 }
 
 // relative is a timeout given as seconds and nanoseconds.

@@ -1,0 +1,6 @@
+taking away a registration there is not: refused with flags 0x4006: No such file or directory
+the same, with EV_ADD too: 0
+woken before it waits: 0
+then it waits: 0
+then its registration is taken away: 0
+and taken away again: refused with flags 0x4006: No such file or directory

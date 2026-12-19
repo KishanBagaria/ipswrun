@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 884 sites across 148 files |
-| Structured `// limit(...)` annotations | 424 |
+| Structured `// limit(...)` annotations | 425 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2573,6 +2573,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Before Darwin 23 mach_host.defs takes host_priv_t for both calls, without the redacted host_t fallback. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
+| `unmeasured` | [`emulator/kevent.go`](emulator/kevent.go) | a change that neither adds nor takes away a registration that is not there (EV_ENABLE alone) is taken as before; xnu's kevent_register refuses it with ENOENT |
 | `unmeasured` | [`emulator/kext_cred.go`](emulator/kext_cred.go) | kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege. |
 | `unmeasured` | [`emulator/kext_devfs.go`](emulator/kext_devfs.go) | a major's block device is kept once its character device is removed, as bsd/kern/bsd_stubs.c has it: cdevsw_remove leaves chrtoblktab as it was, and cdevsw_add sets none, so a device a driver later adds at that major by cdevsw_add is a disk's if the one removed was; from the source, not measured |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |

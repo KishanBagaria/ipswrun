@@ -135,7 +135,8 @@ type kqueue struct {
 	ready   []kevent                   // events that happened and have not been handed to a thread yet
 
 	// Of a workloop: its request for a thread while that waits to be answered, the thread that
-	// answered the last one, and the turns given to threads that had not asked yet.
+	// answered the last one, and the threads' registrations to wait for their turn, by the
+	// port they are named with: true once the turn is given, which may be before it is asked for.
 	request  *kevent
 	servicer *thread
 	woken    map[uint64]bool
@@ -597,6 +598,15 @@ func (p *Process) changeWorkloop(q *kqueue, c kevent) {
 		q.refuse(c, eINVAL)
 		return
 	}
+	// A registration to wait that there is not, taken away, is refused before anything else is
+	// looked at, unless the change would also add it (measured, tests/kernel/io/wlsync.c).
+	// libdispatch's drainer takes away the registration of the thread it gives the workloop to,
+	// which may not have made it yet.
+	// limit(unmeasured): a change that neither adds nor takes away a registration that is not there (EV_ENABLE alone) is taken as before; xnu's kevent_register refuses it with ENOENT
+	if _, registered := q.woken[c.ident]; sync && c.flags&evDelete != 0 && c.flags&evAdd == 0 && !registered {
+		q.refuse(c, eNOENT)
+		return
+	}
 	stale := p.stale(c)
 	p.own(q, c)
 	if stale {
@@ -629,6 +639,7 @@ func (p *Process) changeWorkloop(q *kqueue, c kevent) {
 		p.wakeWorkloop(q, c.ident)
 	case c.fflags&noteSyncWait != 0:
 		if !q.woken[c.ident] {
+			q.woken[c.ident] = false
 			p.wait(waitWorkloop, q.id, time.Time{}, result{})
 		}
 	}

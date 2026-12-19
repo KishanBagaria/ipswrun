@@ -481,6 +481,7 @@ appservice	tests/kernel/system	macos
 appdefault	tests/kernel/system	macos,ios
 kqlater	tests/kernel/io	macos,ios
 kqclasses	tests/kernel/io	macos,ios
+wlsync	tests/kernel/io	macos,ios
 kqdefer	tests/kernel/io	macos,ios
 kqdefer2	tests/kernel/io	macos,ios
 kqvanish	tests/kernel/io	macos,ios
