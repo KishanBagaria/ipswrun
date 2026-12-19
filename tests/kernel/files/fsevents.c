@@ -619,6 +619,59 @@ int main(void) {
 		printf("%s: %s, they were %#x and are %#x\n", swaps[i].what, said(r), cas.actual, now.st_flags);
 		after("so set");
 	}
+	// A file marked to be moved to the fast part of a disk when read (APFS's 44th request, which
+	// Spotlight asks of its index files with options 4), by path and by descriptor, and unmarked.
+	uint32_t promote = 1;
+	r = fsctl(P("cache/file"), _IOW('J', 44, uint32_t), &promote, 4);
+	printf("the file marked to be made fast: %s\n", said(r));
+	after("so marked");
+	r = ffsctl(cached, _IOW('J', 44, uint32_t), &promote, 0);
+	printf("again by its descriptor: %s\n", said(r));
+	after("so marked");
+	promote = 0;
+	r = fsctl(P("cache/file"), _IOW('J', 44, uint32_t), &promote, 4);
+	printf("unmarked: %s\n", said(r));
+	after("so unmarked");
+	// A directory's statistics asked, kept from then on, and no longer kept (APFS's 113th
+	// request, which Spotlight asks of its index's directories), by path and by descriptor.
+	{
+		struct { uint32_t version, op; uint64_t flags; uint8_t rest[256]; } stats;
+		int d = open(P("cache"), O_RDONLY | O_DIRECTORY);
+		struct { const char *what; int by; uint32_t op; } ops[] = {
+			{"the directory's statistics asked", 0, 0},
+			{"asked by its descriptor", 1, 0},
+			{"kept from now on", 0, 1},
+			{"no longer kept", 0, 3},
+			{"kept, by its descriptor", 1, 1},
+			{"no longer kept, by its descriptor", 1, 3},
+		};
+		for (unsigned i = 0; i < sizeof ops / sizeof *ops; i++) {
+			memset(&stats, 0, sizeof stats);
+			stats.version = 1, stats.op = ops[i].op;
+			r = ops[i].by ? ffsctl(d, _IOWR('J', 113, stats), &stats, 0) : fsctl(P("cache"), _IOWR('J', 113, stats), &stats, 0);
+			printf("%s: %s\n", ops[i].what, said(r));
+			after(ops[i].op ? "so set" : "so asked");
+		}
+		close(d);
+	}
+	// The volume's thresholds of little room left, each set to what it is (as KernelEventAgent
+	// sets them at each start): very low, low, near low and desired.
+	{
+		struct { const char *what; unsigned long get, set; } levels[] = {
+			{"very low", _IOR('h', 27, uint32_t), _IOW('h', 20, uint32_t)},
+			{"low", _IOR('h', 28, uint32_t), _IOW('h', 21, uint32_t)},
+			{"near low", _IOR('J', 18, uint32_t), _IOW('J', 17, uint32_t)},
+			{"desired", _IOR('h', 29, uint32_t), _IOW('h', 22, uint32_t)},
+		};
+		for (unsigned i = 0; i < sizeof levels / sizeof *levels; i++) {
+			uint32_t level = 0;
+			r = fsctl(P("cache"), levels[i].get, &level, 0);
+			printf("the volume's %s room asked: %s", levels[i].what, said(r));
+			r = fsctl(P("cache"), levels[i].set, &level, 0);
+			printf(", set to what it is: %s\n", said(r));
+			after("so set");
+		}
+	}
 	close(cached), unlink(P("cache/file")), rmdir(P("cache"));
 	after("both removed");
 	// A file given a second name, as a program puts a finished file in place: made under

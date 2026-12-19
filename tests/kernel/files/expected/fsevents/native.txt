@@ -149,6 +149,32 @@ to none if hidden, by its path: done, they were 0x8000 and are 0
 so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
 to none if none: done, they were 0 and are 0
 so set: [2 "cache/file" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the file marked to be made fast: done
+so marked: nothing
+again by its descriptor: done
+so marked: nothing
+unmarked: done
+so unmarked: nothing
+the directory's statistics asked: done
+so asked: nothing
+asked by its descriptor: done
+so asked: nothing
+kept from now on: done
+so set: nothing
+no longer kept: done
+so set: nothing
+kept, by its descriptor: done
+so set: nothing
+no longer kept, by its descriptor: done
+so set: nothing
+the volume's very low room asked: done, set to what it is: done
+so set: nothing
+the volume's low room asked: done, set to what it is: done
+so set: nothing
+the volume's near low room asked: done, set to what it is: done
+so set: nothing
+the volume's desired room asked: done, set to what it is: done
+so set: nothing
 both removed: [4 "cache/file" device number mode 100600 uid 0 then 0 and a time] [1 "cache/file" device number mode 100600 uid 0 then 0 and a time] [1 "cache" device number mode 40700 uid 0 then 0 and a time]
 a file made and written: [0 "t.tmp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 "t.tmp" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
 linked: [0 "t" device as stat's number as stat's mode 20000100644 uid 0 then 0 and a time] [2 "." device as stat's number as stat's mode 40700 uid 0 then 0 and a time]

@@ -780,6 +780,11 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 			return nil // volume queries and the package table change no files
 		case fsctlMarkPurgeable, 0xc004682f: // HFSIOC_SET_HOTFILE_STATE
 			return nil // no events observed on macOS
+		case fsctlFastPromote, fsctlDirStats, fsctlSetVeryLowDisk, fsctlSetLowDisk, fsctlSetNearLowDisk, fsctlSetDesiredDisk,
+			fsctlGetVeryLowDisk, fsctlGetLowDisk, fsctlGetNearLowDisk, fsctlGetDesiredDisk:
+			// marking a file to be made fast, asking or keeping a directory's statistics, and asking
+			// and setting the volume's thresholds of little room: none, as measured on macOS 27.3
+			return nil
 		}
 		if cmd != fsctlCASFlags || dataArg == 0 {
 			return p.unmeasuredChange(name, a)
