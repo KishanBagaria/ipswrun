@@ -155,7 +155,7 @@ Other sysctl differences:
   - `DevToolsSecurity` exits 152 where a Mac over ssh exits 153: the run's program is in a login session with graphic and console access (flags `0x6030`, a Terminal's) though nobody has logged in, so `authd` looks for `com.apple.security.agent` in user 501's domain.
   - `scselect` finds no network sets: `configd` is not running unless started.
   - `networkQuality` measures and exits 0 where the VM's exits 1.
-  - Missing calls in programs that end alike: `Sandbox 89` and `31` in `sandboxd`, `EndpointSecurity 24` in `su`.
+  - Missing calls in programs that end alike: `Sandbox 89` and `31` in `sandboxd`.
 - **macOS launch daemons** (27.2.1, `VirtualMac2,1` with `--identity`, root), compared with `launchctl print` on a VM:
   - `xprotectd`'s EndpointSecurity `newUserClient` asks for `kernproc`'s credential through `p_proc_ro`, which the host's processes do not have (`zone_require_ro failed`).
   - Exit 1 where a Mac runs them, causes not found: `AirPlayXPCHelper` (`com.apple.airplay.agent.services`, an agent's, is refused), `bluetoothd`, `Kerberos.kdc`, `lockd`; `systemstats.analysis` exits 255 and `familycontrols` 0.

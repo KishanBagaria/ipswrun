@@ -2667,16 +2667,24 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return 0
 	case "Quarantine 84":
 		return p.quarantineSelf(a)
-	case "EndpointSecurity 25", "EndpointSecurity 26", "EndpointSecurity 31", "EndpointSecurity 36", "EndpointSecurity 37", "EndpointSecurity 42":
-		// A daemon telling the EndpointSecurity extension of who asks for a right and of what was
-		// decided (ess_notify_authorization_petition and _judgement, as authd does), for the
-		// clients that subscribed to hear of it. With none, as here, a Mac's kernel reads nothing
-		// of what it is given and answers 0 to anyone: as measured of a user and of root, of
-		// what the library sends, of nothing, of nowhere and of zeros
-		// (tests/kernel/system/essnotify.c, macOS 27.2). Calls 31, 36 and 37, which opendirectoryd
-		// makes as it changes a user's record and password, and 42, which tccd makes, were
-		// measured the same of nothing, of nowhere and of zeros (macOS 27.3); what they tell of
-		// was not found.
+	case "EndpointSecurity 4", "EndpointSecurity 5", "EndpointSecurity 6", "EndpointSecurity 7", "EndpointSecurity 8",
+		"EndpointSecurity 9", "EndpointSecurity 10", "EndpointSecurity 11", "EndpointSecurity 12", "EndpointSecurity 13",
+		"EndpointSecurity 14", "EndpointSecurity 15", "EndpointSecurity 16", "EndpointSecurity 17", "EndpointSecurity 18",
+		"EndpointSecurity 19", "EndpointSecurity 20", "EndpointSecurity 21", "EndpointSecurity 22", "EndpointSecurity 23",
+		"EndpointSecurity 24", "EndpointSecurity 25", "EndpointSecurity 26", "EndpointSecurity 27", "EndpointSecurity 28",
+		"EndpointSecurity 29", "EndpointSecurity 30", "EndpointSecurity 31", "EndpointSecurity 32", "EndpointSecurity 33",
+		"EndpointSecurity 34", "EndpointSecurity 35", "EndpointSecurity 36", "EndpointSecurity 37", "EndpointSecurity 38",
+		"EndpointSecurity 39", "EndpointSecurity 40", "EndpointSecurity 42":
+		// A program telling the EndpointSecurity extension of something for the clients that
+		// subscribed to hear of it (libEndpointSecuritySystem's ess_notify_*, each its own call:
+		// an authentication, 4 to 7; what XProtect found, 8 and 9; a session's login, logout,
+		// lock and unlock, 10 to 13; screen sharing's, 14 and 15; ssh's, 16 and 17; login's, 18
+		// and 19; a background item's, 20 and 21; a profile's, 22 and 23; su's, 24; who asks for a
+		// right and what was decided, 25 and 26, as authd does; sudo's, 27; a change to a user or
+		// group, 28 to 40, as opendirectoryd makes; TCC's, 42). With none, as here, a Mac's kernel
+		// reads nothing of what it is given and answers 0 to anyone: as measured of a user and of
+		// root, of nothing, of nowhere and of zeros (tests/kernel/system/essnotify.c, macOS 27.2
+		// and 27.3).
 		if p.cache.Platform.Embedded() {
 			break
 		}
