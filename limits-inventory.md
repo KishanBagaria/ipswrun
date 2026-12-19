@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 884 sites across 148 files |
-| Structured `// limit(...)` annotations | 425 |
+| Structured `// limit(...)` annotations | 427 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2312,9 +2312,11 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
-| `diverge` | [`emulator/build.go`](emulator/build.go) | Preboot contains only the cryptex graft and files created by the guest. Other boot-generated contents are absent. |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | /System/Cryptexes/OS and App are seen as the grafts' directories themselves, where a Mac has symbolic links to them. |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | Preboot contains only the cryptexes' grafts (OS and App) and files created by the guest. Other boot-generated contents are absent. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | an iPhone's cryptexes are at /System/Volumes/Preboot/Cryptexes as a Mac's are, where its system volume's links to them lead to /private/preboot/Cryptexes. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | the Data and Preboot volumes added to the restore disk are empty: the guest's files on them are the host's (Run.Data), not in their blocks; a Mac's Recovery, Update and VM volumes are not added, so Data is disk1s3, not the disk3s5 of a Mac. |
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |

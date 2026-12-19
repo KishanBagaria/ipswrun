@@ -1248,14 +1248,11 @@ var dirListBuffers = sync.Pool{New: func() any { b := make([]byte, 1<<16); retur
 
 func closeHost(fd int) { syscall.Close(fd) }
 
-// canonical is the normalized guest path with the cryptex symlink of a real system followed, so a
+// canonical is the normalized guest path with the cryptex symlinks of a real system followed, so a
 // file has one identity (and one inode number) however the guest names it.
 func canonical(path string) string {
-	path = pathpkg.Clean(path)
-	switch {
-	case under(path, cryptexLink):
-		path = cryptex + path[len(cryptexLink):]
-	case under(path, "/etc"), under(path, "/var"), under(path, "/tmp"): // links to the same under /private
+	path = grafted(pathpkg.Clean(path))
+	if under(path, "/etc") || under(path, "/var") || under(path, "/tmp") { // links to the same under /private
 		path = "/private" + path
 	}
 	return path
@@ -1947,7 +1944,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case f.Dir:
 		return target{kind: dirFD, path: f.Real, readDir: f.ReadDir, link: f.Link, inode: f.Inode, linkInode: f.LinkInode}, true
 	case f.File != nil:
-		return target{kind: cacheFD, cache: f.File, link: f.Link, inode: f.Inode, linkInode: f.LinkInode}, true
+		return target{kind: cacheFD, path: f.Real, cache: f.File, link: f.Link, inode: f.Inode, linkInode: f.LinkInode}, true
 	case f.Leads != "" && links < 16:
 		// A link of the system volume to what is not on it (/usr/share/zoneinfo is one into the
 		// data volume): what is there, by the guest's own paths.
@@ -6128,6 +6125,11 @@ func (p *Process) statfsOf(path string) ([]byte, int64) {
 	}
 	if _, errno := p.statOf(path, true); errno == -eNOENT || errno == -eNOTDIR { // a file there is not is on no volume
 		return nil, errno
+	}
+	// A link the path ends in is followed to its volume (/Applications/Safari.app, of the data
+	// volume, leads to Preboot's App cryptex), as measured on macOS 27.3.
+	if to, ok := p.followedMeta(t, true); ok {
+		t = to
 	}
 	return p.statfsAt(t.path), 0
 }

@@ -506,8 +506,8 @@ func TestBuildManifestDeviceAndDeviceTreeResolution(t *testing.T) {
 	if err != nil || fsPath != "001-fs.dmg" {
 		t.Fatalf("fileSystemDmg = %q (%v), want 001-fs.dmg", fsPath, err)
 	}
-	if _, err := systemOsDmg(ids); !errors.Is(err, ErrNoSystemOS) {
-		t.Fatalf("systemOsDmg error = %v, want ErrNoSystemOS", err)
+	if _, err := cryptexDmg(ids, "Cryptex1,SystemOS"); !errors.Is(err, ErrNoCryptex) {
+		t.Fatalf("cryptexDmg error = %v, want ErrNoCryptex", err)
 	}
 
 	// MacBookPro18,1 resolves directly via Ap,ProductType without touching DeviceTree.
@@ -515,9 +515,9 @@ func TestBuildManifestDeviceAndDeviceTreeResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forDevice(macbookpro18,1): %v", err)
 	}
-	sysPath, err := systemOsDmg(ids2)
+	sysPath, err := cryptexDmg(ids2, "Cryptex1,SystemOS")
 	if err != nil || sysPath != "002-sys.dmg" {
-		t.Fatalf("systemOsDmg = %q (%v), want 002-sys.dmg", sysPath, err)
+		t.Fatalf("cryptexDmg = %q (%v), want 002-sys.dmg", sysPath, err)
 	}
 
 	// Unknown device fails clearly.

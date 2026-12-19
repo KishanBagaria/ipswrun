@@ -7,12 +7,18 @@ import (
 	"io"
 )
 
-// ErrCompressedMember is what a deflate-compressed member is refused with unless streaming is allowed.
+// ErrCompressedMember is what a large deflate-compressed member is refused with unless streaming
+// is allowed.
 var ErrCompressedMember = errors.New("cannot be read by range")
+
+// smallMember is the most a deflate-compressed member may be to be downloaded whole without
+// streaming being allowed: the App cryptex's image (33 MB of macOS 27.2.1's, 9 MB of iOS 27.2.1's),
+// and not a system volume's (gigabytes).
+const smallMember = 128 << 20
 
 // openMember exposes one member of the restore image's ZIP as random-access bytes plus their length.
 func (m *Image) openMember(member *zip.File) (io.ReaderAt, int64, error) {
-	if m.streaming && member.Method == zip.Deflate {
+	if member.Method == zip.Deflate && (m.streaming || member.CompressedSize64 <= smallMember) {
 		file, err := m.inflate(member)
 		if err != nil {
 			return nil, 0, fmt.Errorf("stream %s: %w", member.Name, err)

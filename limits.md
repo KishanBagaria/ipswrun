@@ -203,7 +203,8 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 | Mail | Requires `com.apple.accountsd.accountmanager`. |
 | Books | Requires `com.apple.ibooks.BLService` and `com.apple.BKAgentService`. |
 | Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |
-| Preview, Safari, App Store | Missing `com.apple.ContainerMigrationService`, missing cryptex app, and connection failure respectively. |
+| Preview, App Store | Missing `com.apple.ContainerMigrationService` and connection failure respectively. |
+| Safari | Needs `com.apple.ContainerMigrationService`, and puts up no window: WebKit's service bundles are not started. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
 | System Settings | The search finds no pane (Appearance, Displays, About). |
 

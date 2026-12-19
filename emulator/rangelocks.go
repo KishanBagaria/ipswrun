@@ -490,14 +490,29 @@ func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	return 0
 }
 
+// The namespaces of lock identities that are not a host file's, each apart from the others (and
+// kept in snapshots): a terminal's ends, the path of a file with no inode, each restore image
+// volume's objects, and a disk's node.
+const (
+	lockTerminal = ^uint64(0) - iota
+	lockPath
+	lockSystem
+	lockSystemCryptex
+	lockDisk
+	lockAppCryptex
+)
+
 // Keep image objects disjoint from terminals and path-based locks.
 func (inode *Inode) lockID() (hostFile, bool) {
 	if inode == nil || inode.ObjectID == 0 {
 		return hostFile{}, false
 	}
-	dev := ^uint64(0) - 2
-	if inode.Cryptex {
-		dev--
+	dev := lockSystem
+	switch {
+	case inode.App:
+		dev = lockAppCryptex
+	case inode.Cryptex:
+		dev = lockSystemCryptex
 	}
 	return hostFile{dev: dev, ino: inode.ObjectID}, true
 }
@@ -535,7 +550,7 @@ func (m *Machine) imageLockID(f fd, create bool) (hostFile, bool) {
 		n = uint64(len(m.lockNames))
 		m.lockNames[path] = n
 	}
-	return hostFile{dev: ^uint64(0) - 1, ino: n}, true
+	return hostFile{dev: lockPath, ino: n}, true
 }
 
 func (m *Machine) hasDescriptor(state *status) bool {
@@ -665,11 +680,11 @@ func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 			return -eNOSYS
 		}
 		// each end of a terminal is a file of its own, as measured
-		id = hostFile{dev: ^uint64(0), ino: td.tty.id<<1 | uint64(truth(td.first))}
+		id = hostFile{dev: lockTerminal, ino: td.tty.id<<1 | uint64(truth(td.first))}
 	case *diskFD:
 		// a disk's node is a file of devfs, whose locks are the kernel's own (MNTK_LOCK_LOCAL), as
 		// measured on macOS 27.2 of a block and a raw node
-		id = hostFile{dev: ^uint64(0) - 4, ino: uint64(td.node.Dev)<<1 | uint64(truth(td.node.Block))} // apart from the images' (lockID, imageLockID)
+		id = hostFile{dev: lockDisk, ino: uint64(td.node.Dev)<<1 | uint64(truth(td.node.Block))}
 	case *pipeFD, *socketFD, *shmFile, *userKqueue, *stdioFile: // as measured of a pipe, a socket, a kqueue and named memory
 		return -eNOTSUP
 	default:

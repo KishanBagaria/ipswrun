@@ -149,7 +149,7 @@ func TestOTAArchiveAA01AndCache(t *testing.T) {
 			t.Fatalf("got version=%q build=%q board=%q", img.Version(), img.Build(), img.Board())
 		}
 		if _, err := img.Open(SystemOS, "/System/Library/dyld"); err == nil {
-			t.Fatalf("expected ErrNoSystemOS for SystemOS on OTA")
+			t.Fatalf("expected ErrNoCryptex for SystemOS on OTA")
 		}
 		f, err := img.Open(FileSystem, "/usr/lib/hello.txt")
 		if err != nil || f == nil {

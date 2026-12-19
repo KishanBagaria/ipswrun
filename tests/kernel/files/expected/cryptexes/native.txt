@@ -1,0 +1,15 @@
+/Applications/Safari.app: a link to ../System/Cryptexes/App/System/Applications/Safari.app
+/System/Volumes/Preboot/Cryptexes/App: Library System usr
+/System/Cryptexes/App/System/Applications: Safari.app
+/Applications/Safari.app: a directory
+/Applications/Safari.app/Contents/Info.plist: a file that begins <?xml
+/Applications/Safari.app/Contents/MacOS/Safari: a file that begins otherwise
+/System/Cryptexes/App/System/Library/LaunchAgents/com.apple.SafariLaunchAgent.plist: a file that begins <?xml
+/System/Library/PrivateFrameworks/Safari.framework/Resources/Info.plist: a file that begins <?xml
+/System/Library/Frameworks/WebKit.framework/Resources/Info.plist: a file that begins <?xml
+/System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/Current/XPCServices: a directory
+/Applications/Safari.app: on /System/Volumes/Preboot, open on /System/Volumes/Preboot, the same file, at /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app
+/Applications/Safari.app/Contents/Info.plist: on /System/Volumes/Preboot, open on /System/Volumes/Preboot, the same file, at /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist
+/System/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist: on /System/Volumes/Preboot, open on /System/Volumes/Preboot, the same file, at /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist
+/System/Library/Frameworks/WebKit.framework/Resources/Info.plist: on /System/Volumes/Preboot, open on /System/Volumes/Preboot, the same file, at /System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/Info.plist
+/usr/bin/tar: on /, open on /, the same file, at /usr/bin/bsdtar

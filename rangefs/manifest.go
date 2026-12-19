@@ -170,16 +170,18 @@ func fileSystemDmg(identities []buildIdentity) (string, error) {
 	}
 }
 
-func systemOsDmg(identities []buildIdentity) (string, error) {
+// cryptexDmg is the disk image of the cryptex the manifest has under key (Cryptex1,SystemOS,
+// Cryptex1,AppOS), the same for every identity of the device.
+func cryptexDmg(identities []buildIdentity, key string) (string, error) {
 	var dmgs []string
 	for _, bi := range identities {
-		comp, ok := bi.Manifest["Cryptex1,SystemOS"]
+		comp, ok := bi.Manifest[key]
 		if !ok {
 			continue
 		}
 		p := comp.Info.Path
 		if p == "" {
-			return "", fmt.Errorf("invalid SystemOS path for device class %q", bi.Info.DeviceClass)
+			return "", fmt.Errorf("invalid %s path for device class %q", key, bi.Info.DeviceClass)
 		}
 		if !slices.Contains(dmgs, p) {
 			dmgs = append(dmgs, p)
@@ -187,11 +189,11 @@ func systemOsDmg(identities []buildIdentity) (string, error) {
 	}
 	switch len(dmgs) {
 	case 0:
-		return "", fmt.Errorf("no SystemOS DMG found: %w", ErrNoSystemOS)
+		return "", fmt.Errorf("no %s DMG found: %w", key, ErrNoCryptex)
 	case 1:
 		return dmgs[0], nil
 	default:
-		return "", fmt.Errorf("multiple SystemOS DMGs found (%s); select a device", strings.Join(dmgs, ", "))
+		return "", fmt.Errorf("multiple %s DMGs found (%s); select a device", key, strings.Join(dmgs, ", "))
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/KishanBagaria/ipswrun/rangefs"
 )
 
 func TestPrebootStorage(t *testing.T) {
@@ -25,6 +27,9 @@ func TestPrebootStorage(t *testing.T) {
 		}
 		if _, ok := p.writableTarget(cryptexLink + "/usr/lib"); ok {
 			t.Error("SystemOS graft is writable")
+		}
+		if _, ok := p.writableTarget(appCryptexLink + "/System/Applications"); ok {
+			t.Error("App graft is writable")
 		}
 		p.uid, p.gid = 501, 20
 		if r := p.doMkdir(child, 0o705); r != -eACCES {
@@ -122,5 +127,29 @@ func TestPrebootBackingPath(t *testing.T) {
 	}
 	if _, err := prebootMount(host, ""); err == nil {
 		t.Fatal("followed volume symlink outside the data directory")
+	}
+}
+
+// The cryptexes' paths are their images' (Safari is in the App cryptex's), however they are named.
+func TestGraftPaths(t *testing.T) {
+	for _, c := range []struct{ path, vol, rel string }{
+		{grafted("/System/Cryptexes/App/System/Applications/Safari.app"), rangefs.AppOS, "/System/Applications/Safari.app"},
+		{appCryptex, rangefs.AppOS, "/"},
+		{canonical("/System/Cryptexes/OS/usr/lib"), rangefs.SystemOS, "/usr/lib"},
+		{"/System/Cryptexes/Apps", rangefs.FileSystem, "/System/Cryptexes/Apps"},
+		{"/Applications/Safari.app", rangefs.FileSystem, "/Applications/Safari.app"},
+	} {
+		if vol, rel := imagePath(c.path); vol != c.vol || rel != c.rel {
+			t.Errorf("imagePath(%s) = %s:%s, want %s:%s", c.path, vol, rel, c.vol, c.rel)
+		}
+	}
+	// Each cryptex's objects lock apart from the other's, the system volume's and a disk's node.
+	ids := map[uint64]bool{lockDisk: true}
+	for _, inode := range []Inode{{ObjectID: 1}, {ObjectID: 1, Cryptex: true}, {ObjectID: 1, Cryptex: true, App: true}} {
+		id, _ := inode.lockID()
+		if ids[id.dev] {
+			t.Errorf("lock namespace of %+v is another's", inode)
+		}
+		ids[id.dev] = true
 	}
 }

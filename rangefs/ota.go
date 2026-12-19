@@ -221,8 +221,8 @@ func (m *Image) otaVolumeFor(vol string) (*otaVolume, error) {
 	switch vol {
 	case FileSystem:
 		return m.openOTAVolume()
-	case SystemOS:
-		return nil, ErrNoSystemOS
+	case SystemOS, AppOS:
+		return nil, ErrNoCryptex
 	}
 	return nil, fmt.Errorf("unknown volume %q", vol)
 }

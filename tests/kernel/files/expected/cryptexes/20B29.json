@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "/Applications/Safari.app: a link to \n/System/Volumes/Preboot/Cryptexes/App: not listed\n/System/Cryptexes/App/System/Applications: not listed\n/Applications/Safari.app: a directory\n/Applications/Safari.app/Contents/Info.plist: a file that begins <?xml\n/Applications/Safari.app/Contents/MacOS/Safari: a file that begins otherwise\n/System/Cryptexes/App/System/Library/LaunchAgents/com.apple.SafariLaunchAgent.plist: not there\n/System/Library/PrivateFrameworks/Safari.framework/Resources/Info.plist: a file that begins <?xml\n/System/Library/Frameworks/WebKit.framework/Resources/Info.plist: a file that begins <?xml\n/System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/Current/XPCServices: not there\n/Applications/Safari.app: not there\n/Applications/Safari.app/Contents/Info.plist: not there\n/System/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist: not there\n/System/Library/Frameworks/WebKit.framework/Resources/Info.plist: not there\n/usr/bin/tar: on /, open on /, the same file, at /usr/bin/bsdtar\n",
+  "version": "11.0.1"
+}

@@ -152,21 +152,72 @@ func inCacheDir(dirs map[string]bool, path string) bool {
 	return false
 }
 
-// inodeOf is what the volume's record of an entry says of its owner and permissions.
-func inodeOf(e rangefs.Entry) *Inode {
-	return &Inode{ObjectID: e.ObjectID, Links: e.Links, Cryptex: e.Volume == rangefs.SystemOS, Mode: uint16(e.Mode), UID: e.UID, GID: e.GID, Flags: e.Flags, Times: e.Times}
+// graft is a cryptex a Mac grafts on its Preboot volume, from a disk image of its own in the
+// restore image: where it is, the system volume's link to it, and the image's volume.
+type graft struct{ at, link, volume string }
+
+var grafts = [...]graft{{cryptex, cryptexLink, rangefs.SystemOS}, {appCryptex, appCryptexLink, rangefs.AppOS}}
+
+// grafted is a path with the system volume's link to a graft on the way followed.
+// limit(diverge): /System/Cryptexes/OS and App are seen as the grafts' directories themselves, where a Mac has symbolic links to them.
+// limit(diverge): an iPhone's cryptexes are at /System/Volumes/Preboot/Cryptexes as a Mac's are, where its system volume's links to them lead to /private/preboot/Cryptexes.
+func grafted(path string) string {
+	for _, g := range grafts {
+		if under(path, g.link) {
+			return g.at + path[len(g.link):]
+		}
+	}
+	return path
 }
 
-// realDirectory is the path of a directory of the system volume with every symbolic link on the
-// way to it followed; empty if there is no such directory.
+// imagePath is the restore image's volume a canonical guest path of the system is on, and the
+// path there: a cryptex's from its graft's root, and the system volume's.
+func imagePath(path string) (vol, rel string) {
+	for _, g := range grafts {
+		if under(path, g.at) {
+			return g.volume, "/" + strings.TrimPrefix(path[len(g.at):], "/")
+		}
+	}
+	return rangefs.FileSystem, path
+}
+
+// inodeOf is what the volume's record of an entry says of its owner and permissions.
+func inodeOf(e rangefs.Entry) *Inode {
+	return &Inode{ObjectID: e.ObjectID, Links: e.Links, Cryptex: e.Volume == rangefs.SystemOS || e.Volume == rangefs.AppOS, App: e.Volume == rangefs.AppOS, Mode: uint16(e.Mode), UID: e.UID, GID: e.GID, Flags: e.Flags, Times: e.Times}
+}
+
+// realDirectory is the path of a directory of the system volume, or of a cryptex grafted on
+// Preboot, with every symbolic link on the way to it followed; empty if there is no such directory.
+// A path into a graft, or through the system volume's link to one, is walked from the graft's
+// root, which is the cryptex's and not on the system volume, and only on a release that has it.
 func realDirectory(image *rangefs.Image, path string) (string, error) {
-	real := ""
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	for links := 0; len(parts) > 0; {
+	var real string
+	var parts []string
+	from := func(path string) error {
+		real, parts = "", strings.Split(strings.TrimPrefix(path, "/"), "/")
+		for _, g := range grafts {
+			if path = grafted(path); under(path, g.at) {
+				if _, err := image.Stat(g.volume, "/"); err != nil {
+					return err
+				}
+				real, parts = g.at, strings.Split(strings.TrimPrefix(path[len(g.at):], "/"), "/")
+				if parts[0] == "" {
+					parts = nil
+				}
+			}
+		}
+		return nil
+	}
+	err := from(path)
+	for links := 0; err == nil && len(parts) > 0; {
 		next := real + "/" + parts[0]
-		entry, err := image.Stat(rangefs.FileSystem, next)
-		if err != nil {
-			return "", err
+		if grafted(next) != next || slices.ContainsFunc(grafts[:], func(g graft) bool { return next == g.at }) {
+			err = from(pathpkg.Join(append([]string{next}, parts[1:]...)...))
+			continue
+		}
+		var entry rangefs.Entry
+		if entry, err = image.Stat(imagePath(next)); err != nil {
+			break
 		}
 		switch entry.Kind {
 		case rangefs.Directory:
@@ -179,13 +230,15 @@ func realDirectory(image *rangefs.Image, path string) (string, error) {
 			if !strings.HasPrefix(target, "/") {
 				target = real + "/" + target
 			}
-			parts = append(strings.Split(strings.TrimPrefix(pathpkg.Clean(target), "/"), "/"), parts[1:]...)
-			real = ""
+			err = from(pathpkg.Join(append([]string{pathpkg.Clean(target)}, parts[1:]...)...))
 		default:
 			return "", nil
 		}
 	}
-	return real, nil
+	if errors.Is(err, rangefs.ErrNoCryptex) {
+		return "", nil
+	}
+	return real, err
 }
 
 // visibleEntries lists a directory of the volume with only the entries visible says may be seen.
@@ -295,7 +348,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 				if err != nil {
 					// A release from before the cryptex has nothing to say about lacking one, and one
 					// volume's failure is said once, not for each directory looked in there.
-					if !errors.Is(err, rangefs.ErrNoSystemOS) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
+					if !errors.Is(err, rangefs.ErrNoCryptex) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
 						fmt.Fprintf(notes, "note: %v\n", err)
 					}
 					skipped = append(skipped, err)
@@ -391,13 +444,11 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		if f, ok := known[path]; ok {
 			return f, nil
 		}
-		// What the SystemOS cryptex has is under its mount point, as dyld looks for it there when
-		// it is not on the system volume (libobjc-trampolines.dylib from iOS 16). The same
-		// paths of it are allowed as of the system volume.
-		vol, rel := rangefs.FileSystem, path
-		if inCryptex, ok := strings.CutPrefix(path, cryptex+"/"); ok {
-			vol, rel = rangefs.SystemOS, "/"+inCryptex
-		}
+		// What a cryptex has is under its graft, as dyld looks for the SystemOS cryptex's there
+		// when it is not on the system volume (libobjc-trampolines.dylib from iOS 16), and a Mac
+		// has Safari in the App cryptex's. The same paths of them are allowed as of the system
+		// volume.
+		vol, rel := imagePath(path)
 		if !isAllowed(rel) && !(vol == rangefs.FileSystem && rel == guestDyld) {
 			// A sealed system volume has the directories on the way to every image of the shared
 			// cache, although the images' code is only in the cache, and dyld looks at them: it
@@ -446,7 +497,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			return f, nil
 		}
 		entry, err := image.Stat(vol, rel)
-		if errors.Is(err, rangefs.ErrNoSystemOS) { // a release with no cryptex has nothing there
+		if errors.Is(err, rangefs.ErrNoCryptex) { // a release with no cryptex has nothing there
 			known[path] = SystemFile{}
 			return SystemFile{}, nil
 		}
@@ -467,6 +518,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 				to = pathpkg.Join(pathpkg.Dir(path), to)
 			}
 			to = pathpkg.Clean(to)
+			to = grafted(to)           // into a cryptex (/Applications/Safari.app)
 			known[path] = SystemFile{} // a link that leads back to itself leads nowhere
 			if f, err = system(to); err != nil {
 				return SystemFile{}, err
@@ -475,14 +527,14 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			if !f.Dir && f.File == nil {
 				f = SystemFile{Link: f.Link, LinkInode: f.LinkInode, Leads: to} // off the volume: to the data volume, or nowhere
 			}
-			if f.Dir && f.Real == "" {
+			if (f.Dir || f.File != nil) && f.Real == "" {
 				f.Real = to
 			}
 		default:
 			// Nothing by that path as it is written: a directory on the way to it may be a link
 			// (a framework inside another is under Frameworks, which is one to
 			// Versions/Current/Frameworks), and it is then what is there by the path without them.
-			if parent := pathpkg.Dir(path); vol == rangefs.FileSystem && parent != "/" {
+			if parent := pathpkg.Dir(path); parent != "/" {
 				real, err := realDir(parent)
 				if err != nil {
 					return SystemFile{}, err
@@ -503,7 +555,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 					if f, err = system(through); err != nil {
 						return SystemFile{}, err
 					}
-					if f.Dir && f.Real == "" {
+					if (f.Dir || f.File != nil) && f.Real == "" {
 						f.Real = through
 					}
 				}
@@ -516,24 +568,32 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	var openProgram programOpener = func(path string) (dyldcache.File, bool, error) {
 		// The directories on the way may be links too, as a framework's are: a daemon's program
 		// is named through them (coreservicesd's is a link into CarbonCore's framework).
-		through := func(path string) string {
-			if real, err := realDirectory(image, pathpkg.Dir(path)); err == nil && real != "" {
-				return real + "/" + pathpkg.Base(path)
+		// A cryptex that cannot be read is an error, not a program that is not there.
+		through := func(path string) (string, error) {
+			real, err := realDirectory(image, pathpkg.Dir(path))
+			if err != nil || real == "" {
+				return path, err
 			}
-			return path
+			return real + "/" + pathpkg.Base(path), nil
 		}
-		path = through(path)
-		entry, err := image.Stat(rangefs.FileSystem, path)
+		var entry rangefs.Entry
+		path, err := through(path)
+		if err == nil {
+			entry, err = image.Stat(imagePath(path))
+		}
 		for links := 0; err == nil && entry.Kind == rangefs.Symlink && links < 16; links++ {
 			if strings.HasPrefix(entry.Target, "/") {
 				path = entry.Target
 			} else {
 				path = pathpkg.Join(pathpkg.Dir(path), entry.Target)
 			}
-			path = through(path)
-			entry, err = image.Stat(rangefs.FileSystem, path)
+			if path, err = through(path); err == nil {
+				entry, err = image.Stat(imagePath(path))
+			}
 		}
 		switch {
+		case errors.Is(err, rangefs.ErrNoCryptex): // a release with no such cryptex has nothing there
+			return nil, false, nil
 		case err != nil:
 			return nil, false, err
 		case entry.Kind == rangefs.Directory:
@@ -712,7 +772,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		readSystem: func(g Guest, read map[string][]byte) (Guest, error) {
 			if path, ok := strings.CutPrefix(g.Executable, SystemPrefix); ok {
 				if read[path] == nil {
-					f, err := image.Open(rangefs.FileSystem, path)
+					f, err := image.Open(imagePath(grafted(path))) // a cryptex's by its graft or the link to it
 					if err == nil && f == nil {
 						err = fmt.Errorf("the system volume has no file %s", path)
 					}
@@ -1144,7 +1204,7 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 
 // Preboot's root is root:wheel 0755 on a Mac. The restore image
 // supplies the graft, not the directories created by boot daemons.
-// limit(diverge): Preboot contains only the cryptex graft and files created by the guest. Other boot-generated contents are absent.
+// limit(diverge): Preboot contains only the cryptexes' grafts (OS and App) and files created by the guest. Other boot-generated contents are absent.
 func prebootTemplate(rel string) (TemplateEntry, error) {
 	if rel == "." {
 		return TemplateEntry{Dir: true, Inode: &Inode{Mode: 0o755}}, nil

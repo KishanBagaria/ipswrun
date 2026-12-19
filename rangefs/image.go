@@ -25,11 +25,12 @@ import (
 const (
 	FileSystem = "fs"  // the system volume
 	SystemOS   = "sys" // the SystemOS cryptex
+	AppOS      = "app" // the App cryptex (Safari and what goes with it)
 )
 
-// ErrNoSystemOS is in the error of a SystemOS read on a restore image that has no SystemOS cryptex:
+// ErrNoCryptex is in the error of a cryptex's read on a restore image that has no such cryptex:
 // every release before macOS 13 and iOS 16, which keep everything in the system volume.
-var ErrNoSystemOS = errors.New("cryptex not found")
+var ErrNoCryptex = errors.New("cryptex not found")
 
 // Image is a remote or local restore image (IPSW or MobileAsset OTA) whose volumes are opened on first use.
 type Image struct {
@@ -571,7 +572,9 @@ func (m *Image) volume(kind string) (*apfsVolume, error) {
 	case FileSystem:
 		name, err = fileSystemDmg(identities)
 	case SystemOS:
-		name, err = systemOsDmg(identities)
+		name, err = cryptexDmg(identities, "Cryptex1,SystemOS")
+	case AppOS:
+		name, err = cryptexDmg(identities, "Cryptex1,AppOS")
 	default:
 		err = fmt.Errorf("unknown volume %q", kind)
 	}

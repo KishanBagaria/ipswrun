@@ -67,13 +67,15 @@ const (
 	GuestExe = "/emu/guest"
 	// GuestHooks is the directory the libraries of the run's hooks are in inside the guest, each
 	// by its own name.
-	GuestHooks  = "/emu/hooks/"
-	guestDyld   = "/usr/lib/dyld"
-	cryptex     = "/System/Volumes/Preboot/Cryptexes/OS"
-	cryptexLink = "/System/Cryptexes/OS"
-	exeInode    = 0x5105F2A
-	dyldInode   = 0x5105F2B
-	cacheInode  = 0x5105F30
+	GuestHooks     = "/emu/hooks/"
+	guestDyld      = "/usr/lib/dyld"
+	cryptex        = "/System/Volumes/Preboot/Cryptexes/OS"
+	cryptexLink    = "/System/Cryptexes/OS"
+	appCryptex     = "/System/Volumes/Preboot/Cryptexes/App"
+	appCryptexLink = "/System/Cryptexes/App"
+	exeInode       = 0x5105F2A
+	dyldInode      = 0x5105F2B
+	cacheInode     = 0x5105F30
 
 	// The machine a guest sees, however it asks, the pid of the first process, and the user every
 	// process that is not root's runs as.
@@ -277,7 +279,8 @@ func (e *StopError) Unwrap() error { return e.Cause }
 type SystemFile struct {
 	File dyldcache.File // a regular file, read as the guest reads or touches it
 	Dir  bool
-	// Real, of a directory reached through symbolic links, is its path without them.
+	// Real, of a directory or file reached through symbolic links, is its path without them: where
+	// it is, as F_GETPATH and statfs say (measured on macOS 27.3).
 	Real string
 	// ReadDir lists the directory's entries when Dir is true and the volume backs it.
 	ReadDir func() ([]string, error)
@@ -296,7 +299,8 @@ type SystemFile struct {
 type Inode struct {
 	ObjectID uint64 // APFS object number, zero for synthetic or archive entries
 	Links    uint32 // number of hard links for a non-directory APFS inode
-	Cryptex  bool   // the number belongs to SystemOS, independently of the path used to reach it
+	Cryptex  bool   // the number belongs to a cryptex (SystemOS, or AppOS if App), independently of the path used to reach it
+	App      bool
 	Mode     uint16
 	UID, GID uint32
 	Flags    uint32   // those it carries beside its mode (st_flags)
