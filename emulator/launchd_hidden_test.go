@@ -360,3 +360,54 @@ func TestLaunchdNonLaunchingHeldThenLoaded(t *testing.T) {
 		}
 	})
 }
+
+// A check-in with flags 256 claims a non-launching name's port as one with 512 does, and is refused
+// once it is claimed; of a name that launches it is given a port of its own each time, before the
+// name is claimed and after (macOS 27.3, measured of an agent's names).
+func TestLaunchdListenerCheckInFlags(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const quiet, plain = "test.quiet", "test.plain"
+		j := &Job{Label: quiet, plist: &launchdJob{Label: quiet, MachServices: map[string]any{quiet: map[string]any{"_ExperimentalNonLaunching": true}, plain: true}}}
+		g := &Guest{Job: j, Services: []string{quiet, plain}}
+		m.cfg.Launch = func(string, bool) (*Guest, error) { return g, nil }
+		m.reserveServices(g, false, "")
+		child := siblingProcess(t, p, 501)
+		child.plist = j
+		m.services[quiet].provider = child
+		m.services[plain].provider = child
+		checkIn := func(name string, flags uint64) *xpcDictionary {
+			return askLaunchdDictionary(t, child, routineCheckIn, (&xpcDictionary{}).set("type", uint64(6)).set("name", name).set("handle", uint64(0)).set("flags", flags))
+		}
+		port := func(reply *xpcDictionary) *port {
+			if r := child.names[reply.port("port")]; r != nil {
+				return r.port
+			}
+			return nil
+		}
+
+		if reply := checkIn(quiet, 256); port(reply) != m.services[quiet].port || !reply.bool("non-launching") {
+			t.Errorf("flags 256 of a non-launching name: %v", reply)
+		}
+		for _, flags := range []uint64{256, 512, 768} {
+			if reply := checkIn(quiet, flags); reply.uint("error") != eALREADY {
+				t.Errorf("flags %d of a claimed non-launching name: %v", flags, reply)
+			}
+		}
+
+		first := checkIn(plain, 256)
+		if q := port(first); q == nil || q == m.services[plain].port || q.limit != 2 || m.services[plain].active {
+			t.Errorf("flags 256 of a name that launches: %v", first)
+		}
+		if reply := checkIn(plain, 0); port(reply) != m.services[plain].port {
+			t.Errorf("flags 0 after flags 256: %v", reply)
+		}
+		if q := port(checkIn(plain, 256)); q == nil || q == m.services[plain].port || q.limit != 2 {
+			t.Error("flags 256 of a claimed name that launches is not given a port of its own")
+		}
+		if reply := checkIn(plain, 768); reply.uint("error") != eALREADY {
+			t.Errorf("flags 768 of a claimed name that launches: %v", reply)
+		}
+	})
+}

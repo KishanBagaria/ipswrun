@@ -10,8 +10,8 @@ extern mach_port_t xpc_dictionary_extract_mach_recv(xpc_object_t, const char *);
 
 int main(void) {
 	if (!_xpc_domain_routine) return 2;
-	const int flags[] = {512, 512, 0, 0, 512};
-	for (int i = 0; i < 5; i++) {
+	const int flags[] = {512, 512, 0, 0, 512, 256, 768};
+	for (int i = 0; i < 7; i++) {
 		xpc_object_t q = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
 		xpc_dictionary_set_string(q, "name", "com.example.ipswrun.serviceport");
 		xpc_dictionary_set_uint64(q, "type", 6);

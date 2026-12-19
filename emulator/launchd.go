@@ -479,10 +479,15 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	}
 	checkIn := routine == routineCheckIn || routine == routineCheckInMach
 	quiet := checkIn && p.plist.serviceOptions(name).quiet
-	// A listener can claim the registered port without publishing it.
-	// Unflagged check-ins still receive independent ports.
+	// A listener can claim the registered port without publishing it, by a check-in with flags
+	// 512, 256 or both. Unflagged check-ins still receive independent ports. Of a name that
+	// launches, flags 256 alone is given an independent port each time, before the name is
+	// claimed and after (macOS 27.3, measured of an agent's names).
+	checkInFlags := request.uint("flags")
 	claimQuiet := quiet && routine == routineCheckIn && request.uint("type") == 6 &&
-		request.uint("handle") == 0 && request.uint("flags") == 512
+		request.uint("handle") == 0 && (checkInFlags == 256 || checkInFlags == 512 || checkInFlags == 768)
+	detachedListener := !quiet && routine == routineCheckIn && request.uint("type") == 6 &&
+		request.uint("handle") == 0 && checkInFlags == 256
 	if routine == routineEventPoll || routine == routineEventStream {
 		stream, ok := request.values["stream"].(string)
 		switch {
@@ -1654,6 +1659,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
+	case detachedListener:
+		p.detachedServicePort(reply)
+		bare = true
 	case checkIn && s.active && s.port.owner == p:
 		if routine == routineCheckIn {
 			bare = true
