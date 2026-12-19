@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "node 2\nkind 0 args 0 0 1 0 2 22\nkind 1 args 0 22 1 0 2 22\nkind 2 args 0 22 1 0 2 22\nkind 3 args 0 2 1 2 2 2\nkind 4 args 0 22 1 0 2 22\nkind 5 args 0 22 1 0 2 22\nkind 6 args 0 22 1 0 2 22\nkind 7 args 0 22 1 45 2 22\nkind 8 args 0 2 1 2 2 2\nlcid zero 45 negative 45 data 45 unchanged 1\nreadonly pid 1 empty 0 lcid 1 short 1 unknown 2\n",
+  "version": "15.6.1"
+}

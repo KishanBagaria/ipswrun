@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "ptmx: listed 1 mode 20666 uid 0 gid 4 access 0\nclone: first 1 next 1 same inode 1\nvolume: devfs devfs block size 512 nonempty 1 same counts 1\ngrowth: 64 nodes 37 blocks\nrestored: 1\n",
+  "version": "15.6.1"
+}

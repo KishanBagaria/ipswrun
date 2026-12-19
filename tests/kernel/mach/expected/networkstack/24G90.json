@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "found 1 and 1, same port 1\nclass 0 IONetworkStack\n",
+  "version": "15.6.1"
+}

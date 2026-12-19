@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "padded: 0 0 stat 1 attr 1\nempty: -1 22 stat 1 attr 1\nshort: -1 22 stat 1 attr 1\nnull: -1 14 stat 1 attr 1\nshort second field: -1 22 stat 1 attr 1\nunreadable padding: -1 14 stat 1 attr 1\n8192: 0 0 stat 1 attr 1\n8193: -1 12 stat 1 attr 1\ntoo large: -1 12 stat 1 attr 1\n",
+  "version": "15.6.1"
+}

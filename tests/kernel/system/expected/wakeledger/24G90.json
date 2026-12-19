@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "SFI classes 10 interrupt limit 45000 period 300000000000 elapsed advanced 1\nready interrupts 0 debit 0 idle subset 1 bins 0/0 SFI 0\n1 ms interrupts 1 debit 0 idle subset 1 bins 1/0 SFI 0\n3 ms interrupts 1 debit 0 idle subset 1 bins 0/1 SFI 0\n8 ms interrupts 1 debit 0 idle subset 1 bins 0/0 SFI 0\n",
+  "version": "15.6.1"
+}

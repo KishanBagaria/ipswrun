@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "wire ceilings 1\nnarrow 34 preserved 1\nregion 0 count 0 pages 0 tag 0 ledger 1 1\nlimit 0\ntoo much 35\nfirst 0\nregion 0 count 1 pages 0 tag 0 ledger 1 1\nnested 0\nregion 0 count 2 pages 0 tag 0 ledger 1 1\nrelease 0\nregion 0 count 1 pages 0 tag 0 ledger 1 1\nagain 0\nregion 0 count 1 pages 0 tag 0 ledger 1 1\nunmapped 1 1\nhole lock 12\nhole unlock 12\n",
+  "version": "15.6.1"
+}

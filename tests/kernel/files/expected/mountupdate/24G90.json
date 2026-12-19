@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "/usr/lib 0x40000 result -1 errno 22\n/dev 0x40001 result -1 errno 45\n/dev 0 result -1 errno 1\n/ 0x81 result -1 errno 1\n/System/Volumes/Data 0x40000 result -1 errno 45\n/System/Volumes/Data 0 result -1 errno 22\n/System/Volumes/Data 0x80 result -1 errno 1\n",
+  "version": "15.6.1"
+}

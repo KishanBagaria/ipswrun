@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "nonblock 0 linger 20 close 0 waited 1 all 1 partial 0 end 0\nnonblock 1 linger 20 close 0 waited 0 all 1 partial 0 end 0\nnonblock 0 linger 0 close 0 waited 0 all 0 partial 1 end -54\ndrain close 0 waited 1 early 1 all 1 end 0\nshutdown 2 result 0 early 54 ready 1 delayed 0 late 0 queued 1 write -32\nshutdown 0 result 0 early 0 ready 1 delayed 1 late 54 queued 1 write -32\n",
+  "version": "15.6.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "self -1 zero -22 missing -3 unknown 0 extra 0\ncase 0 initial 0 early -22 track 0 get 11 clear 0 after 3 zombie 3 track -3 status 0 reaped -3\ncase 1 initial 0 track 0 set 0 get 1 repeat -37 clean 0 zombie 1 track -3 status 9 reaped -3\ncase 2 initial 5 track 0 set 0 get 5 repeat -37 clean 0 zombie 1 track -3 status 0 reaped -3\ncase 3 initial 0 shutdown 0 zombie 1 track -3 status 9 reaped -3\ncase 4 initial 5 shutdown 0 zombie 1 track -3 status 9 reaped -3\ncase 5 initial 5 terminate 15 zombie 1 track -3 status 9 reaped -3\ncase 6 initial 5 zombie 5 track -3 status 0 reaped -3\ncase 7 initial 0 terminate 9 zombie 1 track -3 status 9 reaped -3\ncase 8 initial 0 terminate 15 zombie 0 track -3 status 15 reaped -3\n",
+  "version": "15.6.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "OSKernelCPUType table 1 direct 1 bytes 0 size 4\nIODeviceMemory table 0 direct 0 bytes 0xe00002be size 4096\nIOInterruptControllers table 0 direct 0 bytes 0xe00002be size 4096\nIOInterruptSpecifiers table 0 direct 0 bytes 0xe00002be size 4096\n",
+  "version": "15.6.1"
+}

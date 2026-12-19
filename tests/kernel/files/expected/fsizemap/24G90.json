@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "pwrite error 27 signals 1 size 3000 last a\nmapped before limit error 0 signals 0 size 3000 last c\nclonefile error 0 signals 0 size 3000 last d\nmapped after limit error 0 signals 0 size 3000 last d\nprivate error 0 signals 0 size 3000 last d\nfclonefileat error 0 signals 0 size 3000 last d\ndirectory error 0 signals 0 size 3000 last d\n",
+  "version": "15.6.1"
+}

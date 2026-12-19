@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "com.apple.iokit.matching check-in 1 result 0 fields 1 limit 6 senders 1\ncom.apple.iokit.matching check-in 2 result 37\ncom.apple.iokit.matching check-in 3 result 0 fields 1 limit 6 senders 1 same 1 queued 1\ncom.example.ipswrun.undeclared check-in 1 result 0 fields 1 limit 6 senders 1\ncom.example.ipswrun.undeclared check-in 2 result 37\ncom.example.ipswrun.undeclared check-in 3 result 0 fields 1 limit 6 senders 1 same 1 queued 1\n",
+  "version": "15.6.1"
+}

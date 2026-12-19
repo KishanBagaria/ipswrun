@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "allow: 0 port 1 0 port 1\ndeny: 1100 port 0 1100 port 0\nglobal: 0 port 1 1100 port 0\nlocal: 1100 port 0 1100 port 0\nglobal prefix: 0 port 1 1100 port 0\nlocal prefix: 1100 port 0 1100 port 0\n",
+  "version": "15.6.1"
+}

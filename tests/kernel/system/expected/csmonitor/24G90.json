@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "format 0x80600002 IU\nmonitor 1 need 4 read 4 tail 1\nby number 1 read 4\nshort 12 read 0 unchanged 1\n",
+  "version": "15.6.1"
+}

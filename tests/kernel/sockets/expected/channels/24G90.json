@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "null: 22\nshort: 22\nfault: 14\nversion zero: 45\nnull UUID: 22\nunknown instance: 2\nextra room: 2\nwide size: 22\nevent without pool: 22\nevent with pool: 2\nkey without length: 22\nmaximum key: 2\nlong key: 22\nlength without key: 22\nkey fault: 14\n511 missing 9 stdout 19 controller 19 wide 19\n512 missing 9 stdout 19 controller 19 wide 19\n513 missing 9 stdout 19 controller 19 wide 19\n514 missing 9 stdout 19 controller 19 wide 19\n",
+  "version": "15.6.1"
+}

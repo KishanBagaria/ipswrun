@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "flavor 0 arg 0 result -45 full 0 short 0 delay 0\nflavor 1 arg 0 result 0 full 0 short 0 delay 0\nflavor 1 arg 1 result 0 full 200 short 200 delay 0\nflavor 1 arg 2 result 0 full 400 short 400 delay 0\nflavor 1 arg 3 result 0 full 600 short 600 delay 0\nflavor 1 arg 4 result -22 full 600 short 600 delay 0\nflavor 1 arg 100000001 result 0 full 200 short 200 delay 0\nflavor 4 arg 1 result 0 full 40200 short 40200 delay 1\nfork full 40000 short 40000 delay 1\nflavor 1 arg 2 result 0 full 40400 short 40400 delay 1\nexec full 40000 short 40000 delay 1\nspawn full 600 short 600 delay 0\nflavor 1 arg 0 result 0 full 40000 short 40000 delay 1\nflavor 4 arg 0 result 0 full 0 short 0 delay 0\nflavor 5 arg 0 result -45 full 0 short 0 delay 0\nflavor 99 arg 0 result -45 full 0 short 0 delay 0\n",
+  "version": "15.6.1"
+}

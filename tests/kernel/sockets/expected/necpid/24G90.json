@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "null -22 -22 width -22 -22 short -22\ntype -2 input -14 output -14 untouched 1\nget 0 executable 1 length 32 nonzero 1 tail 1\nagain 0 same 1\nset null -80 self -80\n",
+  "version": "15.6.1"
+}

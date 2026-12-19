@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "file: 0x8\nalias: 0x8\nlink: 0x8000\nsubdir: 0x1\ncleared\nfile: 0\nalias: 0\nlink: 0\nsubdir: 0\n",
+  "version": "15.6.1"
+}

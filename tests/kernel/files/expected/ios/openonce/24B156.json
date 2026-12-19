@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "opened once: 0\nopened again: -1 Resource busy\nthat closed: 0\nthrough a duplicate: 0\nheld by a child too: 0\nopened by another process: -1 Resource busy\nthat process gone: 0\nmapped shared, its descriptor closed, opened again: -1 Resource busy\nunmapped: 0\nmapped privately: -1 Resource busy\nunmapped again: 0\nopened again only to be told of events: -1 Resource busy\nan argument of 7: 0\nthe argument after: 7\nwith options: 0\nwith no argument: -1 Bad address\nof a device: -1 Inappropriate ioctl for device\nby its path: -1 Invalid argument\nby the path of nothing: -1 Invalid argument\n",
+  "version": "27.2.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "child: wake 0 waited 0\n3: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0\n6: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0\n",
+  "version": "15.6.1"
+}

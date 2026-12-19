@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "setup 0\nconnect 0\nqueued write 0\nmode 0 owner 0 async 0\naccept 0\naccepted type 1 flags 3/0 state 2 options 0 queue 0/0 error 0 peer 1 [1 8192 512 65536 1 104 0] [0 8192 0 65536 2048 100 0]\naccepted write 0\nclient close 0\nserver close 0\nsetup 0\nconnect 1\nqueued write 0\nmode 1 owner 1 async 0\naccept 0\naccepted type 1 flags 3/0 state 2 options 0 queue 0/0 error 0 peer 1 [1 8192 512 65536 1 104 0] [0 8192 0 65536 2048 100 0]\naccepted write 0\nclient close 0\nserver close 0\nsetup 0\nconnect 0\nqueued write 0\nmode 2 owner 0 async 1\naccept 0\naccepted type 1 flags 43/0 state 202 options 0 queue 0/0 error 0 peer 1 [1 8192 512 65536 1 114 0] [0 8192 0 65536 2048 110 0]\naccepted write 0\nclient close 0\nserver close 0\nsetup 0\nconnect 1\nqueued write 0\nmode 3 owner 1 async 1\naccept 0\naccepted type 1 flags 43/0 state 202 options 0 queue 0/0 error 0 peer 1 [1 8192 512 65536 1 114 0] [0 8192 0 65536 2048 110 0]\naccepted write 1\nclient close 1\nserver close 1\nlistener close 1\n",
+  "version": "15.6.1"
+}

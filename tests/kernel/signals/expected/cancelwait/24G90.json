@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "read: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\npoll: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nselect: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsleep: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ndisabled: cancel 0 join 0 cancelled 1 cleanup 21 passed 2\ntestcancel: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ncondition: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\njoin: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigwait: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigsuspend: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsemaphore: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\n",
+  "version": "15.6.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "4 threads, 5000 waits each on a due timer: 0 without the event, 0 with another\n",
+  "version": "15.6.1"
+}

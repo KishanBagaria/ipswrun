@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "plain: ended by signal 6, core 0; a handler ran: no\nhandled: exited 40; a handler ran: yes\nhandled by one that returns: ended by signal 9, core 0; a handler ran: yes\nblocked: ended by signal 6, core 0; a handler ran: no\nignored: ended by signal 9, core 0; a handler ran: no\nfrom a thread: ended by signal 6, core 0; a handler ran: no\nthe parent goes on\n",
+  "version": "27.2.1"
+}

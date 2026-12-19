@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "empty size -93 get -93 '' listed 0\nset 0\nlinked size 3 get 3 'one' listed 1\npath get 3\nnull value -22\ncreate again -17\nshort -34 list -34\nnofollow -22 -22 -22 -22\nsurvivor chmod 0 stat 0 mode 640 links 1\nsurvivor size 3 get 3 'one' listed 1\npath replace 0\nreplaced size 3 get 3 'two' listed 1\ndenied size -13 get -13 '' listed -13\nwrite denied -13\nunlinked size 3 get 3 'two' listed 1\ndetached denied size -13 get -13 '' listed -13\nreplace 0\nreplace ctime 1\nchanged size 3 get 3 'new' listed 1\nnew files -93 -93\nremove 0\nremove ctime 1\nremoved size -93 get -93 '' listed 0\nremove again -93\n",
+  "version": "15.6.1"
+}

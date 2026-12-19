@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "opened 46\nget -102 io 0\nset pid -102 io 0\nset group -102 io 0\nset missing -3 io 0\nfio set pid -102 io 0\nfio set missing -3 io 0\nfio get -102 io 0\ntty set -102 io 0\ntty get -102 io 0\nvalue 123 owner 0\nbad input -14 io 0\nbad owner -14 io 0\nbad tty -14 io 0\nbad output -14 io 0\nboth owner 0 io 0\nboth owners -1 -1 -1\nat open write 1 io 0\nat open read 1 io 0\nboth enable 0 io 0\nboth write 1 io 1\nboth read 1 io 1\nreader owner 0 io 0\nsplit owners 1 -1 -1\nclose r 0 io 0\nclose w 0 io 0\nclose both 0 io 1\nside 0\nowner 0 io 0\nasync 0 io 0\nflags 44 4 owners 1 0 1\nempty zero write 0 io 1\nempty read -35 io 0\nwrite 1 io 1\nwrite more 1 io 1\nzero write 0 io 1\nzero read 0 io 0\nread 1 io 0\ndrain 1 io 0\ndisable 0 io 0\ndisabled flags 44 4\noff write 1 io 0\noff read 1 io 0\nenable 0 io 0\nenabled flags 44 44\nsecond close 0 io 0\non write 1 io 1\non read 1 io 0\nclose peer 0 io 1\nreopen 1 io 0\nclose self 0 io 0\nclose remaining 0 io 1\nside 1\nowner 0 io 0\nasync 0 io 0\nflags 45 5 owners 0 1 1\nempty zero write 0 io 0\nempty read -35 io 0\nwrite 1 io 0\nwrite more 1 io 0\nzero write 0 io 0\nzero read 0 io 0\nread 1 io 1\ndrain 1 io 1\ndisable 0 io 0\ndisabled flags 10045 5\noff write 1 io 0\noff read 1 io 0\nenable 0 io 0\nenabled flags 10045 45\nsecond close 0 io 0\non write 1 io 0\non read 1 io 1\nclose peer 0 io 1\nreopen 1 io 0\nclose self 0 io 0\nclose remaining 0 io 1\n",
+  "version": "15.6.1"
+}

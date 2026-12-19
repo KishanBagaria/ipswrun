@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "1184 flags 1 status 0 type 4 mode 600 owner 1 refs 2 name 1\n1184 flags 7 status 0 type 4 mode 600 owner 1 refs 3 name 1\n1184 flags 1 status 0 type 4 mode 600 owner 1 refs 2 name 1\n1184 flags 1 status 1 type 4 mode 600 owner 1 refs 2 name 1\n1184 flags 1 status 0 type 4 mode 600 owner 1 refs 1 name 1\nshort -12 fault -14 wrong -9\nclosed -9\n",
+  "version": "15.6.1"
+}

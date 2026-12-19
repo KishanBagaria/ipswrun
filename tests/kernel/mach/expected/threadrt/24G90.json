@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "initial set -1 get 0 count 4 default 1 values 0 120000 240000 1\nshort get set -1 get 4 count 3 default 0 values -7 -7 -7 -7\nlarge get set -1 get 0 count 16 default 1 values 0 120000 240000 1\nextra words zero 1 sentinel -7\nshort set set 4 get 0 count 4 default 1 values 0 120000 240000 1\nconstraint set 4 get 0 count 4 default 1 values 0 120000 240000 1\nbelow set 4 get 0 count 4 default 1 values 0 120000 240000 1\nminimum set 0 get 0 count 4 default 0 values 0 1200 2400 1\nmaximum set 0 get 0 count 4 default 0 values 0 1200000 1200000 1\nabove set 4 get 0 count 4 default 1 values 0 120000 240000 1\nrounded set 0 get 0 count 4 default 0 values 48000 6000 12001 0\ncapped set 0 get 0 count 4 default 0 values 0 1200000 3000000 1\ndefault set 0 get 0 count 4 default 1 values 0 120000 240000 1\nextra set 0 get 0 count 5 default 0 values 0 6000 12000 1\nextra words zero 1 sentinel -7\nrequested set 0 get 0 count 4 default 0 values 0 6000 12000 1\nRR 0 values 63 97 10 0 -1 extended 0 policy 2 priority 97 max 63 sharing 0/1 default 1\nrestored set -1 get 0 count 4 default 1 values 0 120000 240000 1\n",
+  "version": "15.6.1"
+}

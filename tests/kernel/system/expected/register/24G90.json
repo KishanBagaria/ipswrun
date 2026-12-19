@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "with a port: register 0\n  again 1101\n  itself: lookup 0, a port\n  itself: check-in 1103, no port\n  a child: lookup 0, a port\n  a child: check-in 1100, no port\n  a child: register 1100\n  once its port is gone: lookup 1102, no port\nno port: register 0\n  again 1101\n  with a port 1101\n  itself: lookup 0, no port\n  itself: check-in 1103, no port\n  a child: lookup 0, no port\n  a child: check-in 1100, no port\n  a child: register 1100\n",
+  "version": "15.6.1"
+}

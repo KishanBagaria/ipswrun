@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "send 19 normal receive 0 no-senders before 0 after 1\nsend 20 normal receive 0 no-senders before 0 after 1\nsend 17 normal receive 0 no-senders before 0 after 1\nsend 19 small receive 0x10004004 no-senders before 0 after 1\nsend 20 small receive 0x10004004 no-senders before 0 after 1\nsend 17 small receive 0x10004004 no-senders before 0 after 1\n",
+  "version": "15.6.1"
+}

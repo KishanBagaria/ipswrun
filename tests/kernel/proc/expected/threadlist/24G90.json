@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "flavor 6 bytes 16 main 1 worker 1 untouched 1\n15 bytes returned 8 main 1 untouched 1\nbytes/errno for null size 0 and 8, short, missing short, missing, kernel and launchd 0/12 0/14 0/12 0/12 0/3 0/1 0/1\nflavor 28 bytes 16 main 1 worker 1 untouched 1\n15 bytes returned 8 main 1 untouched 1\nbytes/errno for null size 0 and 8, short, missing short, missing, kernel and launchd 0/12 0/14 0/12 0/12 0/3 0/1 0/1\n",
+  "version": "15.6.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "task host same 1 io distinct 1\nslot -1 errors 4 4 port none repeat 1\nslot 0 errors 4 4 port none repeat 1\nslot 1 errors 4 4 port none repeat 1\nslot 2 errors 4 4 port none repeat 1\nslot 3 errors 4 4 port none repeat 1\nslot 4 errors 4 4 port none repeat 1\nslot 7 errors 4 4 port none repeat 1\nslot 37 errors 4 4 port none repeat 1\n",
+  "version": "15.6.1"
+}

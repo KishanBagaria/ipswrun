@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "trigger null: errno 22\ntrigger null short: errno 22\ntrigger short: errno 34\ntrigger long: errno 34\ntrigger wide: errno 34\ntrigger fault: errno 14\ntrigger empty: errno 22\ntrigger unknown: errno 2\nguideline null: errno 22\nguideline short: errno 22\nguideline long: errno 22\nguideline wide: 0\nguideline fault: errno 14\nempty: 0\nbelow 5 MiB: 0\n5 MiB: 1\n5 MiB uplink, any network: 1\nlargest, all bits set: 1\n",
+  "version": "15.6.1"
+}

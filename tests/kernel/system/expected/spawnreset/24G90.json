@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "inherit: groups and IDs match\nreset: groups and IDs match\nsetexec: groups and IDs match\nfork: groups match\n",
+  "version": "15.6.1"
+}

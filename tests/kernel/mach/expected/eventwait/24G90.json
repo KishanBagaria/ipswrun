@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "competing 4/9 worker 0/3\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 14/1\n",
+  "version": "15.6.1"
+}

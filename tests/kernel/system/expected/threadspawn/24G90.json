@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "taking (24, 24): 0 errno 0\na program it starts by posix_spawn: 0\na program it starts by posix_spawn: uid 24, effective 24, saved 24, gid 24, effective 24, saved 24, issetugid 0, gettid -1 errno 3, groups 24\nfork: a child\nthe process it forks: uid 24, effective 24, saved 24, gid 24, effective 24, saved 24, issetugid 0, gettid -1 errno 3, groups 24\na program the process it forks runs: uid 24, effective 24, saved 24, gid 24, effective 24, saved 24, issetugid 0, gettid -1 errno 3, groups 24\nthe thread then: uid 24, effective 24, saved -1, gid 24, effective 24, saved -1, issetugid 0, gettid 0 errno 0 (24, 24)\nback to its own: 0 errno 0\nthe process then: uid 0, effective 0, saved -1, gid 0, effective 0, saved -1, issetugid 0, gettid -1 errno 3\n",
+  "version": "15.6.1"
+}
