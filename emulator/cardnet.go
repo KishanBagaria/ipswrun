@@ -350,6 +350,8 @@ func (p *Process) cardIoctl(i *kextIfnet, six bool, request uint32, at uint64) i
 		}
 		i.signatures[family] = slices.Clone(b[20 : 20+n])
 		return 0
+	case 0xc0206988: // SIOCGIFWAKEFLAGS: what its driver said wakes the machine (ifnet_set_wake_flags), none of the VM's en0 as measured on macOS 27.3
+		p.write(value, le32(i.wake))
 	case getRTRefCount:
 		p.unimplemented("how many routes hold the card's interface (SIOCGIFGETRTREFCNT), which the routes here do not count", nil)
 		return -eNOSYS

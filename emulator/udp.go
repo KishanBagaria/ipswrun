@@ -1356,6 +1356,9 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
 	case a[1] == 0 && a[2] == optionIPMulticastIfIndex && !u.six:
+		if i := p.m.cardOfAddress(u.kept[[2]uint64{0, optionIPMulticastIf}]); i != nil {
+			return le32(i.index), 0, true
+		}
 		return le32(uint32(truth(u.kept[[2]uint64{0, optionIPMulticastIf}] == loopbackOlder))), 0, true
 	case a[1] == 0 && (a[2] == optionIPAddMembership || a[2] == optionIPDropMembership):
 		if u.six {
@@ -1587,6 +1590,10 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 				u.kept[[2]uint64{0, optionIPMulticastIf}] = 0
 			case value == 1:
 				u.kept[[2]uint64{0, optionIPMulticastIf}] = loopbackOlder
+			case value == p.m.outsideIndex() && p.m.cardIndexed(value) != nil && len(p.m.cardIndexed(value).in4) > 0:
+				// The card's interface, which is one thing with its first address (in_ifaddrhead's
+				// order) to IP_MULTICAST_IF, as measured of the VM's en0 on macOS 27.3.
+				u.kept[[2]uint64{0, optionIPMulticastIf}] = le.Uint32(p.m.cardIndexed(value).in4[0].addr[:])
 			case value == p.m.outsideIndex():
 				p.udpStops(s, "IP_MULTICAST_IFINDEX of the interface that leads outside", a)
 				return -eNOSYS
@@ -1607,13 +1614,52 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		if key.multi[0] < 224 || key.multi[0] > 239 {
 			return -eINVAL
 		}
-		// Only lo0 (127.0.0.1) has a guest IPv4 address (en0 under --network has none), so
-		// INADDR_ANY and 127.0.0.1 are the only local IPv4 addresses available.
-		if key.iface != ([4]byte{}) && key.iface != ([4]byte{127, 0, 0, 1}) {
+		// The interface is told by its address: the loopback's (127.0.0.1) or one of the
+		// card's. A membership is kept by the interface's address, the card's by its first.
+		onCard := p.m.cardOfAddress(le.Uint32(key.iface[:])) != nil
+		if key.iface != ([4]byte{}) && key.iface != ([4]byte{127, 0, 0, 1}) && !onCard {
 			return -eADDRNOTAVAIL
 		}
-		// Normalize INADDR_ANY to loopback interface key when no external interface exists.
 		norm := ipv4McastKey{multi: key.multi, iface: [4]byte{127, 0, 0, 1}}
+		switch {
+		case onCard:
+			norm.iface = key.iface // on the card's interface, by its address
+		case key.iface != ([4]byte{}):
+		case a[2] == optionIPDropMembership:
+			// No interface leaves the group's first membership on any (inp_leave_group with
+			// no interface found, imo_match_group of none), in the order they were joined,
+			// as measured on macOS 27.3: a socket in it on one interface leaves it there.
+			var in []ipv4McastKey
+			for k := range u.mcast4 {
+				if k.multi == key.multi {
+					in = append(in, k)
+				}
+			}
+			if len(in) > 1 {
+				p.udpStops(s, "IP_DROP_MEMBERSHIP of no interface from a group joined on more than one, which leaves the first joined", a)
+				return -eNOSYS
+			}
+			if len(in) == 1 {
+				norm = in[0]
+			}
+		default:
+			// No interface joins on the one the group's route goes by, or with none the first
+			// interface but the loopback that has an address and takes groups
+			// (inp_lookup_mcast_ifp): the card's, as measured of the VM's en0 on macOS 27.3
+			// (bound to an interface or not, to the loopback too).
+			via := p.m.firstCardAddressed()
+			if r := p.m.lookupRoute4(key.multi); r != nil {
+				via = r.ifp
+			}
+			switch {
+			case via != nil && len(via.in4) > 0:
+				norm.iface = via.in4[0].addr
+			case via != nil || len(p.m.cardInterfaces) != 0:
+				p.udpStops(s, "IP_ADD_MEMBERSHIP of no interface on a machine whose card has no address of the older domain", a)
+				return -eNOSYS
+			}
+			// limit(unmeasured): with no card, IP_ADD_MEMBERSHIP of no interface joins on the loopback, where the source finds no interface (EADDRNOTAVAIL) unless a route to the group goes by it
+		}
 		if a[2] == optionIPAddMembership {
 			if u.mcast4[norm] {
 				return -eADDRINUSE
@@ -1724,9 +1770,9 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		if u.six {
 			return -eINVAL
 		}
-		// Only lo0 (127.0.0.1) has a guest IPv4 address (en0 under --network has none).
+		// The loopback's address (127.0.0.1), one of the card's, or none.
 		ip := [4]byte(p.read(a[3], 4))
-		if ip != ([4]byte{}) && ip != ([4]byte{127, 0, 0, 1}) {
+		if ip != ([4]byte{}) && ip != ([4]byte{127, 0, 0, 1}) && p.m.cardOfAddress(value) == nil {
 			return -eADDRNOTAVAIL
 		}
 		u.kept[[2]uint64{0, optionIPMulticastIf}] = value
@@ -1896,7 +1942,10 @@ func (p *Process) udpGroup(s *socket, a []uint64) int64 {
 		return -eINVAL
 	case u.six && (family != domainSix || length != 28 || b[12] != 0xFF):
 		return -eINVAL
-	case index == 0, index != 1 && index == p.m.outsideIndex() && !u.six:
+	}
+	card := p.m.cardIndexed(index)
+	switch {
+	case index == 0, index != 1 && index == p.m.outsideIndex() && !u.six && (card == nil || len(card.in4) == 0):
 		p.udpStops(s, "a group joined or left on no interface, or on the one that leads outside,", a)
 		return -eNOSYS
 	case index != 1 && index != p.m.outsideIndex():
@@ -1904,6 +1953,9 @@ func (p *Process) udpGroup(s *socket, a []uint64) int64 {
 	}
 	var in bool
 	four := ipv4McastKey{multi: [4]byte(b[8:12]), iface: [4]byte{127, 0, 0, 1}}
+	if index != 1 && card != nil && !u.six {
+		four.iface = card.in4[0].addr // the card's interface, kept by its address as IP_ADD_MEMBERSHIP keeps it
+	}
 	six := ipv6McastKey{addr: [16]byte(b[12:28]), ifindex: index}
 	if in = u.mcast4[four]; u.six {
 		in = u.mcast6[six]
@@ -1952,7 +2004,13 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			return 0, false
 		}
 		b := p.read(addr, 16)
-		if b[1] != domainInternet || b[4] < 224 || b[4] > 239 || u.kept[[2]uint64{0, optionIPMulticastIf}] != loopbackOlder {
+		if b[1] != domainInternet || b[4] < 224 || b[4] > 239 {
+			return 0, false
+		}
+		if via := p.m.cardOfAddress(u.kept[[2]uint64{0, optionIPMulticastIf}]); via != nil {
+			return p.cardSendGroup(f, via, b[4:8], uint16(b[2])<<8|uint16(b[3]), data, beside)
+		}
+		if u.kept[[2]uint64{0, optionIPMulticastIf}] != loopbackOlder {
 			return 0, false
 		}
 		group, port = b[4:8], uint16(b[2])<<8|uint16(b[3])
@@ -1963,7 +2021,17 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 		}
 		b := p.read(addr, 28)
 		scope := le.Uint32(b[24:])
-		if b[1] != domainSix || b[8] != 0xFF || scope != 1 && (scope != 0 || u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}] != 1) {
+		if b[1] != domainSix || b[8] != 0xFF {
+			return 0, false
+		}
+		by := scope
+		if by == 0 {
+			by = u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}]
+		}
+		if via := p.m.cardIndexed(by); via != nil && by != 1 {
+			return p.cardSendGroup(f, via, b[8:24], uint16(b[2])<<8|uint16(b[3]), data, beside)
+		}
+		if scope != 1 && (scope != 0 || u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}] != 1) {
 			return 0, false
 		}
 		group, port = b[8:24], uint16(b[2])<<8|uint16(b[3])

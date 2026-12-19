@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 46 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 875 sites across 147 files |
-| Structured `// limit(...)` annotations | 421 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 884 sites across 148 files |
+| Structured `// limit(...)` annotations | 424 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -83,6 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bpf.go`](emulator/bpf.go) | 9 | stopKind, unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
+| [`emulator/cardmcast.go`](emulator/cardmcast.go) | 7 | unimplemented |
 | [`emulator/cardnet.go`](emulator/cardnet.go) | 5 | unimplemented |
 | [`emulator/cardnet6.go`](emulator/cardnet6.go) | 4 | unimplemented |
 | [`emulator/cardroute.go`](emulator/cardroute.go) | 3 | unimplemented |
@@ -203,7 +204,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
-| [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 29 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -505,6 +506,21 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSettimeofday` | `unimplemented` | settimeofday on embedded platform |
 | `sysTerminateWithPayload` | `unimplemented` | terminate_with_payload of launchd |
 | `sysVfsPurge` | `unimplemented` | vfs_purge as root |
+
+</details>
+
+<details>
+<summary><code>emulator/cardmcast.go</code> (7)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a group by the card from a socket bound to one address |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a group by the card to a socket that asked for what is said beside it in a way not measured |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a group by the card with a socket in it that is connected, bound to one address, or receives no more |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a group by the card, whose interface has no link-local address yet |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a group larger than the card's MTU, which the kernel would fragment |
+| `Process.cardSendGroup` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
+| `Process.cardSendGroup` | `unimplemented` | sendmsg to a group by the card with something beside the bytes |
 
 </details>
 
@@ -2136,13 +2152,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (27)</summary>
+<summary><code>emulator/udp.go</code> (29)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.udpConnectAddress` | `unimplemented` | connect to a local address on an outbound UDP socket |
 | `Process.udpGroup` | `unimplemented` | a group joined or left on no interface, or on the one that leads outside, |
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
+| `Process.udpKeeps` | `unimplemented` | IP_ADD_MEMBERSHIP of no interface on a machine whose card has no address of the older domain |
+| `Process.udpKeeps` | `unimplemented` | IP_DROP_MEMBERSHIP of no interface from a group joined on more than one, which leaves the first joined |
 | `Process.udpKeeps` | `unimplemented` | IP_MULTICAST_IFINDEX of the interface that leads outside |
 | `Process.udpKeeps` | `unimplemented` | setsockopt |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of IP_RECVPKTINFO on a socket beyond this machine |
@@ -2386,6 +2404,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | the virtual platform's clock raises no interrupt: Virtualization's raises its status bits when the host sleeps or wakes, which this host is not seen to do |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/cardin.go`](emulator/cardin.go) | the machine keeps no table of its neighbours: an ARP reply is taken by bpf only, and adds no entry (netstat -rn shows none) |
+| `divergence` | [`emulator/cardmcast.go`](emulator/cardmcast.go) | joining or leaving a group on the card sends no IGMP or MLD report, where a Mac sends IGMPv3's (to 224.0.0.22, repeated) and MLDv2's; only bpf and the network would see them |
+| `divergence` | [`emulator/cardmcast.go`](emulator/cardmcast.go) | the shared network's host takes part in multicast DNS (the VM measured hears its queries on en0), which is not modelled: nothing comes to the machine's groups from it |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the interface does not join the all-hosts group (224.0.0.1) when given an address, nor tell the driver or ARP of it (ifnet_ioctl of SIOCSIFADDR by PF_INET) |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | the kernel keeps a family's signature once the family was ever attached (if_inetdata), here only while it is |
 | `divergence` | [`emulator/cardnet.go`](emulator/cardnet.go) | what the card's interface has sent and received is not counted, and its queue's length and drops are said as none |
@@ -2684,6 +2704,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/txm.go`](emulator/txm.go) | every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
+| `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | with no card, IP_ADD_MEMBERSHIP of no interface joins on the loopback, where the source finds no interface (EADDRNOTAVAIL) unless a route to the group goes by it |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/wire.go`](emulator/wire.go) | a reply goes to all where the request asked for one (the broadcast flag) and to the machine's address and hardware address where it did not, from RFC 2131; only the first was measured |

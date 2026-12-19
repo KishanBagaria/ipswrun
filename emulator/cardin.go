@@ -82,8 +82,9 @@ func (m *Machine) cardInput4(i *kextIfnet, f []byte) bool {
 // when it came, where it was sent and by which interface (ip_savecontrol); asked anything else
 // beside, it is not modelled.
 func (m *Machine) cardBeside(i *kextIfnet, u *udp, to [4]byte, ttl byte) (stamp, contStamp, rest []byte, ok bool) {
+	group := to[0] >= 224 && to[0] <= 239
 	for key, v := range u.kept {
-		if v != 0 && (key == [2]uint64{0, 26} || key == [2]uint64{0, 27}) {
+		if v != 0 && (key == [2]uint64{0, 26} && !group || key == [2]uint64{0, 27}) {
 			return nil, nil, nil, false
 		}
 	}
@@ -106,6 +107,9 @@ func (m *Machine) cardBeside(i *kextIfnet, u *udp, to [4]byte, ttl byte) (stamp,
 	}
 	if u.kept[[2]uint64{0, 24}] != 0 { // IP_RECVTTL
 		add(0, 24, []byte{ttl})
+	}
+	if u.kept[[2]uint64{0, 26}] != 0 { // IP_RECVPKTINFO of a datagram to a group: the interface, no address of its own, and the group, as measured on macOS 27.3
+		add(0, 26, append(le32(i.index, 0), to[:]...))
 	}
 	return stamp, contStamp, rest, true
 }

@@ -48,6 +48,10 @@ func (w *wire) fromMachine(f []byte) {
 		// part in either for addresses not its own. A router solicitation is not answered.
 		// limit(divergence): the VM host's network advertises a prefix of its own (fdb2:… on the VM measured, the host's, by router advertisement), which is not known here: no router advertisement is sent, so the machine has no address of the newer domain but its link-local one
 		return
+	case kind == 0x86dd && f[0] == 0x33 && f[1] == 0x33 && len(f) >= 54 && f[14]>>4 == 6 && f[20] == 17 && f[38] == 0xff:
+		// A datagram to a group of the link: no other machine is there to take it (but see
+		// cardmcast.go of the host's own multicast DNS).
+		return
 	case kind == 0x0806 && len(f) >= 42:
 		if w.arp(f) {
 			return
@@ -110,6 +114,9 @@ func (w *wire) ip4(f []byte) bool {
 		return false
 	}
 	u := ip[hl:]
+	if ip[16] >= 224 && ip[16] <= 239 && f[0] == 0x01 && f[1] == 0x00 && f[2] == 0x5e {
+		return true // to a group: no other machine is there to take it (see cardmcast.go)
+	}
 	if be16(u[2:]) == 67 && be16(u) == 68 && ([4]byte(ip[16:20]) == [4]byte{255, 255, 255, 255} || [4]byte(ip[16:20]) == wireHost) {
 		return w.dhcp(f[6:12], ip, u[8:])
 	}
