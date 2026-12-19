@@ -1,0 +1,7 @@
+{
+  "build": "24A335",
+  "cache_uuid": "D997B0E9-E31B-35FE-B129-3171B279B087",
+  "exit_code": 0,
+  "output": "root: acts as user 0 group 0, really user 0 group 0; a message's the same 1, its sender user 0 group 0\nroot acting as a user: acts as user 501 group 20, really user 0 group 0; a message's the same 1, its sender user 501 group 20\nroot again: acts as user 0 group 0, really user 0 group 0; a message's the same 1, its sender user 0 group 0\n",
+  "version": "15.0"
+}

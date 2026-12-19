@@ -58,7 +58,7 @@ func (b *localBase) peerTokenOption(p *Process, a []uint64, peerCred, peerPID fu
 		// the audit token of that process, and EINVAL once it has ended.
 		switch about := p.m.process(le.Uint32(said)); {
 		case about != nil:
-			said = p.auditToken(about.uid, about.gid, about.pid, about.version, about.auditSessionOf())
+			said = p.tokenOf(about)
 		case le.Uint32(said) == launchdPID:
 			said = p.auditToken(0, 0, launchdPID, launchdLineage.version, auditSession)
 		default:

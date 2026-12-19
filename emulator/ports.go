@@ -1166,7 +1166,7 @@ func (p *Process) outgoing(m message, out []byte) (machMessage, bool) {
 	}
 	copy(out, header(bits, uint32(len(out)), 0, m.id))
 	sent := machMessage{data: out, sender: p.pid, version: p.version, from: p}
-	copy(sent.audit[:], p.auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
+	copy(sent.audit[:], p.tokenOf(p))
 	if m.bits&bitsComplex != 0 {
 		if _, ok := descriptors(out, func(int, byte) {}); !ok {
 			return sent, false // before anything is taken from the sender

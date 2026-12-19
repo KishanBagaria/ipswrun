@@ -664,7 +664,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		case p.appClient != nil:
 			// limit(unmeasured): an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one
 			c := p.appClient
-			reply.set("creator", p.auditToken(c.uid, c.gid, c.pid, c.version, c.auditSessionOf()))
+			reply.set("creator", p.tokenOf(c))
 		case p.plist.Agent:
 			// A user's agent that a client's look-up started is told 125, of its pid's domain
 			// and of the one it is in, and xpc_copy_bootstrap gives none (measured of a plist

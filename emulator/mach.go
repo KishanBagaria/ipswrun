@@ -1707,12 +1707,30 @@ func migHostStatistics64(p *Process, body []byte) migReply {
 
 // proc_calc_audit_token (XNU kern_prot.c) takes the audit user and
 // session ID from the same record, independently of the effective UID.
+// This is the token of one who really is whom it acts as.
 func (p *Process) auditToken(uid, gid, pid, version, session uint32) []byte {
+	return p.auditTokenIDs(uid, gid, uid, gid, pid, version, session)
+}
+
+// tokenOf is the audit token of a process: whom it acts as (the effective user and group), then
+// whom it really is, apart (measured on macOS 27.3, tests/kernel/system/tokenids.c). A root
+// daemon acting as a user (seteuid) is still really root in it, which coreservicesd lets ask
+// for any user's FileID tree.
+func (p *Process) tokenOf(of *Process) []byte {
+	// The process's own, not what the thread now in a BSD call has taken on (settid).
+	uid, gid, o := of.uid, of.gid, of.ownIDs()
+	if of.itself != nil {
+		uid, gid = of.itself.uid, of.itself.gid
+	}
+	return p.auditTokenIDs(uid, gid, o.ruid, o.rgid, of.pid, of.version, of.auditSessionOf())
+}
+
+func (p *Process) auditTokenIDs(uid, gid, ruid, rgid, pid, version, session uint32) []byte {
 	var auid uint32
 	if pid != 0 && (p.cache == nil || !p.cache.Platform.Embedded()) {
 		auid = p.m.auditInfoOf(session).auid
 	}
-	return le32(auid, uid, gid, uid, gid, pid, session, version)
+	return le32(auid, uid, gid, ruid, rgid, pid, session, version)
 }
 
 // auditSession is the audit session launchd and the system's daemons are in: the first number
@@ -1778,7 +1796,7 @@ func migTaskInfo(p *Process, body []byte) migReply {
 	case 17: // TASK_DYLD_INFO
 		return counted(append(le64(p.imageInfo[:]...), le32(1)...))
 	case 15: // TASK_AUDIT_TOKEN
-		return counted(p.auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
+		return counted(p.tokenOf(p))
 	case 10: // TASK_SCHED_TIMESHARE_INFO, of which a Mac's kernel gives one word: the task's priority, 31 less how nice it is (measured at 0 and at 5)
 		if le.Uint32(body[36:]) < 1 {
 			return migCode(kernInvalidArg)
