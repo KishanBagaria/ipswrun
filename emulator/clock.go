@@ -33,6 +33,7 @@ type clock struct {
 	lost    time.Duration
 	warped  time.Duration // virtual time jumped ahead while idle under FastClock
 	stopped time.Time     // by the host's clock, while the host is away; zero otherwise
+	aways   int           // the fetches that are away now (see away)
 	boot    time.Time     // when Mach time was zero
 
 	alarmMu   sync.Mutex
@@ -134,15 +135,22 @@ func (c *clock) advanceTo(target time.Time) bool {
 }
 
 // away is what the host fetches for a guest, and not the guest's time: what backs its memory and
-// its system files. The clock is where it was when that returns.
+// its system files. The clock is where it was when that returns. One fetch may be made within
+// another, or beside it on another vCPU: the clock stands from when the first begins until the
+// last is done.
 func away[T any](c *clock, fetch func() (T, error)) (T, error) {
 	c.mu.Lock()
-	c.stopped = time.Now()
+	if c.aways == 0 {
+		c.stopped = time.Now()
+	}
+	c.aways++
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		c.lost += time.Since(c.stopped)
-		c.stopped = time.Time{}
+		if c.aways--; c.aways == 0 {
+			c.lost += time.Since(c.stopped)
+			c.stopped = time.Time{}
+		}
 		c.mu.Unlock()
 	}()
 	return fetch()

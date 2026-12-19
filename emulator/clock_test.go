@@ -243,3 +243,23 @@ func TestWallStepsWithBoottime(t *testing.T) {
 		}
 	}
 }
+
+// A fetch made within another, or beside it, stands the clock still once, from the first's
+// start to the last's end: the machine's time never goes back, and goes on after.
+func TestAwayNested(t *testing.T) {
+	c := newClock()
+	before := c.now()
+	away(c, func() (struct{}, error) {
+		away(c, func() (struct{}, error) { time.Sleep(20 * time.Millisecond); return struct{}{}, nil })
+		time.Sleep(20 * time.Millisecond)
+		return struct{}{}, nil
+	})
+	after := c.now()
+	if after.Before(before) || after.Sub(before) > 10*time.Millisecond {
+		t.Fatalf("the clock moved %v across nested fetches, want it to stand", after.Sub(before))
+	}
+	time.Sleep(20 * time.Millisecond)
+	if moved := c.now().Sub(after); moved < 10*time.Millisecond {
+		t.Fatalf("the clock moved %v after the fetches, want it to go on", moved)
+	}
+}
