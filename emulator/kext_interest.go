@@ -173,7 +173,8 @@ func kpiInterestHandler(k *kextHost) {
 	body = append(body, n.reference...)
 	body = append(body, le32(msgType)...)
 	body = append(body, content...)
-	providerPort := &port{m: n.p.m, object: kextService{k: k, class: n.s.class, obj: provider}, sends: 1}
+	k.retainOSObject(provider) // the port holds it (see kextService.found)
+	providerPort := &port{m: n.p.m, object: kextService{k: k, class: n.s.class, obj: provider, held: true}, sends: 1}
 	n.self.sends++
 	post(n.to, machMessage{
 		data:   append(header(bitsComplex|moveSend<<8|copySend, uint32(24+len(body)), 0, osNotificationMessageID), body...),

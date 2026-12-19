@@ -381,8 +381,15 @@ func adjustIterRef(m *Machine, f ioFound, delta int) {
 }
 
 func newIOIterator(m *Machine, services []ioFound) *ioIterator {
-	for _, s := range services {
+	for i, s := range services {
 		adjustIterRef(m, s, 1)
+		// It holds each object it lists until it is let go of, as the OSArray behind an
+		// OSCollectionIterator does in the kernel.
+		if item, ok := s.(kextService); ok && !item.held {
+			item.k.retainOSObject(item.obj)
+			item.held = true
+			services[i] = item
+		}
 	}
 	return &ioIterator{m: m, services: services}
 }
@@ -496,7 +503,12 @@ func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool
 			return migPort(0), true
 		}
 		o.next++
-		return o.services[o.next-1].found(p), true
+		item := o.services[o.next-1]
+		if s, ok := item.(kextService); ok {
+			s.held = false // what it holds is its own until it is let go of: the port takes another
+			item = s
+		}
+		return item.found(p), true
 	case 2803: // io_iterator_reset
 		o.next = 0
 		return migCode(0), true

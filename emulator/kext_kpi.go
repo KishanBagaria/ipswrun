@@ -4825,7 +4825,7 @@ func kpiPanic(k *kextHost) {
 // ---- kextDriver / kextUserClient adapters for emulator/iokit.go ----
 
 type kextService struct {
-	held  bool // notification retain transferred to the service port
+	held  bool // this port or iterator entry retains obj, and releases it when it goes
 	k     *kextHost
 	class string
 	obj   uint64
@@ -4860,6 +4860,12 @@ func (s kextService) found(p *Process) migReply {
 	key := s.class
 	if q := s.k.servicePorts[key]; q != nil && !q.dead {
 		key = own // the class's name is another service's
+	}
+	// The port holds the object, as iokit_make_port_of_type's does in the kernel: whatever else
+	// lets go of it, it is there for as long as a right to its port is.
+	if !s.held {
+		s.k.retainOSObject(s.obj)
+		s.held = true
 	}
 	q := &port{m: p.m, object: s}
 	s.k.servicePorts[key] = q

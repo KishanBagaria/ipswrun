@@ -1760,7 +1760,7 @@ func TestKextServiceKeepsItsPortOnceTheFirstIsGone(t *testing.T) {
 	second.found(p)
 	held := 0
 	for _, q := range k.servicePorts {
-		if !q.dead && q.object == any(second) {
+		if o, ok := q.object.(kextService); ok && !q.dead && o.obj == second.obj {
 			held++
 		}
 	}
@@ -1784,7 +1784,7 @@ func TestKextServicesOfOneClassHaveTheirOwnPorts(t *testing.T) {
 	for _, s := range []kextService{first, second} {
 		held := 0
 		for _, q := range k.servicePorts {
-			if q.object == any(s) {
+			if o, ok := q.object.(kextService); ok && o.obj == s.obj {
 				held++
 			}
 		}
@@ -2152,4 +2152,37 @@ func TestKextHostRaisedUnicorn(t *testing.T) {
 	k := newTestKextHost(t, p)
 	p.m.kext = k
 	onMain(k.hostRaised)
+}
+
+// A service's port, and an iterator that lists it, each hold the kernel's object while they are
+// there, as the kernel's IOKit port and the OSArray behind an iterator do: a driver that lets go
+// of an entry a program still has, as APFS does of a volume it takes away, does not free it
+// beneath the program.
+func TestKextServicePortsHoldTheirObjects(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	onMain(func() {
+		refs := map[uint64]int{}
+		k.symByName["__ZNK8OSObject6retainEv"] = k.allocStub("retain", func(k *kextHost) { refs[k.x(0)]++ })
+		k.symByName["__ZNK8OSObject7releaseEv"] = k.allocStub("release", func(k *kextHost) { refs[k.x(0)]-- })
+		const first, second = 0x1000, 0x2000
+		it := newIOIterator(p.m, []ioFound{kextService{k: k, class: "AppleAPFSVolume", obj: first}, kextService{k: k, class: "AppleAPFSVolume", obj: second}})
+		if refs[first] != 1 || refs[second] != 1 {
+			t.Fatalf("an iterator holds %v, want each once", refs)
+		}
+		r, _ := it.request(p, 2802, nil) // io_iterator_next: the first, to a port of its own
+		if refs[first] != 2 {
+			t.Fatalf("the first is held %d times once its port is made, want 2", refs[first])
+		}
+		it.released()
+		if refs[first] != 1 || refs[second] != 0 {
+			t.Fatalf("once the iterator is let go of, held %v, want the first once (by its port) and the second not", refs)
+		}
+		name := binary.LittleEndian.Uint32(r.body[4:])
+		q := p.names[name].port
+		release(q)
+		if refs[first] != 0 || !q.dead {
+			t.Fatalf("once its last right is gone the first is held %d times, want none", refs[first])
+		}
+	})
 }

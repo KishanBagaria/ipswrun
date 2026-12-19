@@ -7113,10 +7113,20 @@ func (m *Machine) setKextServicePorts() error {
 func (m *Machine) portsForKextFixup() []*port {
 	seen := map[*port]bool{}
 	var out []*port
-	add := func(q *port) {
-		if q != nil && !seen[q] {
-			seen[q] = true
-			out = append(out, q)
+	// A port may be nowhere but in a message that waits to be received, as an interest's
+	// provider is until its notification is read.
+	var add func(q *port)
+	add = func(q *port) {
+		if q == nil || seen[q] {
+			return
+		}
+		seen[q] = true
+		out = append(out, q)
+		for _, msg := range q.queue {
+			add(msg.reply.port)
+			for _, c := range msg.rights {
+				add(c.port)
+			}
 		}
 	}
 	for _, it := range m.ioWatches {
