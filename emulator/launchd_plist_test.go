@@ -547,3 +547,18 @@ func TestLaunchdExtensionLiveOfNoExtension(t *testing.T) {
 		}
 	})
 }
+
+// iOS 15's launchd.plist has cryptexd under #IfVariant AllowsSecurityResearch and
+// AllowsInternalSecurityPolicies, both false on a customer machine (macOS 27.3).
+func TestCustomerVariantSecurityResearch(t *testing.T) {
+	penv := plistEnv{variant: customerVariant}
+	for _, name := range []string{"AllowsSecurityResearch", "AllowsInternalSecurityPolicies"} {
+		got, err := resolvePlist(map[string]any{"#IfVariant": name, "#Then": "research", "#Else": "customer"}, penv)
+		if err != nil || got != "customer" {
+			t.Errorf("%s: got %v, %v; want customer", name, got, err)
+		}
+	}
+	if _, err := resolvePlist(map[string]any{"#IfVariant": "IsSomethingElse", "#Then": true}, penv); err == nil {
+		t.Error("a variant that was not measured was evaluated")
+	}
+}

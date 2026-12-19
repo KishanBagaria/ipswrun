@@ -1282,12 +1282,16 @@ type plistEnv struct {
 }
 
 // On macOS 27.2.1 launchd accepted a probe agent requiring HasFullLogging
-// and rejected one for each of the other variants. A list is an OR.
+// and rejected one for each of the other variants; on macOS 27.3 (SIP on) it
+// rejected a system daemon requiring AllowsSecurityResearch or
+// AllowsInternalSecurityPolicies and accepted one excluding either (as it
+// does of a name no release has, so false is all that was measured). A list
+// is an OR.
 func customerVariant(name string) (bool, error) {
 	switch name {
 	case "HasFullLogging":
 		return true, nil
-	case "HasInternalContent", "IsDarwinOS", "HasFactoryContent", "IsRecovery":
+	case "HasInternalContent", "IsDarwinOS", "HasFactoryContent", "IsRecovery", "AllowsSecurityResearch", "AllowsInternalSecurityPolicies":
 		return false, nil
 	}
 	return false, fmt.Errorf("launchd plist #IfVariant %q is not measured", name)
