@@ -5658,6 +5658,9 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 	q.name = pt.Name
 	q.set = pt.Set
 	q.due = d.absTime(pt.DueNs)
+	if q.owner != nil && !q.due.IsZero() {
+		q.owner.armedTimer(q)
+	}
 	q.context = pt.Context
 	q.dead = pt.Dead
 	q.memory = d.spans[pt.MemoryID]
@@ -6392,7 +6395,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		p.conds[addr] = cv
 	}
-	p.kqueues = map[uint64]*kqueue{}
+	p.kqueues, p.served = map[uint64]*kqueue{}, nil
 	for kqID, sk := range ps.Kqueues {
 		p.kqueues[kqID] = d.decodeProcKqueue(sk)
 	}

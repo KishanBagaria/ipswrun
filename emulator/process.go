@@ -591,6 +591,10 @@ type Process struct {
 	served     []*kqueue
 	lively     []*kqueue
 	timerPorts []*port
+	// armed is the timers (mk_timer) that were armed while it held their receive rights, or
+	// whose receive rights it was given while they were: those of its own that may be armed
+	// (see fireTimers), and some that are no longer.
+	armed map[*port]struct{}
 
 	// The files its kqueues watch, while it has done nothing since they were looked for and
 	// no watch was made (see vnodeWatches).

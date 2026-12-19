@@ -823,9 +823,11 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 	next = earlier(earlier(timers, p.serveKevents()), p.ringTimer(now))
 	queues := p.lively
 	if !still {
-		p.served = p.served[:0]
-		for _, id := range slices.Sorted(maps.Keys(p.kqueues)) {
-			p.served = append(p.served, p.kqueues[id])
+		if len(p.served) != len(p.kqueues) { // a queue is never taken away, nor another put by its id
+			p.served = p.served[:0]
+			for _, id := range slices.Sorted(maps.Keys(p.kqueues)) {
+				p.served = append(p.served, p.kqueues[id])
+			}
 		}
 		queues = p.served
 		defer func() { // what of them time alone, or a descriptor's or a file's state, can make ready

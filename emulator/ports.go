@@ -309,6 +309,9 @@ func (p *Process) giveOut(c carried, from *Process) uint32 {
 	}
 	if r := p.names[name]; c.disposition == moveReceive {
 		r.receive, q.owner, q.name = true, p, name
+		if !q.due.IsZero() {
+			p.armedTimer(q)
+		}
 	} else {
 		r.sends++
 	}
@@ -1042,7 +1045,16 @@ func (p *Process) armTimer(name uint32, ticks uint64) int64 {
 		return kernInvalidArg
 	}
 	q.due = p.m.clock.tickTime(ticks)
+	p.armedTimer(q)
 	return 0
+}
+
+// armedTimer notes that q, a timer whose receive right p holds, is armed.
+func (p *Process) armedTimer(q *port) {
+	if p.armed == nil {
+		p.armed = map[*port]struct{}{}
+	}
+	p.armed[q] = struct{}{}
 }
 
 func machTimerArm(p *Process, a []uint64) int64       { return p.armTimer(uint32(a[0]), a[1]) }
@@ -1054,6 +1066,7 @@ func machTimerCancel(p *Process, a []uint64) int64 {
 		return kernInvalidArg
 	}
 	q.due = time.Time{}
+	delete(p.armed, q)
 	if a[1] != 0 {
 		p.write(a[1], le64(0))
 	}
@@ -1065,8 +1078,12 @@ func (p *Process) fireTimers(now time.Time, still bool) (next time.Time) {
 	var due []*port
 	if !still { // the timers it has are found again: it may have made, set, stopped or given away some
 		p.timerPorts = p.timerPorts[:0]
-		for _, r := range p.names {
-			if q := r.port; r.receive && !q.due.IsZero() {
+		for q := range p.armed { // every port it holds the receive right of that is armed is among them
+			if q.due.IsZero() || q.owner != p {
+				delete(p.armed, q)
+				continue
+			}
+			if r := p.names[p.named[q]]; r != nil && r.receive && r.port == q {
 				p.timerPorts = append(p.timerPorts, q)
 			}
 		}
@@ -1084,6 +1101,7 @@ func (p *Process) fireTimers(now time.Time, still bool) (next time.Time) {
 	slices.SortFunc(due, func(a, b *port) int { return cmp.Or(a.due.Compare(b.due), cmp.Compare(p.named[a], p.named[b])) })
 	for _, q := range due {
 		q.due = time.Time{}
+		delete(p.armed, q)
 		enqueue(q, moveSend<<8, 0, make([]byte, 24), 0)
 	}
 	return next
