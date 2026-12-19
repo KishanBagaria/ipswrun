@@ -1682,8 +1682,18 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					// is told of it, or that it is not to freeze it, for neither of which
 					// there is anything for launchd to do.
 					// limit(unmeasured): a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running
+					// Or that it manages it and is told of it, as of WebKit's processes, which
+					// launchd starts as any other (see serviceBundleAttrs).
 					known = known && application && (reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": false, "Reported": false}}) ||
+						reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": true, "Reported": true}}) ||
 						reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"DisableFreezing": true}}))
+				case "_ProcessType":
+					// An app's, as launchctl says of WebKit's (spawn type app, macOS 27.3, a
+					// virtual Mac), which is what any of an application's own is here.
+					known = known && application && v == "App"
+				case "_HighBitsASLR":
+					// limit(diverge): a service bundle that asks for its address space to be laid out with high-bit ASLR (WebKit's web content) is laid out as any other, as nothing here is placed at random
+					known = known && application && v == true
 				case "_SandboxProfile":
 					// The profile the service's process confines itself by: launchd tells it the
 					// dictionary as it is written (routine 718) and the process's own libxpc
@@ -2210,6 +2220,11 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 			}
 		}
+		for _, of := range apps {
+			for _, job := range of {
+				job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
+			}
+		}
 		return d, a, true, nil
 	}
 	ensureLoaded := func() error {
@@ -2357,14 +2372,37 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		}
 		// Application-scoped services and manager submissions have their
 		// own settings. Keep them separate from installed launchd jobs.
-		g.Env = slices.Clone(env)
-		for _, name := range slices.Sorted(maps.Keys(job.EnvironmentVariables)) {
-			g.Env = append(g.Env, name+"="+job.EnvironmentVariables[name])
-		}
+		vars := map[string]string{}
 		if job.xpcService {
-			g.Env = append(g.Env, "OSLogRateLimit=64", "MallocSpaceEfficient=1")
+			// What the build's jetsam properties say of the bundle's own label stands over
+			// these: WebKit's web content runs with MallocSpaceEfficient=0, as they say and
+			// launchctl print says of it (macOS 27.3, a virtual Mac).
+			vars = map[string]string{"OSLogRateLimit": "64", "MallocSpaceEfficient": "1"}
+			jetsamFile, err := readJetsam()
+			if err != nil {
+				return nil, err
+			}
+			for _, version := range slices.Sorted(maps.Keys(jetsamFile)) {
+				parts, _ := jetsamFile[version].(map[string]any)
+				part, _ := parts["XPCService"].(map[string]any)
+				overrides, _ := part["Override"].(map[string]any)
+				entry, _ := overrides[job.Label].(map[string]any)
+				if err := applyJetsamEnv(vars, entry); err != nil {
+					return nil, fmt.Errorf("jetsam settings for %s: %w", job.Label, err)
+				}
+			}
 		}
-		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS="+flags)
+		// The job's own variables stand over those, once each, as of an installed job's
+		// (launchEnvironment).
+		// limit(unmeasured): an application's own service bundle whose EnvironmentVariables name a variable its jetsam properties set has its own value, as an installed job has; no bundle that does was seen
+		maps.Copy(vars, job.EnvironmentVariables)
+		delete(vars, "XPC_FLAGS")
+		vars["XPC_SERVICE_NAME"] = job.Label
+		var entries []string
+		for _, name := range slices.Sorted(maps.Keys(vars)) {
+			entries = append(entries, name+"="+vars[name])
+		}
+		g.Env = jobExecEnv(env, entries, flags)
 		return g, nil
 	}
 	guestOf := func(job *launchdJob) (*Guest, error) { return makeGuest(job, false) }
@@ -2489,11 +2527,68 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		return list, nil
 	}
 	// The service of the type Application a process finds of the images it has told launchd of.
+	// An app's own service bundles, in its Contents/XPCServices, launchd reads of the app when
+	// the app tells of its image, as no app is in the build's tree of what the system has: of
+	// Safari, which the App cryptex has, launchctl print pid/<pid> lists its
+	// com.apple.Safari.SandboxBroker among the domain's services (macOS 27.3, a virtual Mac).
+	// limit(unmeasured): an app's own service bundles are read only of an app of the restore image (the system volume or a cryptex), not of one on the data volume
+	scanned := map[string]bool{}
+	ownBundles := func(at string) error {
+		bundle, _, found := strings.Cut(at, ".app/Contents/MacOS/")
+		if !found || scanned[at] || apps[at] != nil {
+			return nil
+		}
+		scanned[at] = true
+		dir := bundle + ".app/Contents/XPCServices"
+		real, err := realDirectory(image, grafted(dir))
+		if err != nil || real == "" {
+			return err
+		}
+		vol, rel := imagePath(real)
+		names, err := image.ReadDir(vol, rel)
+		if err != nil {
+			return err
+		}
+		var list []any
+		for _, name := range names {
+			if !strings.HasSuffix(name, ".xpc") {
+				continue
+			}
+			f, err := image.Open(vol, rel+"/"+name+"/Contents/Info.plist")
+			if err != nil {
+				return err
+			}
+			if f == nil {
+				continue
+			}
+			data, err := f.ReadAll()
+			if err != nil {
+				return err
+			}
+			var info map[string]any
+			if _, err := plist.Unmarshal(data, &info); err != nil {
+				return fmt.Errorf("parsing %s/%s/Contents/Info.plist: %w", dir, name, err)
+			}
+			program, _ := info["CFBundleExecutable"].(string)
+			if program == "" {
+				continue
+			}
+			list = append(list, map[string]any{"_executablePath": dir + "/" + name + "/Contents/MacOS/" + program, "_infoPlist": info})
+		}
+		serviceBundles(map[string]any{at: map[string]any{"_serviceBundles": list}}, map[string]*launchdJob{}, map[string]*launchdJob{}, apps)
+		for _, job := range apps[at] {
+			job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
+		}
+		return nil
+	}
 	application := func(images []string, service string) (*Guest, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
 		}
 		for _, at := range images {
+			if err := ownBundles(at); err != nil {
+				return nil, err
+			}
 			if job := apps[at][service]; job != nil {
 				g, err := guestOf(job)
 				if g != nil {

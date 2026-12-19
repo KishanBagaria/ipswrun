@@ -90,6 +90,7 @@ const (
 	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
 	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
 	routineExtensionLive     = 716  // an app extension telling launchd it is up (launch_extension_check_in_live_4UIKit)
+	routineSetBootstrap      = 710  // the dictionary a client gives its connection to a service of its own domain (xpc_connection_set_bootstrap), for the service to read (711)
 	routineStartedWith       = 711  // what a service was started with: who had it started and the bootstrap they gave (xpc_copy_bootstrap)
 	routineJobSubmit         = 1000 // in no source; an app's job given to launchd whole and started (OSLaunchdJob submitAndStart:)
 	routineJobSubmitExt      = 1007 // in no source; an app extension given to launchd as a job of its host's domain (OSLaunchdJob submitExtension:overlay:domain:)
@@ -649,6 +650,41 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		default:
 			reply.set("error", int64(137))
 		}
+	case routine == routineSetBootstrap && request.uint("type") == 5:
+		// As measured natively (macOS 27.3, a virtual Mac, asking as libxpc does): of a
+		// service bundle of the process's own domain, looked up or not, launchd answers an
+		// empty dictionary, with a bootstrap given or none; of a name of no such bundle 113; of
+		// another process's domain 1. The dictionary is the service's to read (routine 711).
+		bare = true
+		name := request.string("name")
+		switch {
+		case request.uint("handle") != uint64(p.pid):
+			reply.set("error", int64(1))
+		case !m.ownBundle(p, name):
+			reply.set("error", int64(113))
+		default:
+			// One for each instance the connection names, as the services are kept (appService).
+			if id := request.uuid("instance"); id != nil {
+				name += fmt.Sprintf(" %x", id)
+			}
+			if boot, ok := request.values["bootstrap"].(*xpcDictionary); ok {
+				if _, ports := xpcEncode(boot); len(ports) > 0 {
+					// Its rights would have to be taken from the client, kept and given to the
+					// service when it asks (711); Safari's and WebKit's carry none.
+					p.unimplemented(fmt.Sprintf("launchd 710 (xpc_connection_set_bootstrap) with a bootstrap that carries a port: %v", boot), nil)
+					return false
+				}
+				if p.bootstraps == nil {
+					p.bootstraps = map[string]*xpcDictionary{}
+				}
+				p.bootstraps[name] = boot
+			} else {
+				delete(p.bootstraps, name)
+			}
+		}
+	case routine == routineSetBootstrap && request.uint("type") == 7 && request.uint("handle") == 0:
+		bare = true
+		reply.set("error", int64(113)) // as measured of a user's process asking in its own user's domain
 	case routine == routineStartedWith && request.values["self"] == true && (request.uint("type") == 5 && request.uint("handle") == uint64(p.pid) || request.uint("type") == 7 && request.uint("handle") == 0) && len(request.keys) == 3:
 		// xpc_copy_bootstrap(): what a service was started with. As measured natively (macOS
 		// 27.2) of an app's own XPC service, asking as libxpc does (its pid's domain) and of
@@ -656,7 +692,6 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// and the dictionary that one gave its connection (xpc_connection_set_bootstrap) if it
 		// gave one ("bootstrap"; libxpc makes an empty one of none). A process launchd did not
 		// start is told 135.
-		// limit(diverge): a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none
 		bare = true
 		switch {
 		case p.plist == nil && p.appClient == nil:
@@ -665,6 +700,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			// limit(unmeasured): an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one
 			c := p.appClient
 			reply.set("creator", p.tokenOf(c))
+			if p.plist != nil {
+				for _, key := range []string{p.plist.Label + p.appInstance, p.plist.Label} {
+					if boot := c.bootstraps[key]; boot != nil {
+						reply.set("bootstrap", boot)
+						break
+					}
+				}
+			}
 		case p.plist.Agent:
 			// A user's agent that a client's look-up started is told 125, of its pid's domain
 			// and of the one it is in, and xpc_copy_bootstrap gives none (measured of a plist
@@ -884,8 +927,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(144))
 			break
 		}
-		handle, ok := request.values["job-handle"].([]byte)
-		if !ok || len(handle) != 16 {
+		handle := request.uuid("job-handle")
+		if handle == nil {
 			reply.set("error", int64(eINVAL))
 			break
 		}
@@ -1045,7 +1088,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("job-handle", e.handle)
 		case routineJobInstance:
 			of := m.extensionOf(request)
-			id, _ := request.values["instance-uuid"].([]byte)
+			id := request.uuid("instance-uuid")
 			// What runningboardd says of the instance beside its UUID is what it said of the
 			// job: the profile "application", a container, and the job's own environment.
 			if of == nil {
@@ -1177,7 +1220,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				return false
 			}
 		} else {
-			handle, _ := request.values["job-handle"].([]byte)
+			handle := request.uuid("job-handle")
 			for l, h := range m.labelHandles {
 				if bytes.Equal(h[:], handle) {
 					label = l
@@ -1292,10 +1335,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// with the job's others, and a job that has ended is one launchd has no more to say of
 		// (see jobEnded).
 		// limit(unmeasured): routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended.
-		handle, isHandle := request.values["job-handle"].([]byte)
+		handle := request.uuid("job-handle")
 		var target *Process
 		for job, h := range m.jobHandles {
-			if isHandle && bytes.Equal(h[:], handle) && (target == nil || target.exited) {
+			if handle != nil && bytes.Equal(h[:], handle) && (target == nil || target.exited) {
 				target = job // of a job started again, the one that runs
 			}
 		}
@@ -1366,7 +1409,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(144))
 			break
 		}
-		handle, _ := request.values["job-handle"].([]byte)
+		handle := request.uuid("job-handle")
 		var target *Process
 		for job, h := range m.jobHandles {
 			if bytes.Equal(h[:], handle) && !job.exited {
@@ -2246,7 +2289,7 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	// here by the service's name and the instance's.
 	// limit(unmeasured): a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process)
 	instance := ""
-	if id, ok := request.values["instance"].([]byte); ok {
+	if id := request.uuid("instance"); id != nil {
 		instance = fmt.Sprintf(" %x", id)
 	}
 	for _, key := range []string{name + instance, name} {
@@ -2274,6 +2317,10 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	}
 	if g.instances {
 		g.instance = instance
+		if id := request.uuid("instance"); id != nil {
+			// As launchctl print says of WebKit's web content's (macOS 27.3, a virtual Mac).
+			g.Env = append(g.Env, "LaunchInstanceID="+uuidText(id))
+		}
 	}
 	for _, provided := range g.Services {
 		p.appServices[provided+g.instance] = &service{demanded: true}
@@ -2290,6 +2337,28 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	return p.appServices[name+g.instance]
 }
 
+// ownBundle is whether a name is of a service bundle of a process's own domain: one it has
+// looked up, or one of the images it told launchd of.
+func (m *Machine) ownBundle(p *Process, name string) bool {
+	if name == "" {
+		return false
+	}
+	for key := range p.appServices {
+		if key == name || strings.HasPrefix(key, name+" ") {
+			return true
+		}
+	}
+	if m.cfg.AppService == nil || len(p.images) == 0 {
+		return false
+	}
+	images := slices.Clone(p.images)
+	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.AppService(images, name) })
+	if err != nil {
+		stopf("looking for the service bundle %s of %s: %v", name, p.path, err)
+	}
+	return g != nil
+}
+
 // instanceService is the service a lookup that names an instance (xpc_connection_set_instance,
 // a UUID) finds of a daemon whose plist has MultipleInstances: launchd has a job of its own for
 // each instance, with its own process, which a second connection that names the same instance
@@ -2302,7 +2371,7 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 // nil for a lookup that names no instance and for a job that takes none.
 // limit(unmeasured): an instance of a daemon with MultipleInstances is told of its job what the daemon itself is (its label, its XPC_SERVICE_NAME), which was not read of a real instance; an agent's instances were not measured and are not made.
 func (m *Machine) instanceService(p *Process, name string, request *xpcDictionary) *service {
-	id, _ := request.values["instance"].([]byte)
+	id := request.uuid("instance")
 	if len(id) != 16 || name == "" || m.cfg.Launch == nil || request.uint("type") != 7 || request.uint("handle") != 0 {
 		return nil
 	}
@@ -2433,7 +2502,7 @@ type extensionJob struct {
 
 // extensionOf is the extension's job a request names by its handle; nil if it names none.
 func (m *Machine) extensionOf(request *xpcDictionary) *extensionJob {
-	handle, _ := request.values["job-handle"].([]byte)
+	handle := request.uuid("job-handle")
 	if len(handle) != 16 {
 		return nil
 	}
@@ -2715,7 +2784,7 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 // Of such a bundle's process that is an instance its client named (xpc_connection_set_instance)
 // the instance is said in place of the version, and its endpoint needs no activation.
 //
-// limit(unmeasured): launchd is said to hold a service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two)
+// limit(unmeasured): launchd is said to hold a service bundle's process at the priority it starts one at (what the jetsam properties give its label, or 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two)
 // limit(unmeasured): what launchd says of an instance of an application's own service bundle was measured of Metal's compiler service's alone, and is said so of every bundle's
 func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDictionary, string) {
 	bundle, _, found := strings.Cut(job.Program, "/Contents/MacOS/")
@@ -2738,8 +2807,17 @@ func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDict
 		version = "1.0.0"
 	}
 	kind := uint64(1536)
-	if job.service["RunLoopType"] == "_NSApplicationMain" {
+	if job.service["RunLoopType"] == "_NSApplicationMain" || job.service["_ProcessType"] == "App" {
 		kind = 256
+	}
+	// The priority the build's jetsam properties give the bundle's label, or 40: 100 of WebKit's
+	// web content, as they say and launchctl print says of it (macOS 27.3, a virtual Mac).
+	priority := int64(40)
+	if job.jetsam != nil {
+		var err error
+		if priority, err = job.jetsam(false); err != nil {
+			return nil, err.Error()
+		}
 	}
 	s := m.serviceIn(job.Label, job.agent)
 	if job.application {
@@ -2750,7 +2828,7 @@ func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDict
 		set("XPCServiceEndpointNeedsActivation", instance == nil).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
 	attrs := (&xpcDictionary{}).set("label", job.Label).set("bundle-id", job.Label).set("path", bundle).set("program", job.Program).
 		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", true).
-		set("process-type", kind).set("service-type", uint64(5)).set("jp-priority", int64(40)).
+		set("process-type", kind).set("service-type", uint64(5)).set("jp-priority", priority).
 		set("extension", false).set("XPCExtensionXPCBundle", true).set("XPCExtensionPID", int64(target.pid)).
 		set("XPCServiceEndpoints", []any{endpoint})
 	if instance == nil {

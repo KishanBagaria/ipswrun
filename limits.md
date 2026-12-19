@@ -191,10 +191,10 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 
 - **Host requirements.** WindowServer requires an Apple silicon Mac running macOS 15.2 or later and `--missing`. Access to graphics devices prevents snapshots.
 - **Login.** The login needs individually selected jobs ([`tests/gui/desktop.services`](tests/gui/desktop.services)) and Setup Assistant marked done; without `/var/db/.AppleSetupDone`, Setup Assistant is requested and does not start. Wildcard activation stops in a driver. Without `--restore-disk --identity`, `opendirectoryd` crashes looking up the data volume's `IOMedia`. There is no `/dev/console`.
-- **Reliability.** At four CPUs the desktop appeared in 19 of 20 logins; the failure was an unexplained kext fault in `IOPerfControlClient::workEndWithContext` as `IOBlockStorageDriver` completed a disk request while the user was made (an earlier series also stopped in `IORegistryEntry::copyProperty`). Four CPUs are no faster: on a loaded host the desktop showed 136–193 s into the run against 135–157 s on one, the machine's one lock held 75–90% of the time. `--window` requires one CPU.
-- **Display and input.** One 1920×1080 display, no guest pointer, and at most about 20 frames per second with `--live`. Keyboard and trackpad need `com.apple.Virtualization.AppleVirtualPlatformHIDBridge` on demand. Scrolling, gestures and host-reserved shortcuts are unavailable.
+- **Reliability.** At four CPUs the desktop appeared in 19 of 20 logins; one failed with an unexplained kext fault in `IOPerfControlClient::workEndWithContext` (an earlier series in `IORegistryEntry::copyProperty`). Four CPUs are no faster (desktop at 136–193 s against 135–157 s on one; the machine's lock held 75–90% of time). `--window` requires one CPU.
+- **Display and input.** One 1920×1080 display, no guest pointer, at most about 20 frames per second with `--live`. Keyboard and trackpad need `com.apple.Virtualization.AppleVirtualPlatformHIDBridge` on demand. Scrolling, gestures and host-reserved shortcuts are unavailable.
 - **Finder and wallpaper.** Renaming the desktop disk gives error −36. Wallpaper needs `--disk` with an APFS Data volume. The widgets daemon starts about 40 extensions, many of which trap; `WallpaperAgent` times out.
-- **App lifecycle.** Apps start before their manager releases them. Services miss the connection's `xpc_connection_set_bootstrap` data. Replies to `loginwindow` and `runningboardd` come from client code and Mac logs, unmeasured. Launchd routine 1016 (an ended app's coalition's jobs, from `launchservicesd`) takes an entitlement no probe has; under `--missing` it fails and leaves `launchservicesd` without a launchd connection.
+- **App lifecycle.** Apps start before their manager releases them. Replies to `loginwindow` and `runningboardd` come from client code and Mac logs, unmeasured. Launchd routine 1016 (`launchservicesd` asking an ended app's coalition's jobs) needs an entitlement no probe has; under `--missing` it fails, leaving `launchservicesd` no launchd connection.
 
 | App | Observed failure or required service |
 | --- | --- |
@@ -203,10 +203,11 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 | Mail | Requires `com.apple.accountsd.accountmanager`. |
 | Books | Requires `com.apple.ibooks.BLService` and `com.apple.BKAgentService`. |
 | Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |
-| Preview, App Store | Missing `com.apple.ContainerMigrationService` and connection failure respectively. |
-| Safari | Needs `com.apple.ContainerMigrationService`, and puts up no window: WebKit's service bundles are not started. |
+| Preview, Safari | Require `com.apple.ContainerMigrationService`. |
+| App Store | Connection failure. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
-| System Settings | The search finds no pane (Appearance, Displays, About). |
+| System Settings | No window in about a third of runs at one CPU; cause not found. |
+| System Settings, Spotlight | Search finds no pane: `corespotlightd` is not started on demand; started, it finds no index and no `com.apple.spotlightknowledged`. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
 
 ## Out of reach under the current rules
 

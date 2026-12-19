@@ -1418,11 +1418,19 @@ func (k *kextHost) openService(p *Process, serviceObj uint64, kind uint32) (uint
 
 // callUserClient invokes externalMethod on a live IOUserClient* for guest process p.
 func (k *kextHost) callUserClient(p *Process, client uint64, call Call) Result {
-	res, _ := k.callUserClientExt(p, client, call, false)
+	res, _ := k.callUserClientExt(p, client, call, false, nil)
 	return res
 }
 
-func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOutput bool) (Result, []byte) {
+// ioAsync is what an asynchronous call (io_connect_async_method) gives a driver beyond a method's
+// arguments: the port to wake when the work is done, none if the caller named none, and the
+// caller's reference to send back with it.
+type ioAsync struct {
+	wake *port
+	ref  []uint64
+}
+
+func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOutput bool, async *ioAsync) (Result, []byte) {
 	prev := k.caller
 	k.caller = p
 	defer func() { k.caller = prev }()
@@ -1468,6 +1476,28 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 	if varOutPtrAddr != 0 {
 		k.write(argsAddr+0x78, le64(varOutPtrAddr))
 	}
+	// An asynchronous call's reference is the kernel's own io_async_ref64_t: the caller's words,
+	// the first of them replaced by the wake port, as the kernel's port marked as a 64-bit
+	// task's (kIOUCAsync64Flag), which every task here is (is_io_connect_async_method). The
+	// right made for the kernel is the driver's when the method succeeds; when it fails the
+	// request is destroyed, and the right with it.
+	var wakeIPC uint64
+	if async != nil {
+		if async.wake != nil {
+			if wakeIPC = k.sendRightFor(async.wake); wakeIPC != 0 {
+				async.wake.made++
+			}
+		}
+		const async64 = 1
+		ref := make([]uint64, ioAsyncRefMax)
+		copy(ref, async.ref)
+		ref[0] = wakeIPC | async64
+		refAddr := k.mallocZero(ioAsyncRefMax * 8)
+		defer k.free(refAddr)
+		k.write(refAddr, le64(ref...))
+		k.write(argsAddr+0x08, le64(wakeIPC, refAddr))
+		k.write(argsAddr+0x18, le32(uint32(len(async.ref))))
+	}
 
 	// Dispatch via the client's real externalMethod: IOUserClient2022 opaque-args signature for
 	// IOUserClient2022 subclasses (macOS 13+/iOS 16+), or virtual IOUserClient::externalMethod for
@@ -1489,6 +1519,9 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 		code = uint32(k.call(extMethod, client, uint64(call.Selector), argsAddr, 0, 0, 0))
 	}
 	if code != 0 {
+		if wakeIPC != 0 {
+			k.releaseSendRight(wakeIPC)
+		}
 		return Result{Code: code}, nil
 	}
 
@@ -5294,7 +5327,14 @@ func (c *kextUserClient) CallFrom(p *Process, call Call) Result {
 }
 
 func (c *kextUserClient) CallVarOutput(p *Process, call Call) (Result, []byte) {
-	return c.k.callUserClientExt(p, c.ptr, call, true)
+	return c.k.callUserClientExt(p, c.ptr, call, true, nil)
+}
+
+// CallAsync implements io_connect_async_method (MIG 2866) on a kext user client: the method,
+// told where to send word that its work is done (see callUserClientExt).
+func (c *kextUserClient) CallAsync(p *Process, call Call, wake *port, ref []uint64) Result {
+	res, _ := c.k.callUserClientExt(p, c.ptr, call, false, &ioAsync{wake: wake, ref: ref})
+	return res
 }
 
 func (c *kextUserClient) Close() {

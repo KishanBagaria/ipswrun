@@ -104,8 +104,17 @@ func (d *xpcDictionary) port(key string) uint32 {
 	return p.name
 }
 
-// xpcUUIDValue is a UUID to be written. One that is read is its 16 bytes.
+// xpcUUIDValue is an XPC_TYPE_UUID, read or to be written: apart from data, so that one read is
+// written again as a UUID.
 type xpcUUIDValue [16]byte
+
+// uuid is the UUID a dictionary has by a key, as its bytes; nil if it has none there.
+func (d *xpcDictionary) uuid(key string) []byte {
+	if v, ok := d.values[key].(xpcUUIDValue); ok {
+		return v[:]
+	}
+	return nil
+}
 
 func (d *xpcDictionary) String() string {
 	var out []string
@@ -119,6 +128,8 @@ func (d *xpcDictionary) String() string {
 			}
 		case xpcPort:
 			out = append(out, fmt.Sprintf("%s: port %#x", key, v.name))
+		case xpcUUIDValue:
+			out = append(out, fmt.Sprintf("%s: %s", key, uuidText(v[:])))
 		case string:
 			out = append(out, fmt.Sprintf("%s: %q", key, v))
 		default:
@@ -179,7 +190,7 @@ func (r *xpcReader) object() any {
 		n := int(r.u32())
 		return strings.TrimRight(string(r.take(int(align(uint64(n), 4)))[:n]), "\x00")
 	case xpcUUID:
-		return slices.Clone(r.take(16))
+		return xpcUUIDValue(r.take(16))
 	case xpcSend, xpcSendOnce, xpcReceive, xpcEndpoint, xpcFD:
 		return r.port(kind)
 	case xpcArray:

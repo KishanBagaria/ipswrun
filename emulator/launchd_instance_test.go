@@ -20,7 +20,7 @@ func TestInstanceService(t *testing.T) {
 	ask := func(id byte) *service {
 		request := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
 		if id != 0 {
-			request.set("instance", append(make([]byte, 15), id))
+			request.set("instance", xpcUUIDValue{15: id})
 		}
 		return m.instanceService(p, "com.example.host", request)
 	}

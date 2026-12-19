@@ -533,6 +533,7 @@ type Process struct {
 	plist                        *Job                                 // what its launchd plist says of it, of a job started from one
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)
+	bootstraps                   map[string]*xpcDictionary            // what it gave its connections to its own domain's services (routine 710), by name
 	loginPrompt                  bool                                 // it is in the domain launchd made for the login window's prompt (see routineLoginPrompt)
 	initialDomain                bootstrapKind                        // inherited with the bootstrap port across fork and exec
 	userSession                  bool                                 // the login window had launchd move it to the domain of the user it logged in (see routineLoginPrompt)

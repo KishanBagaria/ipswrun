@@ -1280,7 +1280,7 @@ func TestKextVarOutputOSSerialize(t *testing.T) {
 
 		client = k.mallocZero(32)
 		k.write(client, le64(clientVT+0x10))
-		res, varOut := k.callUserClientExt(p, client, Call{Selector: 30}, true)
+		res, varOut := k.callUserClientExt(p, client, Call{Selector: 30}, true, nil)
 		if res.Code != 0 {
 			t.Fatalf("callUserClientExt code = %#x, want 0", res.Code)
 		}

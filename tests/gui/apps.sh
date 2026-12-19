@@ -1,8 +1,9 @@
 #!/bin/bash
 # apps.sh <runner> <cache> <out> [app...]: Apple's apps used at the keyboard and the trackpad of
 # a virtual Mac (VirtualMac2,1) on macOS 27.2.1 (26B131), each in a run of its own that logs the
-# user in and opens the app from the desktop: Finder, TextEdit, System Settings, Terminal and
-# Calculator (all five, or those named: finder, textedit, settings, terminal, calculator).
+# user in and opens the app from the desktop: Finder, TextEdit, System Settings, Terminal,
+# Calculator and Safari (all six, or those named: finder, textedit, settings, terminal,
+# calculator, safari).
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
 #   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
@@ -31,7 +32,7 @@ fi
 runner=$1 cache=$2 out=$3 given=$3
 shift 3
 apps=("$@")
-[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator)
+[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator safari)
 here=$(cd "$(dirname "$0")" && pwd)
 start=31
 mkdir -p "$out" || exit
@@ -91,7 +92,7 @@ fail() {
 }
 
 for app in "${apps[@]}"; do
-	dir=$out/$app
+	dir=$out/$app flags=()
 	rm -rf "$dir"
 	mkdir -p "$dir/data"
 	case $app in
@@ -153,6 +154,19 @@ for app in "${apps[@]}"; do
 +69 cmd q
 +78 shot 5-quit"
 		;;
+	safari)
+		# Opened from its place in the Dock, the second, and given a page of the network to show.
+		name=Safari then=quit length=110 flags=(--network --on-demand com.apple.ContainerMigrationService)
+		steps="+0 move 0.2083 0.958
++0.5 click
++30 shot 1-opened
++31 cmd l
++33 type http://example.com
++36 key return
++70 shot 2-page
++71 cmd q
++90 shot 3-quit"
+		;;
 	finder)
 		# Finder stays: it is not quit.
 		name=Finder then=stay length=60
@@ -197,7 +211,7 @@ for app in "${apps[@]}"; do
 	' "$((${timeout%.*} + 300))" "$runner" --device VirtualMac2,1 --identity --restore-disk --root --missing \
 		--backend hypervisor --cpus 1 --data-base "$out/base/volume" --data "$dir/data" --cache "$cache" \
 		--timeout "$timeout" "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatformHIDBridge \
-		--input "$dir/input" --screenshot "$dir/end.png" --json 27.2.1 system:/bin/sleep 3000 </dev/null \
+		--input "$dir/input" --screenshot "$dir/end.png" ${flags[@]+"${flags[@]}"} --json 27.2.1 system:/bin/sleep 3000 </dev/null \
 		| head -c 200000000 >"$dir/run.json"; } 2>&1 | tail -c 5000000 >"$dir/stderr"
 	# What ipswrun said, as it would without --json, after what was said beside it.
 	log=$dir/log

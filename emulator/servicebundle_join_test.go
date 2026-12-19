@@ -61,3 +61,29 @@ func TestServiceBundleDefaultType(t *testing.T) {
 		}
 	}
 }
+
+// WebKit's bundles, which RunningBoard manages and is told of, of an app's kind, laid out with
+// high-bit ASLR, are offered; another kind of process, or such keys of a user's bundle, are not.
+func TestServiceBundleWebKitKeys(t *testing.T) {
+	const image = "/F.framework/F"
+	bundle := func(name, kind string, service map[string]any) any {
+		service["ServiceType"] = kind
+		return map[string]any{"_executablePath": "/F.framework/XPCServices/" + name + ".xpc/Contents/MacOS/" + name,
+			"_infoPlist": map[string]any{"CFBundleIdentifier": name, "XPCService": service}}
+	}
+	managed := map[string]any{"RunningBoard": map[string]any{"Managed": true, "Reported": true}}
+	tree := map[string]any{image: map[string]any{"_serviceBundles": []any{
+		bundle("web", "Application", map[string]any{"_ProcessType": "App", "_HighBitsASLR": true, "_AdditionalProperties": managed, "_MultipleInstances": true}),
+		bundle("other-kind", "Application", map[string]any{"_ProcessType": "AppNonUI"}),
+		bundle("users", "User", map[string]any{"_ProcessType": "App"}),
+		bundle("low-bits", "Application", map[string]any{"_HighBitsASLR": false}),
+	}}}
+	daemons, agents, apps := map[string]*launchdJob{}, map[string]*launchdJob{}, map[string]map[string]*launchdJob{}
+	serviceBundles(tree, daemons, agents, apps)
+	if job := apps[image]["web"]; job == nil || !job.instances {
+		t.Errorf("WebKit's kind of bundle: %+v", job)
+	}
+	if len(apps[image]) != 1 || len(agents) != 0 || len(daemons) != 0 {
+		t.Errorf("bundles not measured are offered: %v %v %v", apps, agents, daemons)
+	}
+}

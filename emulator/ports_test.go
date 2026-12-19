@@ -10,7 +10,7 @@ import (
 func TestXPCRoundTrip(t *testing.T) {
 	sent := (&xpcDictionary{}).set("name", "com.example.service").set("type", uint64(7)).set("flags", int64(-2)).
 		set("instance", []byte{1, 2, 3, 4, 5}).set("yes", true).set("port", xpcPort{xpcSend, 0x1234}).set("nothing", nil).
-		set("list", []any{"one", int64(2)}).set("none", []any{})
+		set("list", []any{"one", int64(2)}).set("none", []any{}).set("uuid", xpcUUIDValue{15: 1})
 	data, rights := xpcEncode(sent)
 	if len(data)%4 != 0 || len(rights) != 1 || rights[0].name != 0x1234 {
 		t.Errorf("encoded to %d bytes with rights %v", len(data), rights)
@@ -20,7 +20,7 @@ func TestXPCRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.String() != sent.String() || got.string("name") != "com.example.service" || got.uint("type") != 7 || got.values["flags"] != int64(-2) ||
-		!bytes.Equal(got.values["instance"].([]byte), []byte{1, 2, 3, 4, 5}) || got.values["port"] != (xpcPort{xpcSend, 0x1234}) {
+		!bytes.Equal(got.values["instance"].([]byte), []byte{1, 2, 3, 4, 5}) || got.values["port"] != (xpcPort{xpcSend, 0x1234}) || got.values["uuid"] != (xpcUUIDValue{15: 1}) {
 		t.Errorf("decoded %v, sent %v", got, sent)
 	}
 	for name, bad := range map[string][]byte{

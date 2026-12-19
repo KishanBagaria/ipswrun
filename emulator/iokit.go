@@ -83,6 +83,7 @@ const (
 	ioServerVersion = 20150715 // what the kernel says of its side of the interface
 	ioInbandMax     = 4096     // bytes that travel inside a message: more is left in the caller's memory
 	ioScalarMax     = 16
+	ioAsyncRefMax   = 8 // words of an asynchronous call's reference (io_async_ref64_t)
 )
 
 // kernelObject is something of the kernel's that a process holds a port to and sends requests.
@@ -777,14 +778,47 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		code := registrar.RegisterNotificationPort(p, q, typ, ref)
 		p.note("  IOKit notification port %#x type %d ref %#x: %#x", name, typ, ref, code)
 		return migCode(code), true
-	case 2865: // io_connect_method
+	case 2865, 2866: // io_connect_method, io_connect_async_method
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
+		}
+		r := ioReader{data: body, at: 32}
+		var wake *port
+		var async []uint64
+		if id == 2866 {
+			// First the port to wake when the work is done, as a right made for the kernel,
+			// and the caller's reference to send back with it (io_async_ref64_t, at most
+			// eight words, the first of them the kernel's). None of it is a reference: the
+			// kernel's bad argument (is_io_connect_async_method).
+			var name uint32
+			var hasPort bool
+			at, ok := descriptors(body, func(pos int, kind byte) {
+				if kind == 0 && !hasPort {
+					name = le.Uint32(body[pos:])
+					hasPort = true
+				}
+			})
+			r.at = at + 8
+			n := r.u32()
+			if !ok || !hasPort || r.failed || n > ioAsyncRefMax {
+				return migCode(migBadArguments), true // a message cut short is MIG's to refuse
+			}
+			for range n {
+				async = append(async, r.u64())
+			}
+			if r.failed {
+				return migCode(migBadArguments), true
+			}
+			if n < 1 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if e := p.names[name]; e != nil && e.port != nil && !e.port.dead {
+				wake = e.port
+			}
 		}
 		// Numbers and bytes in, each with its count before it; bytes too many to travel in the
 		// message are named by where they are in the caller's memory instead. Then how much
 		// room there is for what comes out, of each kind and in each place.
-		r := ioReader{data: body, at: 32}
 		call := Call{Selector: r.u32()}
 		for range min(r.u32(), ioScalarMax) {
 			call.Scalars = append(call.Scalars, r.u64())
@@ -804,14 +838,26 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 			call.MaxOutput = int(outputRoom)
 		}
 		var result Result
-		if caller, ok := o.client.(interface {
+		if async != nil {
+			caller, ok := o.client.(interface {
+				CallAsync(p *Process, call Call, wake *port, ref []uint64) Result
+			})
+			if !ok {
+				stopf("IOKit: an asynchronous method (%d) is called on a connection to a driver the host models, which does not say when its work is done", call.Selector)
+			}
+			result = caller.CallAsync(p, call, wake, async)
+		} else if caller, ok := o.client.(interface {
 			CallFrom(p *Process, call Call) Result
 		}); ok {
 			result = caller.CallFrom(p, call)
 		} else {
 			result = o.client.Call(call)
 		}
-		p.note("  IOKit method %d (%d numbers, %d bytes in): %#x, numbers %#x, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, result.Scalars, len(result.Output))
+		if async != nil {
+			p.note("  IOKit asynchronous method %d (%d numbers, %d bytes in): %#x, numbers %#x, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, result.Scalars, len(result.Output))
+		} else {
+			p.note("  IOKit method %d (%d numbers, %d bytes in): %#x, numbers %#x, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, result.Scalars, len(result.Output))
+		}
 		switch {
 		case result.Code != 0:
 			return migCode(result.Code), true

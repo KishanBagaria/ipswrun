@@ -960,6 +960,7 @@ type snapProcess struct {
 	LegacyStop  bool
 	Plist       *snapJob
 	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
+	Bootstraps  map[string]*snapXPCDict            // what it gave its connections to its own domain's services (routine 710)
 	BootNames   map[string]bool
 	BootDomain  bootstrapKind
 	SysSession  bool
@@ -3441,6 +3442,13 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			}
 		}
 		sp.Events[k] = m2
+	}
+	for name, dict := range p.bootstraps {
+		if sp.Bootstraps == nil {
+			sp.Bootstraps = map[string]*snapXPCDict{}
+		}
+		data, _ := xpcEncode(dict) // which carries no port (see routineSetBootstrap)
+		sp.Bootstraps[name] = &snapXPCDict{Data: data}
 	}
 	for _, ps := range p.pending {
 		sp.Pending = append(sp.Pending, snapPendingSignal{
@@ -6344,6 +6352,16 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			}
 		}
 		p.events[k] = em
+	}
+	for name, sd := range ps.Bootstraps {
+		dict, err := xpcDecode(sd.Data, nil)
+		if err != nil {
+			return fmt.Errorf("decode process %s bootstrap of %s: %w", ps.Name, name, err)
+		}
+		if p.bootstraps == nil {
+			p.bootstraps = map[string]*xpcDictionary{}
+		}
+		p.bootstraps[name] = dict
 	}
 	p.bootstrapNames = cloneMapOrNew(ps.BootNames)
 	p.systemSession = ps.SysSession
