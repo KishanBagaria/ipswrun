@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 885 sites across 148 files |
-| Structured `// limit(...)` annotations | 430 |
+| Structured `// limit(...)` annotations | 429 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2480,7 +2480,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `ios-unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO and ownership follow macOS measurements on iOS. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
-| `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine whose kernel's table of domains (tracker_action) has entries is not snapshotted: they are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |

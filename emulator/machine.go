@@ -1352,7 +1352,6 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	until = earlier(until, m.startIntervalJobs(now))
 	until = earlier(until, m.startCalendarJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
-	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
 	many := m.multiCore()
 	for _, p := range m.procs {
 		if p.exited {
@@ -1368,8 +1367,10 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		}
 		// A process that nothing has touched since it was last looked at (see quiet), and
 		// that has nothing due yet, is as it was then: with some sixty processes of which a
-		// few are at work, most looks at most of them found nothing.
-		if p.quiet && !many && (p.quietUntil.IsZero() || p.quietUntil.After(now)) {
+		// few are at work, most looks at most of them found nothing. On more than one CPU a
+		// process with a thread on one is looked at each time, as it is at work; a thread that
+		// leaves its CPU stirs its process (see vcpuWorker), as the turn's end does on one.
+		if p.quiet && (!many || !p.onCPU()) && (p.quietUntil.IsZero() || p.quietUntil.After(now)) {
 			until, stuck, live = earlier(until, p.quietUntil), stuck || p.quietStuck, true
 			continue
 		}

@@ -2642,3 +2642,13 @@ func hexArgs(args []uint64) string {
 // what it waits for is looked at afresh (see serve): it ran, a handler was run for it, a
 // message was left on a port of its own, or an event with a queue of its own.
 func (p *Process) stir() { p.still, p.vnodesKnown, p.quiet = false, false, false }
+
+// onCPU is whether a thread of the process is on one of the machine's CPUs now.
+func (p *Process) onCPU() bool {
+	for _, t := range p.threads {
+		if t.runningOn != nil {
+			return true
+		}
+	}
+	return false
+}

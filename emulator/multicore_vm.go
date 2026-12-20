@@ -456,6 +456,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 	release := func() {
 		c.detachLoaded()
 		if curThread != nil {
+			curProc.stir() // what it did on this CPU is looked at afresh (see sweep)
 			curProc.account(curThread, false)
 			curThread.since = time.Time{}
 			curThread.runningOn = nil
