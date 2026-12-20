@@ -614,8 +614,9 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 	}()
 	needArm := true
 	// runnable is whether a thread waits for a vCPU, while fresh: looked at with the lock held
-	// since and no signal taken.
-	var runnable, fresh bool
+	// since and no signal taken. unserved is that an exit of the thread's was left for the sweep
+	// to serve, which keeps its turn as short as if one waited.
+	var runnable, fresh, unserved bool
 
 	for {
 		if m.mcDone || p.exited || p.stopped || p.inKextRPC || !t.canRun() {
@@ -643,7 +644,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		rem := limit.Sub(now)
 		remMicros := uint64(max(rem.Microseconds(), 100))
 		if !fresh {
-			runnable = m.mcHasRunnableLocked()
+			runnable = unserved || m.mcHasRunnableLocked()
 		}
 		var quantumMicros uint64
 		switch {
@@ -797,15 +798,24 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		if !t.canRun() || p.stopped || p.inKextRPC || p.yield || m.mcMaintNeeded {
 			return // the vCPU's next look (maintenance, release) serves the process and wakes the others
 		}
-		// Serve the exit, then look over the machine's threads once.
-		p.stir()
-		// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
-		if until := p.serve(m.clock.now()); !until.IsZero() {
-			m.mcUpdateWakeLocked(until)
-		}
-		runnable, fresh = m.mcHasRunnableLocked(), true
-		if runnable {
-			m.schedCond.Broadcast()
+		if m.activeCores < len(m.mcVCPUs) {
+			// Serve the exit, then look over the machine's threads once: a CPU is free for
+			// a thread the exit made runnable, a work queue's above all.
+			p.stir()
+			// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
+			if until := p.serve(m.clock.now()); !until.IsZero() {
+				m.mcUpdateWakeLocked(until)
+			}
+			runnable, fresh, unserved = m.mcHasRunnableLocked(), true, false
+			if runnable {
+				m.schedCond.Broadcast()
+			}
+		} else {
+			// Every CPU has a thread: one the exit made runnable could not run before a CPU
+			// let go of its own. The thread goes on, its turn as long as it is where threads
+			// wait for a CPU, and the CPU's look when it lets go (the sweep) serves the process,
+			// as the end of a turn does on one CPU.
+			runnable, fresh, unserved = true, true, true
 		}
 		if cap.deadlineExpired {
 			needArm = true
