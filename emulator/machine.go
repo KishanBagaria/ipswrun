@@ -995,6 +995,7 @@ func (m *Machine) Close() {
 func (m *Machine) Run(timeout time.Duration) (err error) {
 	defer m.watchDumps()()
 	m.profile()
+	m.lockProfile()
 	if m.multiCore() {
 		return m.runMultiCore(timeout)
 	}

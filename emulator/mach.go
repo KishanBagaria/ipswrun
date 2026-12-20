@@ -73,6 +73,7 @@ func init() {
 }
 
 func (p *Process) machTrap(n int64) {
+	defer p.timeCall("mach", n, machNames)()
 	p.usage.events.Mach++
 	name, ok := machNames[n]
 	if !ok {

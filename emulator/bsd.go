@@ -372,6 +372,7 @@ func (p *Process) bsd(n int64) {
 		// (matching libsystem_kernel's __syscall wrapper and XNU's unix_syscall).
 		n, args = int64(int32(args[0])), append(args[1:len(args):len(args)], 0)
 	}
+	defer p.timeCall("bsd", n, bsdNames)()
 	name, ok := bsdNames[n]
 	if !ok {
 		name = strconv.FormatInt(n, 10)

@@ -156,6 +156,16 @@ func away[T any](c *clock, fetch func() (T, error)) (T, error) {
 	return fetch()
 }
 
+// lostSoFar is how long the clock has stood so far (see away).
+func (c *clock) lostSoFar() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.stopped.IsZero() {
+		return c.lost + time.Since(c.stopped)
+	}
+	return c.lost
+}
+
 // bootTime is kern.boottime now: reportedBoot, moved on by what the host was away as the time
 // of day is (see clock).
 func (c *clock) bootTime() time.Time {

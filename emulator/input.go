@@ -314,17 +314,31 @@ func (m *Machine) startInput() {
 	m.inputLeft = len(events)
 	start := m.clock.now()
 	began := start
+	// IPSWRUN_INPUT_TIMES has the standard error say when, in the run's time, each event was
+	// given, each change of the display while it waits for it to be still (in pixels of a
+	// million), and when each wait ended and since when the display had been still: the time
+	// from a typed password to a desktop that is still, for one, which is to be read past a
+	// change as small as the menu bar's clock's at a new minute.
+	times := os.Getenv("IPSWRUN_INPUT_TIMES") != ""
+	at := func() float64 { return m.clock.now().Sub(began).Seconds() }
 	go func() {
 		for _, e := range events {
 			if !m.waitInput(start.Add(e.At)) {
 				return
 			}
 			if e.Still != 0 {
-				since, ok := m.waitStill(e.Still)
+				var changed func(ppm int)
+				if times {
+					changed = func(ppm int) { fmt.Fprintf(os.Stderr, "DIAG input display changed %d ppm at %.1fs\n", ppm, at()) }
+				}
+				since, ok := m.waitStill(e.Still, changed)
 				if !ok {
 					return
 				}
 				start = since.Add(-e.At)
+				if times {
+					fmt.Fprintf(os.Stderr, "DIAG input still since %.1fs at %.1fs\n", since.Add(-e.Still).Sub(began).Seconds(), at())
+				}
 				m.post(func() { m.inputLeft-- })
 				continue
 			}
@@ -341,6 +355,9 @@ func (m *Machine) startInput() {
 				}
 				m.post(func() { m.inputLeft-- })
 				continue
+			}
+			if times {
+				fmt.Fprintf(os.Stderr, "DIAG input event at %.1fs\n", at())
 			}
 			m.post(func() { m.inputLeft--; m.input(e) })
 		}
@@ -373,8 +390,8 @@ const displayStill = 29
 // no more than displayStill pixels in a million for a while of the machine's time, looking at
 // it every half second and comparing it with the picture it was when it became still (a slow
 // change adds up); it says when it had been still that long, and false if the run ended
-// first.
-func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
+// first. changed, if not nil, is told of each change, in pixels of a million.
+func (m *Machine) waitStill(while time.Duration, changed func(ppm int)) (time.Time, bool) {
 	var last []byte
 	var since time.Time
 	for {
@@ -397,6 +414,9 @@ func (m *Machine) waitStill(while time.Duration) (time.Time, bool) {
 			last, since = nil, time.Time{}
 			continue
 		case len(last) != len(pixels) || changedPixels(last, pixels)*1_000_000 > displayStill*len(pixels)/4:
+			if changed != nil && len(last) == len(pixels) {
+				changed(changedPixels(last, pixels) * 1_000_000 / (len(pixels) / 4))
+			}
 			last, since = pixels, now
 			continue
 		}
