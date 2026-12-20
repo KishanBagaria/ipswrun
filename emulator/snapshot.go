@@ -325,6 +325,7 @@ type snapPort struct {
 	Onces      int
 	Seqno      uint32
 	Enqueued   uint64
+	Filled     uint64   `json:",omitempty"`
 	LineIDs    []uint32 // of a set: its members in the order it gives their messages
 	Limit      uint32
 	ZeroLimit  bool
@@ -2679,6 +2680,7 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 		Onces:      q.onces,
 		Seqno:      q.seqno,
 		Enqueued:   q.enqueued,
+		Filled:     q.filled,
 		Limit:      q.limit,
 		ZeroLimit:  q.zeroLimit,
 		Guarded:    q.guarded,
@@ -5679,6 +5681,7 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 	q.onces = pt.Onces
 	q.seqno = pt.Seqno
 	q.enqueued = pt.Enqueued
+	q.filled = arrivedBy(pt.Filled)
 	q.limit = pt.Limit
 	q.zeroLimit = pt.ZeroLimit
 	q.guarded = pt.Guarded

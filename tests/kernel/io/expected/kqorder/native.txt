@@ -1,0 +1,2 @@
+both messages were heard in 50 rounds of 50
+the one sent first was heard first in 50 rounds of 50

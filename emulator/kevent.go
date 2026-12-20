@@ -31,6 +31,7 @@ type kevent struct {
 	// EV_DISABLE.
 	deferred bool   // it is kept, disabled, only until it is enabled (see takenAwayLater)
 	pending  uint32 // what happened while it was disabled, told once it is enabled: a trigger, a timer's firing, a process's notes
+	armed    uint64 // of a port's: when it was added or last enabled, on the arrival clock (see watched)
 }
 
 const (

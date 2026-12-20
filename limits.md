@@ -206,7 +206,6 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 | Preview, Safari | Require `com.apple.ContainerMigrationService`. |
 | App Store | Connection failure. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
-| System Settings | No window in about a third of runs at one CPU; cause not found. |
 | System Settings, Spotlight | Search finds no pane: `corespotlightd` is not started on demand; started, it finds no index and no `com.apple.spotlightknowledged`. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
 
 ## Out of reach under the current rules

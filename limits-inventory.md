@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 885 sites across 148 files |
-| Structured `// limit(...)` annotations | 429 |
+| Structured `// limit(...)` annotations | 430 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2672,6 +2672,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
 | `unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | XNU kern_sig.c reports the sender's real UID for SIGIO. Native tests used matching real and effective UIDs. |
+| `unmeasured` | [`emulator/ports.go`](emulator/ports.go) | the place of a note that is added again or enabled while enabled is from xnu's source; and a port put in a watched set with a message already in it takes the place of when the message came, not of when it was put in. |
 | `unmeasured` | [`emulator/power.go`](emulator/power.go) | Entitled power-root writes and administrator alarm writes follow XNU. Only unprivileged failures were measured natively. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,7 @@ type port struct {
 	due     time.Time     // of a timer (mk_timer) that is armed: when; zero otherwise
 	context uint64        // what it was made or guarded with, which its owner reads back
 	dead    bool          // its receive right is gone
+	filled  uint64        // when, on the arrival clock, a message last came to it empty (see watched)
 	memory  *span         // of a port that names memory (see migMakeMemoryEntry): which
 	object  kernelObject  // of a port the kernel receives on: what it stands for (see iokit.go)
 	dnssd   *dnssdPort    // of built-in com.apple.dnssd.service when --network is enabled (see dns.go)
@@ -1227,6 +1229,9 @@ func post(q *port, m machMessage) {
 		q.discardMessage(m)
 		return
 	}
+	if len(q.queue) == 0 {
+		q.filled = arrivalClock.Add(1)
+	}
 	q.queue = append(q.queue, m)
 	q.enqueued++
 	if q.owner != nil {
@@ -1411,11 +1416,20 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 	w, ok := q.ports[key]
 	switch {
 	case c.flags&evAdd != 0:
+		// One that is there and enabled keeps its place: xnu's knote_enqueue leaves a note that
+		// is queued where it is.
+		// limit(unmeasured): the place of a note that is added again or enabled while enabled is from xnu's source; and a port put in a watched set with a message already in it takes the place of when the message came, not of when it was put in.
+		if c.armed = w.armed; !ok || w.flags&evDisable != 0 {
+			c.armed = arrivalClock.Add(1)
+		}
 		q.ports[key] = c
 		if c.flags&evDisable != 0 {
 			q.takeReady(filterMachport, c.ident, c.udata, false)
 		}
 	case ok && c.flags&evEnable != 0:
+		if w.flags&evDisable != 0 {
+			w.armed = arrivalClock.Add(1)
+		}
 		w.flags &^= evDisable
 		q.ports[key] = w
 	case ok && c.flags&evDisable != 0:
@@ -1425,36 +1439,53 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 	}
 }
 
+// arrivalClock orders what happens to ports and to the notes that watch them: a port is stamped
+// when a message comes to it empty, and a note when it is added or enabled.
+var arrivalClock atomic.Uint64
+
+// arrivedBy is a stamp of the arrival clock restored from a snapshot, which the clock is moved
+// past so that what happens after comes after it.
+func arrivedBy(stamp uint64) uint64 {
+	for {
+		now := arrivalClock.Load()
+		if now >= stamp || arrivalClock.CompareAndSwap(now, stamp) {
+			return stamp
+		}
+	}
+}
+
 // watched makes an event of every port a kqueue watches that has a message nobody waits for
 // directly. One that asked for the message itself is told it is too large for the room it gave,
 // which is none, and comes for it with a receive: libdispatch's own path for a large message.
+// They are told in the order their notes became active, as xnu's kqueue queues a note at its
+// tail when it does (knote_enqueue): when a message came to the port, or, of a note that was
+// disabled with one there, when the note was enabled; not by the ports' names. So a reply that
+// came before a message on another port is heard first, as measured natively (macOS 27.3,
+// tests/kernel/io/kqorder.c).
 func (p *Process) watched(q *kqueue) {
-	// Most of the time none of them has a message, and there is no order to put them in.
-	any := false
+	type ready struct {
+		key    watchKey
+		active uint64
+		from   *port
+	}
+	var found []ready
 	for key, w := range q.ports {
-		if target := p.owned(uint32(key.ident)); w.flags&evDisable == 0 && target != nil && p.readable(target) != nil {
-			any = true
-			break
-		}
-	}
-	if !any {
-		return
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(q.ports), func(a, b watchKey) int {
-		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
-	}) {
-		w := q.ports[key]
 		target := p.owned(uint32(key.ident))
 		if w.flags&evDisable != 0 || target == nil {
 			continue
 		}
 		from := p.readable(target)
-		if from == nil {
-			continue
+		if from == nil || q.queued(filterMachport, key.ident, key.udata, false) {
+			continue // nothing to tell, or told already and not yet heard
 		}
-		if q.queued(filterMachport, key.ident, key.udata, false) {
-			continue // told already, and not yet heard
-		}
+		found = append(found, ready{key, max(from.filled, w.armed), from})
+	}
+	slices.SortFunc(found, func(a, b ready) int {
+		return cmp.Or(cmp.Compare(a.active, b.active), cmp.Compare(a.key.ident, b.key.ident), cmp.Compare(a.key.udata, b.key.udata))
+	})
+	for _, r := range found {
+		key, from := r.key, r.from
+		w := q.ports[key]
 		event := w
 		event.flags &^= evAdd | evEnable | evVanished // what was asked for, not what happened
 		event.data, event.fflags = int64(from.name), 0
@@ -1467,6 +1498,7 @@ func (p *Process) watched(q *kqueue) {
 			event.fflags, event.ext = rcvTooLarge, [4]uint64{p.eventData, uint64(len(from.queue[0].data))}
 		}
 		q.ready = append(q.ready, event)
+		w.armed = arrivalClock.Add(1) // one that stays enabled is queued again, behind those after it
 		if handedOut(&w) {
 			q.ports[key] = w
 		} else {

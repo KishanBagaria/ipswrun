@@ -619,3 +619,4 @@ fileledger	tests/kernel/system	macos,ios
 nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios
 udpdelegate	tests/kernel/sockets	macos
+kqorder	tests/kernel/io	macos,ios
