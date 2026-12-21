@@ -59,9 +59,13 @@ func sysMincore(p *Process, a []uint64) int64 {
 	return 0
 }
 
-func (p *Process) mincorePage(at uint64, a []uint64) byte {
+func (p *Process) mincorePage(at uint64, a []uint64) byte { return p.pageQuery(at, "mincore", a) }
+
+// pageQuery is what the kernel knows of the page at an address, as mincore says it; call names
+// what asks, should it not be known.
+func (p *Process) pageQuery(at uint64, call string, a []uint64) byte {
 	stops := func(why string) byte {
-		p.unimplemented(fmt.Sprintf("mincore of the page at %#x, %s", at, why), a)
+		p.unimplemented(fmt.Sprintf("%s of the page at %#x, %s", call, at, why), a)
 		return 0
 	}
 	r := p.findRegion(at)

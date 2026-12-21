@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "fresh: 0, 1: 0 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nfresh, written, fresh, written with a zero: 0, 4: 0 d 0 d 5a5a5a5a\nwritten, eight bytes inside it: 0, 1: d 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nwritten, eight bytes across it and the next: 0, 2: d 0 5a5a5a5a 5a5a5a5a 5a5a5a5a\nfour pages, two asked for: 0, 2: 0 d 5a5a5a5a 5a5a5a5a 5a5a5a5a\ntwo pages, five asked for: 0, 2: d 0 5a5a5a5a 5a5a5a5a 5a5a5a5a\nnone asked for: 0, 0: 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nno size: 0, 3: 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nwritten, unmapped: 0, 2: d 0 5a5a5a5a 5a5a5a5a 5a5a5a5a\naddress 0: 0, 1: 0 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nan address past any a process has: 0, 2: 0 0 5a5a5a5a 5a5a5a5a 5a5a5a5a\nthe stack: 0, 1: d 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\nthe heap, in use: 0, 1: d 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\ncode the process ran: 0, 1: 185 5a5a5a5a 5a5a5a5a 5a5a5a5a 5a5a5a5a\na file's page, read and written: 0, 2: 85 2d 5a5a5a5a 5a5a5a5a 5a5a5a5a\na count past what ints there are room for: 4, 4611686018427387904\na range past the end of all addresses: 4, 1\na place that is no memory: 14, 1\na place with room for one of two: 14, 2\nthe one put: 0\n",
+  "version": "27.0"
+}

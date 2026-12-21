@@ -754,7 +754,7 @@ func init() {
 		4816: migVMRegion,
 		4817: migMakeMemoryEntry,
 		4813: migVMRemap,
-		4822: migReclaimAllocate, 4823: migReclaimFlush, 4826: migReclaimResize, 4828: migReclaimQuery, 4829: migVMReallocate, 4803: migVMInherit, // the ring for memory to be given back later (see reclaim.go)
+		4822: migReclaimAllocate, 4823: migReclaimFlush, 4826: migReclaimResize, 4828: migReclaimQuery, 4829: migVMReallocate, 4803: migVMInherit, 4820: migVMPageRangeQuery, // the ring for memory to be given back later (see reclaim.go)
 		8000: migRestartableRegister, 8001: migRestartableSynchronize,
 	}
 }
