@@ -1,9 +1,6 @@
 package emulator
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestProcRlimitControlTarget(t *testing.T) {
 	p := &Process{pid: 100, uid: 501, m: &Machine{}}
@@ -36,10 +33,12 @@ func TestProcRlimitControlTarget(t *testing.T) {
 func TestProcRlimitControlFatalMonitor(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
-		for _, flags := range []uint64{0x1000, 0x1001} {
-			_, _, stop := p.trap(446, ^uint64(0), 2, flags)
-			if !strings.Contains(stop, "CPUMON_MAKE_FATAL") {
-				t.Errorf("flags %#x: expected fatal monitor stop, got %q", flags, stop)
+		for _, flags := range []uint64{0x2000, 0x1001, 0xffffffff, 0x1000 << 32} {
+			p.cpumonFatal = false
+			x0, _, stop := p.trap(446, ^uint64(0), 2, flags)
+			want := flags&0x1000 != 0
+			if stop != "" || p.cpumonFatal != want || (x0 == 0) != want {
+				t.Errorf("flags %#x: got %d, fatal %v, stop %q", flags, int64(x0), p.cpumonFatal, stop)
 			}
 		}
 	})

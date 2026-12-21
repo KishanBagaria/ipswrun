@@ -1,10 +1,12 @@
-// Only this process is targeted. The wakeup control is retired, and
-// none of the CPU or footprint requests supplies a valid setting.
+// The wakeup control is retired, and none of the CPU or footprint requests but the CPU monitor's
+// fatal flag supplies a valid setting. That flag is taken for this process and for a copy of it.
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -50,6 +52,16 @@ int main(void) {
 	printf("cpu missing %d low bits %d high bits %d shifted %d\n",
 	    control(-1, RLIMIT_CPU_USAGE_MONITOR, 0), control(pid, RLIMIT_CPU_USAGE_MONITOR, 0xfff),
 	    control(pid, RLIMIT_CPU_USAGE_MONITOR, 0xffffe000), control(-1, RLIMIT_CPU_USAGE_MONITOR, 0x1000ULL << 32));
+	pid_t child = fork();
+	if (child < 0) return 4;
+	if (child == 0)
+		for (;;) pause();
+	printf("cpu fatal %d by pid %d with more %d high bits %d of a copy %d\n",
+	    control(-1, RLIMIT_CPU_USAGE_MONITOR, CPUMON_MAKE_FATAL), control(pid, RLIMIT_CPU_USAGE_MONITOR, CPUMON_MAKE_FATAL),
+	    control(-1, RLIMIT_CPU_USAGE_MONITOR, 0xffffffff), control(-1, RLIMIT_CPU_USAGE_MONITOR, 0xffffffffULL << 32 | CPUMON_MAKE_FATAL),
+	    control(child, RLIMIT_CPU_USAGE_MONITOR, CPUMON_MAKE_FATAL));
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
 	printf("thread explicit pid %d zero refill %d zero percent %d high percent %d\n",
 	    control(pid, RLIMIT_THREAD_CPULIMITS, (50 << 8) | 90), control(-1, RLIMIT_THREAD_CPULIMITS, 90),
 	    control(-1, RLIMIT_THREAD_CPULIMITS, 50 << 8), control(-1, RLIMIT_THREAD_CPULIMITS, (50 << 8) | 100));

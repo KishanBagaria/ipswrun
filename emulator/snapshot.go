@@ -925,6 +925,7 @@ type snapProcess struct {
 	Team, CdHash  string
 	QtnID         []byte
 	QtnFlags      uint64
+	CPUMonFatal   bool
 	Responsible   snapResponsibleToken
 	SandboxRefs   map[uint32]bool
 	NextSBRef     uint32
@@ -3224,6 +3225,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		CdHash:          p.cdhash,
 		QtnID:           slices.Clone(p.qtnID),
 		QtnFlags:        p.qtnFlags,
+		CPUMonFatal:     p.cpumonFatal,
 		NetworkUUID:     p.networkUUID,
 		Responsible:     snapResponsibleToken{UID: p.responsible.uid, GID: p.responsible.gid, PID: p.responsible.pid, Version: p.responsible.version, Unique: p.responsible.unique},
 		SandboxRefs:     maps.Clone(p.sandboxRefs),
@@ -6368,7 +6370,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.signed, p.platform, p.signedFlags, p.extraCSFlags = ps.Signed, ps.Platform, ps.SignedFlags, ps.ExtraCSFlags
 	p.platformID, p.sdk, p.textOff = ps.PlatformID, ps.SDK, ps.TextOff
 	p.team, p.cdhash = ps.Team, ps.CdHash
-	p.qtnID, p.qtnFlags = slices.Clone(ps.QtnID), ps.QtnFlags
+	p.qtnID, p.qtnFlags, p.cpumonFatal = slices.Clone(ps.QtnID), ps.QtnFlags, ps.CPUMonFatal
 	p.responsible = responsibleToken{
 		uid: ps.Responsible.UID, gid: ps.Responsible.GID, pid: ps.Responsible.PID,
 		version: ps.Responsible.Version, unique: ps.Responsible.Unique,

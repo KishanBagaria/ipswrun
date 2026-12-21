@@ -220,7 +220,11 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64) int64 {
 
 // sysProcRlimitControl is proc_rlimit_control(pid, kind, argument).
 // Kind 1 is retired. Kind 2 takes a flag in the low word of the argument,
-// not a pointer (kern_resource.c and task_cpu_usage_monitor_ctl).
+// not a pointer (kern_resource.c and task_cpu_usage_monitor_ctl): with CPUMON_MAKE_FATAL among
+// whatever else it has, the task is to end when its CPU monitor fires, of the caller, a copy of
+// it or another process of its user, as measured on macOS 27.3 (on iOS from the source, which is
+// the same, and not measured); without it, EINVAL. A task starts without it, and so does what an
+// exec makes (task.c). The monitor never fires here.
 // Kind 3 (RLIMIT_THREAD_CPULIMITS): per-thread CPU cap packed into uint32(argument) as
 // (ms_refill<<8)|percentage; as measured on macOS 27.2.1, only pid == -1 is accepted (own or child
 // pid is EINVAL), percentage must be 1..99 and ms_refill > 0 (otherwise EINVAL).
@@ -257,8 +261,12 @@ func sysProcRlimitControl(p *Process, a []uint64) int64 {
 		if uint32(a[2])&makeFatal == 0 {
 			return -eINVAL
 		}
-		p.unimplemented("proc_rlimit_control CPUMON_MAKE_FATAL", a)
-		return -eNOSYS
+		if about == nil {
+			p.unimplemented(fmt.Sprintf("proc_rlimit_control CPUMON_MAKE_FATAL of system pid %d", pid), a)
+			return -eNOSYS
+		}
+		about.cpumonFatal = true
+		return 0
 	case threadCPULimits:
 		if pid != -1 {
 			return -eINVAL

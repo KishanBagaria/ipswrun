@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "wake get 0 unchanged 1 null 0 bad pointer 0\nwake disable 0 same limit 1 same period 1\ncpu missing 22 low bits 22 high bits 22 shifted 22\ncpu fatal 0 by pid 0 with more 0 high bits 0 of a copy 0\nthread explicit pid 22 zero refill 22 zero percent 22 high percent 22\nfootprint missing 22 other 22 unknown 22\n",
+  "version": "12.6"
+}

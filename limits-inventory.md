@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 905 sites across 149 files |
 | Structured `// limit(...)` annotations | 461 |
-| Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -1708,7 +1708,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of a process whose entitlements raise its limit |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel or launchd |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 8 of launchd |
-| `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control CPUMON_MAKE_FATAL |
+| `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control CPUMON_MAKE_FATAL of system pid %d |
 | `sysProcRlimitControl` | `unimplemented` | resetting footprint interval of system pid %d |
 | `sysProcessPolicy` | `unimplemented` | process_policy of launchd as root |
 | `sysProcessPolicy` | `unimplemented` | process_policy scope %d action %d policy %d subtype %d |
@@ -2786,7 +2786,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (77)</summary>
+<summary>From XNU source (unmeasured) (78)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2830,6 +2830,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured (a Mac always has some). |
 | [`emulator/power.go`](emulator/power.go) | From the source, not measured. |
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |
+| [`emulator/procctl.go`](emulator/procctl.go) | Kind 2 takes a flag in the low word of the argument, not a pointer (kern_resource.c and task_cpu_usage_monitor_ctl): with CPUMON_MAKE_FATAL among whatever else it has, the task is to end when its CPU monitor fires, of the caller, a copy of… |
 | [`emulator/procctl.go`](emulator/procctl.go) | MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or unregisters the current task as a privileged listener for low-memory pressure notifications (from XNU bsd/kern/kern_memorystatus.c, not measured). |
 | [`emulator/procs.go`](emulator/procs.go) | Derived from XNU source (not measured as root on live macOS). |
 | [`emulator/procs.go`](emulator/procs.go) | From the source (task_for_pid_posix_check), one with the entitlement is given only that of a process whose user is, in every one of its ids, the one the caller acts as, that has not changed whom it acts as, and each of whose groups, the… |

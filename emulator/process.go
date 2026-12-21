@@ -486,6 +486,7 @@ type Process struct {
 	signature        []byte           // the signature as it is in the file: the region its load command gives (CS_OPS_BLOB)
 	qtnID            []byte           // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
 	qtnFlags         uint64           // quarantine flags set via Quarantine 87, read by Quarantine 84
+	cpumonFatal      bool             // the CPU monitor is to end the task when it fires (proc_rlimit_control CPUMON_MAKE_FATAL); it never fires here (limits.md, Throttling)
 	networkUUID      [16]byte         // p_responsible_uuid for delegated NECP attribution
 	responsible      responsibleToken // responsible process audit identity, inherited across fork/spawn/exec
 	sandboxRefs      map[uint32]bool  // per-process retained sandbox reference handles (Sandbox 28/29/2)
