@@ -30,6 +30,9 @@ func TestUnseenSystemObject(t *testing.T) {
 			if got != want || want == "" && errno != -eNOENT || want != "" && errno != 0 {
 				t.Errorf("lookup %s: %q errno %d, want %q", name, got, errno, want)
 			}
+			if p.blocked != 0 || len(p.pathsGiven) != 0 { // the lookup is no part of the call's own walk
+				t.Errorf("lookup %s: left blocked %d, paths given %q", name, p.blocked, p.pathsGiven)
+			}
 		}
 	}
 	check(path)

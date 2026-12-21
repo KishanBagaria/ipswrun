@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "a directory: the same file\na file in it: the same file\na file, two slashes: the same file\nopened: hello\n\nits path is the file's: yes\nup from the directory: the same file\nchdir there: the parent\nnumber 2 of the data volume, the group's root: the same file\n@ of the data volume: the same file\nnot the data volume's own root: another file\nUsers under it: the same file\nnumber 2 of the system volume: the same file\ndyld by the system volume: the same file\na number there is no file of: -1 errno 2\nnumber 0: -1 errno 2\nno number: -1 errno 2\nno slash after the volume: -1 errno 2\nvolume 0: -1 errno 2\na volume there is none of: -1 errno 2\na volume not a number: -1 errno 2\na name not there under it: -1 errno 2\na name under a file: -1 errno 20\n2 and a name after it with no slash: -1 errno 2\nthe directory's number and a name with no slash, a directory of that name beside it: -1 errno 2\n@ and a name with no slash: -1 errno 2\nUsers under @: the same file\na file under a directory that may not be searched: -1 errno 13\n/.vol: 0 errno 0, a directory 1\na file removed: -1 errno 2\n",
+  "version": "15.6.1"
+}

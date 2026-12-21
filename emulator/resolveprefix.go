@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,6 +51,9 @@ func (p *Process) unprefixed(s string) string {
 	case strings.HasPrefix(s, "/.nofollow/"):
 		rest, flags = s[len("/.nofollow"):], resolveNoLinks
 	case !resolve || after == "":
+		if to, errno := p.volfs(s); to != s || errno != 0 {
+			return p.prefixedAs(s, to, errno)
+		}
 		return s
 	default:
 		digits, tail, more := strings.Cut(after, "/")
@@ -62,6 +66,10 @@ func (p *Process) unprefixed(s string) string {
 			return p.prefixedAs(s, resolveRefused, eNOSYS)
 		}
 		rest, flags = "/"+tail, n
+	}
+	rest, errno := p.volfs(rest)
+	if errno != 0 {
+		return p.prefixedAs(s, resolveRefused, errno)
 	}
 	if errno := p.prefixRefuses(rest, flags); errno != 0 {
 		return p.prefixedAs(s, resolveRefused, errno)
@@ -121,4 +129,55 @@ func (p *Process) prefixedAs(s, to string, errno int64) string {
 		p.prefixRefused = errno
 	}
 	return to
+}
+
+// volfs is a path of the form /.vol/<volume>/<number>[/rest] as the path of the file the
+// volume's id (statfs's f_fsid) and the number name, with what follows the number after it, or
+// the path as it is where they name no file: then it is looked for as written, and nothing is
+// under /.vol (xnu's vfs_getrealpath, called from namei after a /.resolve prefix is taken off).
+// A number of 2, or @, is the volume's root, which of a Mac's data volume is the root of
+// its group, /; a volume of 0 or not followed by a slash names nothing, and nor does a number
+// or @ followed by anything but a slash (as measured, volfs.c: of @/Users the kernel's source
+// would have object 0, and of 2Users /Users). Only a path that comes out longer than
+// MAXPATHLEN is refused, with ENAMETOOLONG.
+// limit(unmeasured): from the kernel's source; a path of exactly MAXPATHLEN bytes, which the
+// kernel cuts to one byte less, is refused here.
+func (p *Process) volfs(path string) (string, int64) {
+	const minPath, maxPath = 9, 1024 // VOLFS_MIN_PATH_LEN, MAXPATHLEN
+	after, ok := strings.CutPrefix(path, "/.vol/")
+	if !ok || len(path) < minPath-1 { // ni_pathlen counts the NUL
+		return path, 0
+	}
+	digits := len(after) - len(strings.TrimLeft(after, "0123456789"))
+	id, err := strconv.ParseUint(after[:digits], 10, 64)
+	rest := after[digits:]
+	if err != nil || id == 0 || !strings.HasPrefix(rest, "/") || id > math.MaxInt32 {
+		return path, 0
+	}
+	rest = strings.TrimLeft(rest, "/")
+	number := uint64(2)
+	if strings.HasPrefix(rest, "@") {
+		rest = rest[1:]
+	} else {
+		digits = len(rest) - len(strings.TrimLeft(rest, "0123456789"))
+		number, _ = strconv.ParseUint(rest[:digits], 10, 64) // strtouq: 0 of no digits
+		rest = rest[digits:]
+	}
+	if rest != "" && rest[0] != '/' {
+		return path, 0
+	}
+	var found string
+	for _, v := range p.mounted() {
+		if v.fsType() != fsTypeDevfs && v.fsid == uint32(id) { // devfs is not looked for by id (MNTK_PATH_FROM_ID)
+			found, _ = p.objectByID(v.fsid, number, false) // VFS_VGET, which is the group's root for 2
+			break
+		}
+	}
+	if found == "" {
+		return path, 0
+	}
+	if len(found)+len(rest) >= maxPath {
+		return resolveRefused, eNAMETOOLONG
+	}
+	return found + rest, 0
 }

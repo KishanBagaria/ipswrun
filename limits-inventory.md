@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 888 sites across 148 files |
-| Structured `// limit(...)` annotations | 435 |
+| Structured `// limit(...)` annotations | 437 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2563,6 +2563,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Preboot write access as root was not measured. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Without an identity no Data or Preboot volume is added to the restore system disk, and they have no media. This case was not measured on APFS. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | an iPhone's volumes are not one device, and what AT_REALDEV says there was not measured: it changes nothing. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
@@ -2691,6 +2692,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a device not in bootProcessor is taken to start on its first processor, which only the kernel is told. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a virtual Mac's chip name is measured on one host, an M3 Max. |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | amfi-only-platform-code is the image's zeros, as a Mac's amfi- values are on 27.3; an iPhone with it set would run no app of anyone else's. |
+| `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | from the kernel's source; a path of exactly MAXPATHLEN bytes, which the |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/routedump.go`](emulator/routedump.go) | NET_RT_FLAGS (arp -a's dump) is from xnu's source and was not measured |

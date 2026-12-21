@@ -6503,6 +6503,10 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 
 // A stored APFS name may be covered by a guest mount, excluded from
 // the exposed system paths, or have a different ID in this process.
+// It is looked for as VFS_VGET finds it: whoever asks, under a directory
+// they may not search too, and as no part of the paths the call being
+// answered walks (measured of a file under a directory only root may
+// search, volfs.c: what is done with the name it is found by says EACCES).
 // limit(unmeasured): Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file.
 func (p *Process) systemObject(number uint64) (string, int64) {
 	path, err := away(p.m.clock, func() (string, error) { return p.m.cfg.systemPath(number) })
@@ -6512,7 +6516,11 @@ func (p *Process) systemObject(number uint64) (string, int64) {
 	if path == "" || volumeOf(path).mount != "/" {
 		return "", -eNOENT
 	}
-	t, ok := p.resolveMeta(path)
+	saved, inCall := p.pathWalk, p.inCall
+	p.inCall = false
+	defer func() { p.pathWalk, p.inCall = saved, inCall }()
+	p.pathWalk.reset()
+	t, ok := p.lookupThrough(p.absolute(path), 0, false)
 	inode := t.inode
 	if t.link != "" {
 		inode = t.linkInode
