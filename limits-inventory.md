@@ -1952,7 +1952,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.sandboxInspect` | `unimplemented` | Sandbox 16 subsystem 1 inspect by root or entitled caller |
 | `Process.sandboxInspect` | `unimplemented` | Sandbox 16 subsystem 4 container paths inspect |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a file that is not the guest's own, or has flags: <path> |
-| `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path of the system volume with a link in it: <path> |
+| `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path of the system or Preboot volume with a link in it: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a letter that is not ASCII |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a link in it: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for what is in the Trash: <path> |
@@ -2925,7 +2925,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/process.go`](emulator/process.go) | libxpc has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone too, where it was not measured. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
-| [`emulator/sandboxext.go`](emulator/sandboxext.go) | Folders with the flag on other volumes (the run's own mounts, Preboot) or on an iPhone were not measured, and stop. |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | Folders with the flag on other volumes (the run's own mounts) or on an iPhone were not measured, and stop; a Mac's Preboot volume is issued for as the system volume is (see sandboxIssue). |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <= 0xffffffff (EINVAL) and… |
 | [`emulator/terminals.go`](emulator/terminals.go) | PTY controllers share the clone node. Their device numbers distinguish the open instances. Replica ownership changes on grantpt. Majors 15 and 16 were measured on macOS 27.2.1 and were not measured on iOS. |
@@ -2993,10 +2993,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |
 | [`emulator/reclaim.go`](emulator/reclaim.go) | a gap in what is to be unmapped: the kernel raises a guard exception, which was not measured |
-| [`emulator/sandboxext.go`](emulator/sandboxext.go) | A path with a link in it on that volume was not measured, and stops. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | Its meaning is not known; with a pid alone it was not measured, and stops. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | SANDBOX_EXTENSION_CANONICAL: a path that is not the file's own as it is written is refused, of a link on the way (/tmp) and of a step up (/private/tmp/../tmp), as measured. One relative, or with a letter of another case, was not measured. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | Taken to be ESRCH too, and not measured: a pid no process has. |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | Through a link (Safari's in /Applications) a Mac's token is of the path the links lead to; that is not built here, and stops, as a link on the system volume, which was not measured, does. |
 | [`emulator/spawn.go`](emulator/spawn.go) | Another thread that waits for what there is now no child to tell of is told so, as the source has it (the wait is begun again, and finds none): not measured. |
 | [`emulator/spawn.go`](emulator/spawn.go) | the marks go with the descriptors (not measured: what F_GETFD says of one after) |
 | [`emulator/storageclass.go`](emulator/storageclass.go) | what was not measured: where a file provider has its root, where a volume is mounted, and any other |

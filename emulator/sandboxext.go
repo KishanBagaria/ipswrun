@@ -340,8 +340,8 @@ const saidFlag = 0x4000
 // letters, differ (1f of a user's T and C) by rules that were not found, and stop; so does a path
 // through the volume's own mount but its root that no firmlink names otherwise (one a firmlink
 // names, /System/Volumes/Data/Library, is its name, /Library, by then: see mergedPath). Folders
-// with the flag on other volumes (the run's own mounts, Preboot) or on an iPhone were not
-// measured, and stop.
+// with the flag on other volumes (the run's own mounts) or on an iPhone were not measured, and
+// stop; a Mac's Preboot volume is issued for as the system volume is (see sandboxIssue).
 const noUnlinkClass = 2
 
 // noUnlinkFolder is whether a file is a folder of the data volume whose token's class is
@@ -513,10 +513,11 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return -eNOSYS
 	}
 	whole := p.absolute(path)
-	through, last := false, false
-	if strings.HasPrefix(path, "/") {
-		through, last = p.linksIn(path)
+	linked := path
+	if !strings.HasPrefix(path, "/") { // the links of a relative one are on the way from the working directory
+		linked = whole
 	}
+	through, last := p.linksIn(linked)
 	if asWritten && last && !through && path == whole {
 		p.unimplemented("a sandbox extension that is to be of the path as written, for a link: "+path, a)
 		return -eNOSYS
@@ -547,14 +548,20 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return errno
 	}
 	t, info, described := p.describePath("stat", of, true)
-	if t.root == nil && described == 0 && p.volumeAt(whole).fsid == systemFSID {
+	system := t.root == nil && p.volumeAt(whole).fsid == systemFSID
+	if described == 0 && (system || under(whole, preboot) && !p.cache.Platform.Embedded()) {
 		// Of the system volume: the volume's own id, which statfs says and stat does not,
 		// the file's number as stat says it (or its directory's, if it is not there), and
 		// 03 for its class, whatever the kernel's map says of it (an app's bundle too). As
-		// measured of files, folders and an app there (macOS 27.2, the protection off). A
-		// path with a link in it on that volume was not measured, and stops.
+		// measured of files, folders and an app there (macOS 27.2, the protection off). Of
+		// the Preboot volume the same, with the volume's id as stat says it, which statfs says
+		// too: as measured (macOS 27.3, as a user and as root) of a cryptex's app, a file in it,
+		// the cryptex, its folder, the volume's root, a name not there, and the folders the
+		// system writes there (tests/kernel/system/tokenpreboot.c). Through a link (Safari's
+		// in /Applications) a Mac's token is of the path the links lead to; that is not built
+		// here, and stops, as a link on the system volume, which was not measured, does.
 		if through || last {
-			p.unimplemented("a sandbox extension for a path of the system volume with a link in it: "+path, a)
+			p.unimplemented("a sandbox extension for a path of the system or Preboot volume with a link in it: "+path, a)
 			return -eNOSYS
 		}
 		if buffer == 0 {
@@ -564,7 +571,11 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if unclassed {
 			number = 0
 		}
-		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, uint32(systemFSID), info.ino, number, strings.ToLower(whole)))
+		dev := uint32(systemFSID)
+		if !system {
+			dev = uint32(info.dev)
+		}
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, dev, info.ino, number, strings.ToLower(whole)))
 		p.write(buffer, str(token))
 		return 0
 	}

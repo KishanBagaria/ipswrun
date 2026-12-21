@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app/contents/info.plist\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot/Cryptexes/App: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot/Cryptexes: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Nope: com.apple.app-sandbox.read, there 00, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app/nope\n  stat's volume is statfs's: 1\n",
+  "version": "27.2.1"
+}

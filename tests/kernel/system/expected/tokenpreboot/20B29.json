@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app: No such file or directory\n/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist: No such file or directory\n/System/Volumes/Preboot/Cryptexes/App: No such file or directory\n/System/Volumes/Preboot/Cryptexes: com.apple.app-sandbox.read, there 00, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot\n  stat's volume is statfs's: 1\n/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Nope: No such file or directory\n",
+  "version": "11.0.1"
+}

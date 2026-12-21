@@ -1,0 +1,12 @@
+/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app
+  stat's volume is statfs's: 1
+/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app/contents/info.plist
+  stat's volume is statfs's: 1
+/System/Volumes/Preboot/Cryptexes/App: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app
+  stat's volume is statfs's: 1
+/System/Volumes/Preboot/Cryptexes: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes
+  stat's volume is statfs's: 1
+/System/Volumes/Preboot: com.apple.app-sandbox.read, there 01, volume as stat's, number as stat's, class 03, /system/volumes/preboot
+  stat's volume is statfs's: 1
+/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Nope: com.apple.app-sandbox.read, there 00, volume as stat's, number as stat's, class 03, /system/volumes/preboot/cryptexes/app/system/applications/safari.app/nope
+  stat's volume is statfs's: 1
