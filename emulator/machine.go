@@ -313,6 +313,7 @@ type Machine struct {
 	schedCond     *sync.Cond
 	kextBusy      bool
 	kextCond      *sync.Cond
+	kextRPCWaits  int // kext calls waiting for a reply from a program (mcWaitKextReply)
 	mcVCPUs       []*vmVCPU
 	activeCores   int
 	mcDone        bool

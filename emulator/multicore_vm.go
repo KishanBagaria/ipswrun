@@ -94,7 +94,20 @@ func (m *Machine) mcEnterKext() func() {
 
 // mcWaitKextReply parks the calling vCPU while other vCPUs run daemons (e.g. fairplayd) to reply
 // on replyPort during a synchronous kext->userland Mach RPC. Caller holds m.mu.
+//
+// A call into the kexts that another vCPU makes meanwhile runs on top of the one that waits, on
+// the kexts' one set of registers and stack, as on one CPU it runs from the scheduler the wait
+// runs. One that waits for a reply in turn is gone back to first: a wait whose reply came goes
+// on only once every call made on top of it has returned, as on one CPU, where it cannot go on
+// before.
 func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage, bool) {
+	depth := -1
+	if m.kext != nil {
+		depth = m.kext.callDepth
+	}
+	above := func() bool { return depth >= 0 && m.kext.callDepth != depth }
+	m.kextRPCWaits++
+	defer func() { m.kextRPCWaits-- }()
 	if c := vmCurrentVCPU(); c != nil {
 		c.detachLoaded()
 	}
@@ -122,7 +135,8 @@ func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage
 		m.stepping = wasStepping
 	}()
 
-	for len(replyPort.queue) == 0 && !replyPort.dead && !m.mcDone {
+	// At the machine's end too the calls on top unwind first: theirs are the registers and stack.
+	for len(replyPort.queue) == 0 && !replyPort.dead && !m.mcDone || above() {
 		m.schedCond.Wait()
 	}
 	if len(replyPort.queue) == 0 {

@@ -1651,9 +1651,17 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 		unlock := k.m.mcEnterKext()
 		defer unlock()
 	}
-	k.callDepth++
-	said := k.callNow(fn, args...)
-	k.callDepth--
+	said := func() uint64 {
+		depth := k.callDepth
+		k.callDepth = depth + 1
+		defer func() { // also when the call stops the run, so that a wait under it is not left waiting
+			k.callDepth = depth
+			if k.m.kextRPCWaits > 0 && k.m.schedCond != nil {
+				k.m.schedCond.Broadcast() // a wait under this call may go on (mcWaitKextReply)
+			}
+		}()
+		return k.callNow(fn, args...)
+	}()
 	for k.callDepth == 0 {
 		for k.runPending() {
 		}
