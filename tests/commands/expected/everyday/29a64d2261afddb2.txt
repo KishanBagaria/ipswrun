@@ -1,0 +1,1 @@
+No receipt for 'com.example.no-such-pkg' found at '/'.

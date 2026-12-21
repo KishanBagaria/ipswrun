@@ -132,3 +132,97 @@ primes 1 12 | tr '\n' ' '
 random 1 2>&1 | wc -l
 yes n | head -1
 true; echo $?
+# Asked of the system: its version, users, settings, devices and tools, as a Mac with no network,
+# FileVault or Time Machine answers them.
+sw_vers -productName
+sw_vers | wc -l
+sw_vers -productVersion | cut -d. -f1
+uname -s
+uname -m
+uname -p
+sysctl -n hw.pagesize
+sysctl -n kern.ostype
+sysctl -n hw.optional.arm64
+sysctl -n hw.byteorder
+sysctl kern.maxproc | cut -d: -f1
+sysctl -n machdep.cpu.brand_string | cut -c1-5
+getconf PAGESIZE
+getconf PATH_MAX /
+getconf NAME_MAX /
+getconf DARWIN_USER_TEMP_DIR | cut -c1-9
+hostinfo | head -1
+id -u root
+id -gn root
+id -u nobody
+id -un 1
+dscacheutil -q user -a name root
+dscacheutil -q group -a name wheel | head -3
+dscacheutil -q host -a name localhost
+plutil -lint /System/Library/CoreServices/SystemVersion.plist
+plutil -extract ProductName raw /System/Library/CoreServices/SystemVersion.plist
+plutil -type ProductName /System/Library/CoreServices/SystemVersion.plist
+plutil -create xml1 x.plist && plutil -insert k -string v x.plist && plutil -p x.plist
+plutil -convert json -o - a.txt
+defaults read /System/Library/CoreServices/SystemVersion ProductName
+defaults write com.example.t k -int 3 && defaults read com.example.t k && defaults read-type com.example.t k
+defaults write com.example.t a -array x y && defaults read com.example.t a
+defaults delete com.example.u 2>&1
+scutil --proxy | head -1
+ioreg -d1 | head -1 | cut -c1-12
+ioreg -l -d1 | grep -c IORegistryPlanes
+vm_stat | head -1
+vm_stat | wc -l
+ps -o comm= -p $$
+ps -p $$ -o pid= | wc -l
+stat -f %Su /
+stat -f %Sp /bin/ls
+stat -f %HT /dev/null
+ls -lO /bin/ls | awk '{print $5}'
+xattr /bin/ls | wc -l
+xattr -p com.apple.rootless /usr/bin 2>&1
+mount | grep -c " on / "
+df -P / | tail -1 | awk '{print $6}'
+codesign -dv /bin/ls 2>&1 | grep -E "^Identifier|^Format"
+locale
+locale -a | wc -l
+date -r 0
+cal 1 2000
+which -a ls
+perl -e 'print "ok\n"'
+openssl dgst -sha256 a.txt
+md5 a.txt
+base64 -i a.txt
+zip -q z.zip a.txt && unzip -l z.zip | tail -1
+tar czf t.tgz a.txt && tar tzf t.tgz
+gzip -c a.txt | gunzip
+bzip2 -c a.txt | bunzip2
+iconv -f utf-8 -t utf-16le a.txt | xxd | head -1
+xxd a.txt
+od -c a.txt
+textutil -convert txt -stdout a.txt
+osascript -e 'return 1+1'
+jq -n 1+1
+sqlite3 :memory: 'select 1+1'
+curl -s file://$PWD/a.txt
+ping -c1 127.0.0.1 | head -1
+ifconfig lo0 | head -1
+netstat -rn -f inet | grep -c 127.0.0.1
+system_profiler SPSoftwareDataType | grep -c "System Version"
+system_profiler -listDataTypes | head -1
+stty -a 2>&1 | head -1
+kill -l | wc -w
+mktemp -d | cut -c1-9
+uuidgen | wc -c
+jot 3
+bc <<< "2^10"
+dc -e "2 3 + p"
+expr 2 + 3
+units "1 mile" km
+man -w ls
+file a.txt
+file -b /bin/ls | cut -c1-24
+tcsh -c 'echo $tcsh'
+grep -V
+vm_stat -c 1 1 | head -1
+pkgutil --pkg-info com.example.no-such-pkg 2>&1
+nvram test-no-such-var 2>&1

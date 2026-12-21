@@ -46,8 +46,9 @@ results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-commands.XXXXXX")} || ex
 mkdir -p "$results/bin" "$results/work" || exit
 
 # What every command starts with: the tools of the system and nothing of the host's, the one
-# time zone whatever the Mac it was recorded on is set to, and the files the lists count on.
-setup='export PATH=/usr/bin:/bin:/usr/sbin:/sbin TZ=UTC; echo hello > a.txt; mkdir -p d/e; cp a.txt c.txt; '
+# time zone whatever the Mac it was recorded on is set to, no locale of the terminal it was
+# recorded from (a run under ipswrun has none), and the files the lists count on.
+setup='unset LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME; export PATH=/usr/bin:/bin:/usr/sbin:/sbin TZ=UTC; echo hello > a.txt; mkdir -p d/e; cp a.txt c.txt; '
 
 name() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }
 

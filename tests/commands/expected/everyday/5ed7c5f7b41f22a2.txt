@@ -1,0 +1,1 @@
+nvram: Error getting variable - 'test-no-such-var': (iokit/common) data was not found

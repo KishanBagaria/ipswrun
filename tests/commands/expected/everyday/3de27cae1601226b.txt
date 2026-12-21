@@ -1,0 +1,1 @@
+a.txt: Invalid object in plist for JSON format

@@ -1,0 +1,1 @@
+xattr: /usr/bin: No such xattr: com.apple.rootless

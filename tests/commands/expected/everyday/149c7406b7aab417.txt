@@ -1,0 +1,3 @@
+name: wheel
+password: *
+gid: 0

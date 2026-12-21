@@ -1,0 +1,2 @@
+Identifier=com.apple.ls
+Format=Mach-O universal (x86_64 arm64e arm64e.x1)

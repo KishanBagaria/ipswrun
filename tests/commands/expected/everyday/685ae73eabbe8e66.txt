@@ -1,0 +1,4 @@
+Mach-O universal binary 
+/bin/ls (for architectur
+/bin/ls (for architectur
+/bin/ls (for architectur
