@@ -411,6 +411,9 @@ func (p *Process) bsd(n int64) {
 		p.finishBSD(name, args[:h.args], eINTR, -eINTR)
 		return
 	}
+	if p.heldByFreeze(base, args) { // made again once the volumes are thawed
+		return
+	}
 	p.pathWalk.reset()
 	changed, watched := p.changing(base, args), p.vnodeChanging(base, args)
 	if len(p.m.hosts) > 0 || len(p.m.dgramHosts) > 0 { // a thread that asks again and again without waiting hears of it too
@@ -424,7 +427,8 @@ func (p *Process) bsd(n int64) {
 	takeOff := p.wear()
 	p.inCall, p.calling = true, base
 	r := p.call(h, args, -eFAULT)
-	if point && t.state == waiting {
+	heldForThaw := t.state == waiting && t.kind == waitFreeze
+	if point && t.state == waiting && !heldForThaw {
 		t.cancel.AtPoint = true
 		if atWait && t.cancel.enabledRequest() {
 			p.interrupt4(t, 0)
@@ -432,6 +436,9 @@ func (p *Process) bsd(n int64) {
 	}
 	p.inCall = false
 	takeOff()
+	if heldForThaw { // its registers stay as they were, for the call to be made again once the volumes are thawed
+		return
+	}
 	if base == "searchfs" && r == searchfsRestart {
 		// Retry the SVC with its original argument registers, including
 		// the syscall number in x0 when invoked through syscall(2).

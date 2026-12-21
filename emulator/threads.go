@@ -51,9 +51,10 @@ const (
 	waitException // suspended waiting for a Mach exception handler reply (see signals.go)
 	waitEventlink
 	waitSend
+	waitFreeze // a call held while the volumes are frozen (see freeze.go)
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler", "a Mach eventlink", "space in a Mach port queue"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler", "a Mach eventlink", "space in a Mach port queue", "the volumes to be thawed"}
 
 // excAction is one Mach exception port handler registered on a thread.
 type excAction struct {

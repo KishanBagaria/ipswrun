@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 888 sites across 148 files |
-| Structured `// limit(...)` annotations | 437 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 894 sites across 149 files |
+| Structured `// limit(...)` annotations | 445 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -99,6 +99,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
+| [`emulator/freeze.go`](emulator/freeze.go) | 5 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
@@ -143,7 +144,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
-| [`emulator/machine.go`](emulator/machine.go) | 1 | stopKind |
+| [`emulator/machine.go`](emulator/machine.go) | 2 | stopKind, unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 4 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
@@ -709,6 +710,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS of a signature that does not parse |
 | `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS of what is not a regular file |
 | `Process.addFileSigs` | `unimplemented` | fcntl F_ADDFILESIGS_FOR_DYLD_SIM of a file a team signed |
+
+</details>
+
+<details>
+<summary><code>emulator/freeze.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.freezeFS` | `unimplemented` | freezing or thawing by a disk's node |
+| `Process.freezeFS` | `unimplemented` | freezing or thawing by a named pipe |
+| `Process.freezeFS` | `unimplemented` | freezing or thawing the volume of a descriptor the run was given |
+| `Process.heldByFreeze` | `unimplemented` | <name> of <mount> while the system volume is frozen (F_FREEZE_FS) |
+| `Process.heldByFreeze` | `unimplemented` | <name> of the volume the process froze (F_FREEZE_FS) |
 
 </details>
 
@@ -1359,10 +1373,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/machine.go</code> (1)</summary>
+<summary><code>emulator/machine.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Machine.exit` | `unimplemented` | ending with the volumes frozen (F_FREEZE_FS) |
 | `Machine.load` | `stopKind` | launchd calendar for %s: %v |
 
 </details>
@@ -2489,6 +2504,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine whose kernel's table of domains (tracker_action) has entries is not snapshotted: they are not saved |
+| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine whose volumes are frozen (F_FREEZE_FS) is not snapshotted: who froze them is not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
@@ -2569,6 +2585,12 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a freeze or thaw of a disk's node, which its driver's ioctl answers |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a freeze or thaw of a named pipe, which fifo_ioctl answers |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | another process's freeze while a volume is frozen waits for the thaw, and then freezes |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | fdatasync, fchmod, fchown, futimes, chflags, links, clones, special files, exchangedata, removing and listing extended attributes and attribute lists, held while a volume is frozen as the measured calls are |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | what a freeze of the system volume holds of the volumes but it and the data volume |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | what the process that froze a volume does to it but make a file |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that a setattrlist of no attributes tells a watcher of the files' changes nothing is from the kernel's source, and was not measured |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that renaming a volume tells a watcher of the files' changes nothing is from the kernel's source, and was not measured of APFS |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured |
@@ -2653,6 +2675,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/ledger_template.go`](emulator/ledger_template.go) | The task ledger template of a kernel that builds it at boot (macOS 11 to 15) is in the order of its calls and the SFI loop of the source; no machine of those releases was measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured. |
+| `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | what becomes of a freeze (F_FREEZE_FS) whose process ends without thawing |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/messages.go`](emulator/messages.go) | XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured. |

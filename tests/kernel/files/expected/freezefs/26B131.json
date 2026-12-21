@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "pipe -9/-9 null -19/-19 dev -45/-45\nthaw unfrozen -22\nnobody: freeze -13 thaw -13\nfreeze 0\nfrozen: nowhere -14\nfrozen: open 0\nfrozen: read 0\nfrozen: stat 0\nfrozen: thaw -22\nthaw 0\nthawed: make 0\nthawed: mkdir 0\nthawed: tmp 0\nthaw again -22\n",
+  "version": "27.2.1"
+}

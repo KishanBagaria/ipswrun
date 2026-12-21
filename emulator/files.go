@@ -5551,6 +5551,8 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.punchHole(f, arg, a)
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
+	case 53, 54: // F_FREEZE_FS, F_THAW_FS
+		return p.freezeFS(f, cmd, a)
 	case 45, 48, 51, 62, 85, 112: // read-ahead, caching and sync controls
 		return p.fcntlCaching(f, cmd, arg, a)
 	case 44: // F_RDADVISE

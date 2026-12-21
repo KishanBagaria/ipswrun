@@ -896,6 +896,9 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	m.execWatched(p.pid)
 	p.finishVfork()
 	p.endAppInstances()
+	if m.frozenBy == p { // the process that froze the volumes is the same one after exec
+		m.frozenBy = next
+	}
 	p.exited = true
 	p.reap()
 	if next.group() == p.group() {

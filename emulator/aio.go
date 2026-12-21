@@ -156,8 +156,14 @@ func (p *Process) aioAsk(cb uint64, kind int) (aioAsked, int64) {
 }
 
 // aioUnknownFD stops at a descriptor that is neither a known non-vnode nor a
-// file of the home, a mount or the system volume, which asynchronous I/O was not measured of.
+// file of the home, a mount or the system volume, which asynchronous I/O was not measured of. A
+// disk's node is read and written as pread and pwrite do (kern_aio.c's dofileread), as measured
+// of a raw disk on macOS 27.3: the bytes pread reads, and EINVAL of a transfer that is not of
+// whole blocks, as aio_error's, with aio_return 0.
 func (p *Process) aioUnknownFD(f fd) bool {
+	if _, disk := f.(*diskFD); disk {
+		return false
+	}
 	if k := fdKindOf(f); noVnode(f) || k != specialFD && k != stdioFD {
 		return false
 	}
@@ -236,6 +242,13 @@ func (p *Process) aioVector(q aioAsked, e *aioEntry) {
 // aioDo keeps the completion for aio_error and aio_return and wakes any
 // thread waiting in aio_suspend for this control block.
 func (p *Process) aioDo(q aioAsked) {
+	if q.kind == aioWrite || q.kind == aioFsync {
+		if f := p.fds[q.fd]; !noVnode(f) && p.freezeHolds("asynchronous write or sync", f.base().path, nil) {
+			// A kernel's worker would wait for the thaw while the call returns and aio_error says
+			// EINPROGRESS, which one done as it is asked cannot.
+			p.unimplemented("asynchronous write or sync of a frozen volume (F_FREEZE_FS)", nil)
+		}
+	}
 	e := &aioEntry{cb: q.cb, fd: int32(q.fd), byEvent: q.filter != 0}
 	p.aio = append(p.aio, e)
 	if q.vectored {

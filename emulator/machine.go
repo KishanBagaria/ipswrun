@@ -33,6 +33,10 @@ type Machine struct {
 	volumeNames map[string]string
 
 	procs []*Process
+	// frozenBy is the process that froze a volume (F_FREEZE_FS), if one has, and frozenMount
+	// where the volume is mounted (see freeze.go).
+	frozenBy    *Process
+	frozenMount string
 	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
 	dumpAsked atomic.Bool
 	// The pages of a shared cache that a process has read from the build (see cachePages).
@@ -1090,6 +1094,11 @@ func (m *Machine) exit(p *Process, how string) {
 		return
 	}
 	p.exitedDone = true
+	if m.frozenBy == p {
+		// limit(unmeasured): what becomes of a freeze (F_FREEZE_FS) whose process ends without thawing
+		p.unimplemented("ending with the volumes frozen (F_FREEZE_FS)", nil)
+		m.thaw()
+	}
 	if p == m.login {
 		defer m.loggedIn(p, how)
 	}
