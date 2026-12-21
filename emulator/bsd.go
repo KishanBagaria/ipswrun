@@ -2617,6 +2617,11 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.sandboxRelease(a)
 	case "Sandbox 2":
 		return p.sandboxCheck(a)
+	case "Sandbox 3":
+		if p.cache.Platform.Embedded() {
+			break
+		}
+		return p.sandboxNoteCall(a)
 	case "Sandbox 4":
 		return p.sandboxQuery(a)
 	case "Sandbox 12":

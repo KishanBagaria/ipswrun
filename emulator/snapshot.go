@@ -929,6 +929,7 @@ type snapProcess struct {
 	CPUMonFatal   bool
 	Responsible   snapResponsibleToken
 	SandboxRefs   map[uint32]bool
+	SandboxNote   string
 	NextSBRef     uint32
 	OS            map[string]string
 	Trace, Survey bool
@@ -3231,6 +3232,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		NetworkUUID:     p.networkUUID,
 		Responsible:     snapResponsibleToken{UID: p.responsible.uid, GID: p.responsible.gid, PID: p.responsible.pid, Version: p.responsible.version, Unique: p.responsible.unique},
 		SandboxRefs:     maps.Clone(p.sandboxRefs),
+		SandboxNote:     p.sandboxNote,
 		NextSBRef:       p.nextSandboxRef,
 		OS:              maps.Clone(p.os),
 		Trace:           p.trace,
@@ -6378,6 +6380,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		version: ps.Responsible.Version, unique: ps.Responsible.Unique,
 	}
 	p.sandboxRefs = cloneMapOrNew(ps.SandboxRefs)
+	p.sandboxNote = ps.SandboxNote
 	p.nextSandboxRef = ps.NextSBRef
 	p.cache = d.m.cfg.Cache
 	p.dyld = d.m.dyld

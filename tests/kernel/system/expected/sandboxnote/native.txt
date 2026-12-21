@@ -1,0 +1,27 @@
+in none
+a text: -1 errno 22
+an empty text: -1 errno 22
+no text: -1 errno 22
+nothing given: -1 errno 14
+a text that cannot be read: -1 errno 22
+a text that runs into no memory: -1 errno 22
+a page that does not end: -1 errno 22
+1023 bytes: -1 errno 22
+1024 bytes: -1 errno 22
+4096 bytes: -1 errno 22
+a text again: -1 errno 22
+sandbox_note: -1 errno 22
+profile put on: 0
+in a sandbox
+a text: 0 errno 0
+an empty text: 0 errno 0
+no text: 0 errno 0
+nothing given: -1 errno 14
+a text that cannot be read: -1 errno 14
+a text that runs into no memory: -1 errno 14
+a page that does not end: -1 errno 63
+1023 bytes: 0 errno 0
+1024 bytes: -1 errno 63
+4096 bytes: -1 errno 63
+a text again: 0 errno 0
+sandbox_note: 0 errno 0

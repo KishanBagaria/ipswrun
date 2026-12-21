@@ -1243,3 +1243,28 @@ func (p *Process) sandboxInspect(a []uint64) int64 {
 		return -eNOTSUP
 	}
 }
+
+// sandboxNoteCall is Sandbox 3, sandbox_note(text): {&text}, which a process puts in what its
+// sandbox reports of it. As measured on macOS 27.3, as a user and as root: what it is given that
+// cannot be read is EFAULT; a process in no sandbox is EINVAL, whatever it notes; in one, no text
+// at all is no error, and a text is EFAULT if it runs into memory that cannot be read before it
+// ends and ENAMETOOLONG if it does not end within 1024 bytes. A note may follow another. Nothing
+// here reports what the sandbox refuses, so nothing reads it.
+func (p *Process) sandboxNoteCall(a []uint64) int64 {
+	if !p.readableAll(a[2], 8) {
+		return -eFAULT
+	}
+	if p.extensions == nil {
+		return -eINVAL
+	}
+	at := p.u64(a[2])
+	if at == 0 { // whether it takes a note away is not known: nothing reads one
+		return 0
+	}
+	text, errno := p.textIn(at, 1024)
+	if errno != 0 {
+		return errno
+	}
+	p.sandboxNote = string(text)
+	return 0
+}

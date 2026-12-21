@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "in none\na text: -1 errno 22\nan empty text: -1 errno 22\nno text: -1 errno 22\nnothing given: -1 errno 14\na text that cannot be read: -1 errno 22\na text that runs into no memory: -1 errno 22\na page that does not end: -1 errno 22\n1023 bytes: -1 errno 22\n1024 bytes: -1 errno 22\n4096 bytes: -1 errno 22\na text again: -1 errno 22\nsandbox_note: -1 errno 22\nprofile put on: 0\nin a sandbox\na text: 0 errno 0\nan empty text: 0 errno 0\nno text: 0 errno 0\nnothing given: -1 errno 14\na text that cannot be read: -1 errno 14\na text that runs into no memory: -1 errno 14\na page that does not end: -1 errno 63\n1023 bytes: 0 errno 0\n1024 bytes: -1 errno 63\n4096 bytes: -1 errno 63\na text again: 0 errno 0\nsandbox_note: 0 errno 0\n",
+  "version": "26.0"
+}

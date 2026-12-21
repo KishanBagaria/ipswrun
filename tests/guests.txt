@@ -473,6 +473,7 @@ setauditroot	tests/kernel/system	macos	--root
 essnotify	tests/kernel/system	macos
 sbright	tests/kernel/system	macos
 sandboxed	tests/kernel/system	macos
+sandboxnote	tests/kernel/system	macos
 sandboxregister	tests/kernel/system	macos
 sessionport	tests/kernel/system	macos
 sessionjoin	tests/kernel/system	macos

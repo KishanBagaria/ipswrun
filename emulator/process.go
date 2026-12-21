@@ -489,6 +489,7 @@ type Process struct {
 	cpumonFatal      bool             // the CPU monitor is to end the task when it fires (proc_rlimit_control CPUMON_MAKE_FATAL); it never fires here (limits.md, Throttling)
 	networkUUID      [16]byte         // p_responsible_uuid for delegated NECP attribution
 	responsible      responsibleToken // responsible process audit identity, inherited across fork/spawn/exec
+	sandboxNote      string           // what the process noted of itself for its sandbox's reports (Sandbox 3)
 	sandboxRefs      map[uint32]bool  // per-process retained sandbox reference handles (Sandbox 28/29/2)
 	nextSandboxRef   uint32           // monotonic counter for sandboxRefs handles (1-based)
 	system           func(path string) (SystemFile, error)
