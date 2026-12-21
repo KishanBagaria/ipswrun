@@ -68,11 +68,25 @@ func (p *Process) changeVolatility(r *region, volatile bool) {
 	if !volatile {
 		from, to = to, from
 	}
-	for page, src := range p.mapped {
-		if src == from && page >= r.start/pageSize && page < r.end/pageSize {
+	lo, hi := r.start/pageSize, r.end/pageSize
+	change := func(page uint64) {
+		if src, ok := p.mapped[page]; ok && src == from {
 			p.footprint.leave(from)
 			p.footprint.enter(to)
 			p.mapped[page] = to
+		}
+	}
+	// The region's pages, or the process's mapped pages, whichever are fewer: each page is
+	// changed alone, so the order is no matter.
+	if hi-lo <= uint64(len(p.mapped)) {
+		for page := lo; page < hi; page++ {
+			change(page)
+		}
+		return
+	}
+	for page := range p.mapped {
+		if page >= lo && page < hi {
+			change(page)
 		}
 	}
 }
