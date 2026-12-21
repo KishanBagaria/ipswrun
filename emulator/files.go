@@ -2144,9 +2144,11 @@ func (p *Process) statOf(path string, follow bool) ([]byte, int64) {
 		}
 		// On Darwin, stat/lstat/fstatat on /dev/fd/N clears execute bits and any read/write
 		// bits not granted by the descriptor's open access mode (fdesc_getattr, measured on
-		// macOS 27.2.1 for regular files, pipes, and directories).
+		// macOS 27.2.1 for regular files, pipes, and directories), and is of the device /dev
+		// is (measured on macOS 27.3 for files, pipes, sockets and devices, statflags.c).
 		if f := p.fds[n]; f != nil {
 			b = slices.Clone(b)
+			le.PutUint32(b[0:], devfsID)
 			mode := le.Uint16(b[4:]) &^ 0o111
 			switch f.accessMode() {
 			case 0: // O_RDONLY
@@ -2177,8 +2179,98 @@ func (p *Process) doStat(path string, buf uint64, follow bool) int64 {
 func sysStat64(p *Process, a []uint64) int64  { return p.doStat(p.cstr(a[0]), a[1], true) }
 func sysLstat64(p *Process, a []uint64) int64 { return p.doStat(p.cstr(a[0]), a[1], false) }
 
+// sysFstatat64 is fstatat(fd, path, buf, flags) (see fstatat).
 func sysFstatat64(p *Process, a []uint64) int64 {
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.doStat(path, a[2], a[3]&0x20 == 0) })
+	b, errno := p.fstatat(a)
+	return p.found(a[2], b, errno)
+}
+
+// fstatat is the struct stat64 fstatat and fstatat64 find, whose flags are, besides how links
+// are taken (AT_SYMLINK_NOFOLLOW, AT_SYMLINK_NOFOLLOW_ANY) and AT_RESOLVE_BENEATH, AT_FDONLY,
+// which leaves the path unread and is of what the descriptor has open, and AT_REALDEV, which
+// says of a file of a Mac's system volume that it is on that volume, by its own id, and not on
+// the device the system and data volumes are one of. As the kernel's source has it and as
+// measured (tests/kernel/files/statflags.c, macOS 27.3): another flag is EINVAL; with
+// AT_FDONLY a descriptor that is not open is EBADF, AT_FDCWD among them, and one of what is no
+// file (a pipe, a socket) ENOTSUP, while a named pipe, which is one, is stat'd.
+func (p *Process) fstatat(a []uint64) ([]byte, int64) {
+	const noFollow, noLinks, realDev, fdOnly, beneath = 0x20, atNoFollowAny, 0x200, 0x400, 0x2000
+	flags := a[3]
+	if flags&^(noFollow|noLinks|realDev|fdOnly|beneath) != 0 {
+		return nil, -eINVAL
+	}
+	if flags&fdOnly != 0 {
+		n := a[0] & 0xFFFFFFFF
+		f := p.fds[n]
+		path := ""
+		switch ff := f.(type) {
+		case nil:
+			return nil, -eBADF
+		case *pipeFD:
+			if !ff.pipe.fifo {
+				return nil, -eNOTSUP
+			}
+			path = ff.pipe.path
+		default:
+			if noVnode(f) {
+				return nil, -eNOTSUP
+			}
+			path = f.base().path
+		}
+		b, errno := p.fstatOf(n)
+		if errno == -eBADF { // open, but of what is no file: a semaphore, a policy session
+			errno = -eNOTSUP
+		}
+		if errno == 0 && flags&realDev != 0 {
+			b = p.onRealDevice(b, p.volumeAt(path))
+		}
+		return b, errno
+	}
+	var b []byte
+	stat := func(path string, follow bool) int64 {
+		var errno int64
+		b, errno = p.statReal(path, follow, flags&realDev != 0)
+		return errno
+	}
+	if flags&(noLinks|beneath) != 0 {
+		path, followed, errno := p.metadataPath(a[0], a[1], flags&noFollow != 0, flags&noLinks != 0, flags&beneath != 0)
+		if errno != 0 {
+			return nil, errno
+		}
+		errno = stat(path, followed)
+		return b, errno
+	}
+	errno := p.atPath(a[0], a[1], func(path string) int64 { return stat(path, flags&(noFollow|noLinks) == 0) })
+	return b, errno
+}
+
+// statReal is stat of a path, with the id of the volume it is really on where real says so.
+// What a path ends in a slash, a dot or a step up names is where a link before it leads, not
+// the link, whether links are followed or not (measured, statflags.c).
+func (p *Process) statReal(path string, follow, real bool) ([]byte, int64) {
+	b, errno := p.statOf(path, follow)
+	if errno == 0 && real {
+		at := p.absoluteLink(path) // the link itself, where it is not followed
+		if name := pathpkg.Base(path); follow || asDirectory(path) || name == "." || name == ".." {
+			at = p.physical(p.absolute(path))
+		} else if dir, name := pathpkg.Split(at); dir != "/" {
+			at = pathpkg.Join(p.physical(dir), name)
+		}
+		b = p.onRealDevice(b, p.volumeAt(at))
+	}
+	return b, errno
+}
+
+// onRealDevice is a struct stat64 of a file of a Mac's system or data volume, which say they
+// are on one device, with the id of the volume it is on instead (VA_REALFSID).
+// limit(unmeasured): an iPhone's volumes are not one device, and what AT_REALDEV says there was not measured: it changes nothing.
+func (p *Process) onRealDevice(b []byte, v volume) []byte {
+	if p.cache.Platform.Embedded() || le.Uint32(b[0:]) != deviceID {
+		return b
+	}
+	b = slices.Clone(b)
+	le.PutUint32(b[0:], v.fsid)
+	return b
 }
 
 // The stat calls that also tell of a file's security (stat64_extended and the like, which

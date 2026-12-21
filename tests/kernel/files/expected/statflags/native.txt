@@ -1,0 +1,67 @@
+none, path /: dev of the data volume, mode 40000
+none, path /usr/lib/dyld: dev of the data volume, mode 100000
+none, path /Users: dev of the data volume, mode 40000
+none, path data: dev of the data volume, mode 40000
+realdev, path /: dev of the system volume, mode 40000
+realdev, path /usr/lib/dyld: dev of the system volume, mode 100000
+realdev, path /Users: dev of the data volume, mode 40000
+realdev, path data: dev of the data volume, mode 40000
+fdonly, /: dev of the data volume, mode 40000
+fdonly, data: dev of the data volume, mode 40000
+fdonly, dyld: dev of the data volume, mode 100000
+fdonly, /Users: dev of the data volume, mode 40000
+fdonly, preboot: dev of the preboot volume, mode 40000
+fdonly, /dev/null: dev of the devices' file system, mode 20000
+fdonly, a path not there given: dev of the data volume, mode 40000
+fdonly, a pipe: -1 errno 45
+fdonly, a socket: -1 errno 45
+fdonly, no descriptor: -1 errno 9
+fdonly, AT_FDCWD: -1 errno 9
+fdonly|realdev, /: dev of the system volume, mode 40000
+fdonly|realdev, data: dev of the data volume, mode 40000
+fdonly|realdev, dyld: dev of the system volume, mode 100000
+fdonly|realdev, /Users: dev of the data volume, mode 40000
+fdonly|realdev, preboot: dev of the preboot volume, mode 40000
+fdonly|realdev, /dev/null: dev of the devices' file system, mode 20000
+fdonly|realdev, a path not there given: dev of the system volume, mode 40000
+fdonly|realdev, a pipe: -1 errno 45
+fdonly|realdev, a socket: -1 errno 45
+fdonly|realdev, no descriptor: -1 errno 9
+fdonly|realdev, AT_FDCWD: -1 errno 9
+an unknown flag: -1 errno 22
+no links: through a link: -1 errno 62
+no links: a link last: dev of the data volume, mode 120000
+no links: none in the way: dev of the data volume, mode 100000
+no links, real device: a file of the home: dev of the data volume, mode 100000
+not following: a link last: dev of the data volume, mode 120000
+beneath: a step up: -1 errno 107
+beneath: from the root: -1 errno 107
+beneath: within: dev of the data volume, mode 100000
+beneath: through a link within: dev of the data volume, mode 100000
+real device: /etc, a link to the data volume: dev of the data volume, mode 40000
+real device, not following: /etc: dev of the system volume, mode 120000
+real device: the system's /bin/sh from a directory: dev of the system volume, mode 100000
+fdonly, a named pipe: dev of the data volume, mode 10000
+fdonly|realdev, a named pipe: dev of the data volume, mode 10000
+real device: a named pipe's path: dev of the data volume, mode 10000
+real device, not following: /etc/: dev of the data volume, mode 40000
+real device, not following: /etc/.: dev of the data volume, mode 40000
+real device, not following: a link to /usr/lib: dev of the data volume, mode 120000
+real device, not following: a link to /usr/lib, then ..: dev of the system volume, mode 40000
+real device, not following: a link to /usr/lib, then .: dev of the system volume, mode 40000
+real device, not following: a link to /usr/lib, then /: dev of the system volume, mode 40000
+/dev/fd/N of /Users: dev of the devices' file system, mode 40000
+real device: /dev/fd/N of /Users: dev of the devices' file system, mode 40000
+real device: /dev/fd/N of dyld: dev of the devices' file system, mode 100000
+real device, not following: /dev/fd/N of dyld: dev of the devices' file system, mode 100000
+/dev/fd/N of a pipe: dev of the devices' file system, mode 10000
+old fstatat, none, /usr/lib/dyld: dev of the data volume, mode 100000
+old fstatat, realdev, /usr/lib/dyld: dev of the system volume, mode 100000
+old fstatat, fdonly, /: dev of the data volume, mode 40000
+old fstatat, fdonly|realdev, /: dev of the system volume, mode 40000
+old fstatat, fdonly, a named pipe: dev of the data volume, mode 10000
+old fstatat, fdonly, a pipe: -1 errno 45
+old fstatat, an unknown flag: -1 errno 22
+old fstatat, no links: a link last: dev of the data volume, mode 120000
+old fstatat, no links: through a link: -1 errno 62
+old fstatat, beneath: from the root: -1 errno 107

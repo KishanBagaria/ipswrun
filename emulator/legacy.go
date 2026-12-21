@@ -30,8 +30,14 @@ func (p *Process) oldStatAt(path string, buf uint64, follow bool) int64 {
 func sysStat(p *Process, a []uint64) int64  { return p.oldStatAt(p.cstr(a[0]), a[1], true) }
 func sysLstat(p *Process, a []uint64) int64 { return p.oldStatAt(p.cstr(a[0]), a[1], false) }
 
+// sysFstatat is fstatat with the old struct stat, which takes fstatat64's flags (measured,
+// statflags.c).
 func sysFstatat(p *Process, a []uint64) int64 {
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.oldStatAt(path, a[2], a[3]&0x20 == 0) })
+	b, errno := p.fstatat(a)
+	if errno != 0 {
+		return errno
+	}
+	return p.found(a[2], oldStat(b), 0)
 }
 
 func sysFstat(p *Process, a []uint64) int64 {

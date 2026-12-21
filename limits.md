@@ -170,7 +170,7 @@ What [binary surveys](tests/survey/run.sh) of `/bin`, `/sbin`, `/usr/bin`, `/usr
   - On a fresh volume `fileindexerd` waits for Setup Assistant after the first-unlock and setup notifications; keybag unlock and indexing are unverified.
   - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null or fallbacks.
   - **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`), `AppleKeyStore` not running.
-- **Spotlight (macOS 27.2.1).** `mds` cannot find `com.apple.metadata.mdbulkimport` in `_spotlight`'s bootstrap. On `Macmini9,1`, Disk Arbitration finds no media for root, Data or Preboot. With FSKit and CoreServices active, `mdutil -s /` reports an unknown indexing state and `mdfind` misses TextEdit (an indexed Mac finds it by bundle identifier).
+- **Spotlight (macOS 27.2.1).** On `Macmini9,1` Disk Arbitration finds no media for root, Data or Preboot, so `mds` has no volume to index and `mdutil -s /` reports an unknown indexing state. On `VirtualMac2,1` with `--identity --restore-disk` it answers "Indexing enabled." as a Mac does, and `mds_stores` makes the stores, but nothing is imported: `mds` looks up `com.apple.metadata.mdbulkimport` in user 89's domain (`_spotlight`, routine 207, type 2), which on a Mac a lookup by root makes, in the Background session with its agents loaded (38, `mdbulkimport` and `mdworker.*` among them; measured on macOS 27.3 for users with no domain yet), and which launchd here does not make (1102). It also looks up `com.apple.lsd.*` in the system domain, which needs the `lsd` daemon selected, and asks fsctls `0x80305802`, `0x80284a0d` and `0xc0084a0a`, which are not built. So `mdfind` finds nothing; a Mac whose index is built finds TextEdit by name.
 
 ## Platforms, backends and image formats
 
@@ -207,7 +207,7 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 | Preview, Safari | Require `com.apple.ContainerMigrationService`. |
 | App Store | Connection failure. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
-| System Settings, Spotlight | Search finds no pane: `corespotlightd` is not started on demand; started, it finds no index and no `com.apple.spotlightknowledged`. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
+| System Settings, Spotlight | Search finds no pane. On a Mac it is a CoreSpotlight query to `corespotlightd` (`com.apple.spotlight.SearchAgent`, without `mds`'s results) of the items System Settings gives `corespotlightd` itself (measured from a macOS 27.3 log); here `corespotlightd` is not started on demand; started, it finds no index and no `com.apple.spotlightknowledged`. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
 
 ## Out of reach under the current rules
 

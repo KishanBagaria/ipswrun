@@ -421,6 +421,7 @@ threadnproc	tests/kernel/system	macos	--root
 setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 volfs	tests/kernel/files	macos
+statflags	tests/kernel/files	macos
 domains	tests/kernel/system	macos
 machoptions	tests/kernel/system	macos,ios	--on-demand 'com.apple.deviceconfigurationd.*'
 fseventsactivation	tests/kernel/system	macos,ios	-- --guest-only
