@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 908 sites across 150 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 913 sites across 151 files |
 | Structured `// limit(...)` annotations | 463 |
 | Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -188,6 +188,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
+| [`emulator/sandboxbulk.go`](emulator/sandboxbulk.go) | 5 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 15 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
@@ -1938,6 +1939,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.routeSend` | `unimplemented` | a route that is not there asked to be taken away, which was not measured |
 | `routeSock.getsockopt` | `unimplemented` | getsockopt of an option that was not measured |
 | `routeSock.setsockopt` | `unimplemented` | setsockopt of a routing socket that was not measured |
+
+</details>
+
+<details>
+<summary><code>emulator/sandboxbulk.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.sandboxCheckBulk` | `unimplemented` | sandbox check of %d files |
+| `Process.sandboxCheckBulk` | `unimplemented` | sandbox check of a file of the volume %#x said to be of the type %#x |
+| `Process.sandboxCheckBulk` | `unimplemented` | sandbox check of many files for pid %d, which is in a sandbox only its profile answers for |
+| `Process.sandboxCheckBulk` | `unimplemented` | sandbox check of many files, of the operation %s with the flag word %#x |
+| `Process.sandboxCheckBulk` | `unimplemented` | sandbox check of the file %d of the volume %#x (%d) |
 
 </details>
 
