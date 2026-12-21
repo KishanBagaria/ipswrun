@@ -2773,7 +2773,10 @@ func (m *Machine) submittedAttrs(target, asker *Process) (*xpcDictionary, string
 // XPC bundle, the pid of its host, service type 6, its bundle's identifier, that it has
 // transactions, what it was submitted with for those who manage processes, and its endpoints,
 // none of them non-launching, with the event streams it has asked for. The one that is no
-// instance had its bundle's version, and the instance its instance's UUID and no version.
+// instance had its bundle's version, and the instance its instance's UUID and no version. One
+// whose bundle says no version is said to be of version 1.0.0, as a service bundle is: as
+// measured natively (macOS 27.3) of linkd's PasswordSettingsAppIntentsExtension and
+// VpnSettingsIntents, whose Info.plists have no CFBundleVersion.
 // To the one that manages the extension's processes launchd also gives each endpoint's port, a
 // right to send to the service (XPCServiceEndpointPort): runningboardd makes of each named
 // endpoint that has one what it answers a launch with (-[RBLaunchdProperties
@@ -2788,9 +2791,6 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 	if e == nil || job.ext.more == nil {
 		return nil, "an extension launchd did not start, or one submitted with nothing for those who manage processes"
 	}
-	if e.of == nil && job.ext.version == "" {
-		return nil, "an extension that is no instance and whose bundle has no version: not measured"
-	}
 	attrs := (&xpcDictionary{}).set("label", job.Label).set("path", job.path).set("program", job.Program).
 		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", true).
 		set("process-type", job.ext.kind).set("service-type", uint64(6)).set("jp-priority", job.ext.priority).
@@ -2798,8 +2798,10 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 		set("XPCExtensionHostPID", int64(e.host.pid)).set("bundle-id", job.Label).set("additional-properties", job.ext.more)
 	if e.of != nil {
 		attrs.set("instance", xpcUUIDValue(e.instance))
-	} else {
+	} else if job.ext.version != "" {
 		attrs.set("version", job.ext.version)
+	} else {
+		attrs.set("version", "1.0.0")
 	}
 	// The manager: the one entitled to manage jobs under the name the extension was submitted
 	// as managed by (_ManagedBy, which is com.apple.runningboard of every one taken: see submit).

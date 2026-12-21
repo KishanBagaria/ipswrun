@@ -794,6 +794,11 @@ func TestExtensionEndpointPortsAreTheManagers(t *testing.T) {
 			got, ok := endpoints[0].(*xpcDictionary).valueOrNil("XPCServiceEndpointPort").(xpcPort)
 			return got, ok
 		}
+		job.ext.version = ""
+		if attrs, _ := m.extensionAttrs(p, nil); attrs == nil || attrs.string("version") != "1.0.0" {
+			t.Errorf("an extension whose bundle says no version is said to be of %v, not 1.0.0", attrs)
+		}
+		job.ext.version = "1"
 		for _, asker := range []*Process{nil, other} {
 			if _, ok := port(asker); ok {
 				t.Errorf("a port was given to one that is not the manager")
