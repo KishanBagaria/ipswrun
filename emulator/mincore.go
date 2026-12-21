@@ -148,9 +148,10 @@ func anonymousAt(r *region, addr uint64) bool {
 	return r.kind == zeroRegion || r.kind == fileRegion && r.file == nil && r.off+(addr&^(pageSize-1)-r.start) >= uint64(len(r.data))
 }
 
-// mincorePageWise is a process asking mincore for the first time: from then on its memory of no
-// file comes in a page at a time, so a page of it that is here is one that was touched. What
-// came in beside a page touched before is let go if it holds only zeros (see letGoBeside).
+// mincorePageWise is a process asking mincore for the first time. Memory of no file comes in a
+// page at a time (see faultPage), so a page of it that is here is one that was touched; what came
+// in beside a touched page before that was so, in a snapshot of an older run, is let go if it
+// holds only zeros (see letGoBeside).
 func (p *Process) mincorePageWise() {
 	if p.pageWise {
 		return

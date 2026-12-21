@@ -629,3 +629,28 @@ func TestMappedFileHostWatch(t *testing.T) {
 		}
 	})
 }
+
+// Memory of no file comes in a page at a time whether or not the process has asked mincore, so a
+// page beside one touched is not there to be asked of (mach_vm_page_range_query, mincore).
+func TestAnonymousPagesComeSingly(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		base, ok := p.alloc(4*pageSize, allocation{kind: zeroRegion, name: "anonymous"})
+		if !ok {
+			t.Fatal("alloc failed")
+		}
+		p.write(base+pageSize+9, []byte{1})
+		if p.pageWise {
+			t.Fatal("the process asked mincore")
+		}
+		for i := uint64(0); i < 4; i++ {
+			_, here := p.mapped[base/pageSize+i]
+			if here != (i == 1) {
+				t.Errorf("page %d here: %v", i, here)
+			}
+		}
+		if len(p.along) != 0 {
+			t.Errorf("pages beside one touched: %v", p.along)
+		}
+	})
+}

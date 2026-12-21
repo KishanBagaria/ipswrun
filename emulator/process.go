@@ -36,8 +36,8 @@ import (
 const (
 	pageSize = dyldcache.PageSize
 	// blockSize is how much memory comes in at once when a page of it is first touched: a fault
-	// of each page is slow under an emulated CPU. Which page of it was touched is kept (along),
-	// and memory of no file comes in a page at a time once the process asks mincore.
+	// of each page is slow under an emulated CPU. Which page of it was touched is kept (along);
+	// memory of no file comes in a page at a time, as a Mac's does (see faultPage).
 	blockSize = 16 * pageSize
 	commPage  = 0xFFFFFC000
 	// commPageDiagnostic is where in the commpage the word is that says what programs log for
@@ -506,7 +506,7 @@ type Process struct {
 	footprint                                   physicalMemory
 	leafPages                                   map[uint64]uint16
 	along                                       map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
-	pageWise                                    bool                // memory of no file comes in a page at a time: the process has asked mincore
+	pageWise                                    bool                // the process has asked mincore (see mincorePageWise)
 	brk                                         uint64
 
 	fds      map[uint64]fd
@@ -1355,7 +1355,9 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 		b0 = addr &^ (pageSize - 1)
 		b1 = min(b0+pageSize, r.end)
 	} else if source == namedPage || source == ownedPage || r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
-		p.pageWise && source == anonymousPage {
+		source == anonymousPage {
+		// Memory of no file comes in a page at a time, as a Mac's does: a page of it that is
+		// here is one that was touched (see mincore.go).
 		b0 = addr &^ (pageSize - 1)
 		b1 = min(b0+pageSize, r.end)
 	}
