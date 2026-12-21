@@ -67,6 +67,20 @@ func (p *Process) ctlOfPath(t target, mode uint16) ctlKind {
 	return ctlOther
 }
 
+// onAPFS is whether what a path names, of the kind it is, is of an APFS volume: of the system
+// volume, the home or a mount, or anything else but what devfs has (/dev) and a descriptor of no
+// path, every other volume here being APFS. (volumeAt's volume is never devfs's: it says where
+// a path's attributes are kept, not which file system has it.)
+func (p *Process) onAPFS(kind ctlKind, path string) bool {
+	switch kind {
+	case ctlSystem, ctlOwn:
+		return true
+	case ctlOther:
+		return path != "" && !under(path, "/dev")
+	}
+	return false
+}
+
 // ctlOf is the kind of what a descriptor is of, and what a stat says of it.
 func (p *Process) ctlOf(f fd) (ctlKind, fileInfo) {
 	if noVnode(f) {
@@ -557,15 +571,17 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		p.unimplemented(fmt.Sprintf("APFS snapshot metadata for %s (selector %d)", path, selector), a)
 		return -eNOSYS
 	case fsctlBulkAccess:
-		return p.apfsBulkAccess(kind, path, data, options, a)
+		return p.apfsBulkAccess(kind, path, byPath, data, options, a)
+	case fsctlPrevLink:
+		return p.apfsPrevLink(kind, path, data, options, a)
 	case fsctlUnknownX2:
 		// A request in no source, which mds makes of each volume it indexes (a count, and two
 		// addresses, of 48 bytes), and then asks the same of APFS's 'J' 13 (see fsctlBulkAccess)
 		// when it is refused. As measured of a user and of root (macOS 27.3, VirtualMac2,1): of
 		// /, the data volume, Preboot and a disk image's APFS volume, with mds's request, it is
 		// ENOTTY, which is what a file system answers a request it does not take.
-		// limit(unmeasured): of a directory of /dev, of a request whose addresses are not the guest's, and on iOS, this request stops.
-		if (kind == ctlSystem || kind == ctlOwn || p.volumeAt(path).fsType() == fsTypeAPFS) && kind != ctlDevDir && !p.cache.Platform.Embedded() && p.readableAll(data, 48) {
+		// limit(unmeasured): of what is not of an APFS volume (anything of /dev, a descriptor of no path), of a request whose addresses are not the guest's, and on iOS, this request stops.
+		if p.onAPFS(kind, path) && !p.cache.Platform.Embedded() && p.readableAll(data, 48) {
 			return -eNOTTY
 		}
 	case fsctlGraftInfo:

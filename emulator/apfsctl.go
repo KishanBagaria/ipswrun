@@ -25,6 +25,7 @@ const (
 	fsctlSetDesiredDisk = 0x80046816 // HFSIOC_SET_DESIRED_DISK
 	fsctlVolumeStatus   = 0x40046818 // HFSIOC_VOLUME_STATUS
 	fsctlGetDesiredDisk = 0x4004681d // HFSIOC_GET_DESIRED_DISK
+	fsctlPrevLink       = 0xc0084a0a // _IOWR('J', 10, uint64_t), of APFS's own: the link before a file's of the same file
 	fsctlBulkAccess     = 0x80284a0d // _IOW('J', 13, 40 bytes), of APFS's own: may the caller have each of some files so
 
 	inodeMaintainStats = 0x2
@@ -347,24 +348,26 @@ func (p *Process) apfsTotals(t target, a []uint64) (uint64, uint64, int64) {
 // As measured of a user and of root (macOS 27.3, VirtualMac2,1) of /, the data volume, Preboot
 // and a disk image's volume, and of a file there by its path, which a user must be able to read
 // (EACCES of a file of root's of mode 600; not as access is asked, of a file whose name only
-// links to it, nor before or after the request is read): a count of 0 is 0, with nothing
-// said; a number of no file, and the volume's root (2), are ENOENT; root may have any file any
-// way; a user is told what access says, of a file and of a directory (the data volume's
-// /private/var/root and /private/etc/sudoers are EACCES to read, /private/etc/hosts is not; a
-// file without x bits EACCES to execute); the answer is 0 whatever the bytes say. That a count
+// links to it, nor before or after the request is read), or by an open file, which is not
+// looked at (a user's own of mode 000, one unlinked since, a link opened O_SYMLINK): a count of
+// 0 is 0, with nothing said; a number of no file, the volume's root (2) and number 3 are
+// ENOENT; root may have any file any way; a user is told what access says, of a file and of a
+// directory (the data volume's /private/var/root and /private/etc/sudoers are EACCES to read,
+// /private/etc/hosts is not; a file without x bits EACCES to execute; a file of mode 644 in a
+// folder of root's of mode 700 EACCES); the answer is 0 whatever the bytes say. That a count
 // over 1024, or no address for the numbers or the bytes, is EINVAL is read of APFS's code.
 // With a map, no address for it and the mode's top bit are EINVAL, and a map too big for where it
 // is EFAULT after the answers are written (measured, with maps of 1 byte to 16 MiB).
 // limit(unmeasured): an address of a map with no size, a map over 16 MiB, or a mode with bits above the low three, stops; a user's answers to write a file of another's were measured only on a disk image, which ignores owners; not measured on iOS.
-func (p *Process) apfsBulkAccess(kind ctlKind, name string, data, options uint64, a []uint64) int64 {
-	if kind == ctlDevDir || p.volumeAt(name).fsType() != fsTypeAPFS || options != 0 || p.cache.Platform.Embedded() {
+func (p *Process) apfsBulkAccess(kind ctlKind, name string, byPath bool, data, options uint64, a []uint64) int64 {
+	if !p.onAPFS(kind, name) || options != 0 || p.cache.Platform.Embedded() {
 		p.unimplemented("fsctl 'J' 13 of what is not an APFS volume of a Mac's, or with options", a)
 		return -eNOSYS
 	}
 	if !p.readableAll(data, 40) {
 		return -eFAULT
 	}
-	if p.uid != 0 {
+	if p.uid != 0 && byPath {
 		if errno := p.accessFor(name, 4, true); errno != 0 {
 			return errno
 		}
@@ -398,7 +401,14 @@ func (p *Process) apfsBulkAccess(kind ctlKind, name string, data, options uint64
 		case errno != 0:
 			out[i] = byte(-errno)
 		case p.uid != 0:
-			out[i] = byte(-p.accessFor(file, mode, false))
+			// A folder on the way the caller may not search is EACCES, as access says.
+			p.blocked = 0
+			errno := p.accessFor(file, mode, false)
+			if errno < 0 && p.blocked != 0 {
+				errno = -p.blocked
+			}
+			p.blocked = 0
+			out[i] = byte(-errno)
 		}
 		if errno != 0 || out[i] != 0 || mapSize == 0 {
 			continue
@@ -414,19 +424,20 @@ func (p *Process) apfsBulkAccess(kind ctlKind, name string, data, options uint64
 			seen[bit/8] |= 1 << (bit % 8)
 		}
 	}
+	p.blocked = 0 // of the files asked of, not of the path the request is of
 	if !p.writes(answers, out) || mapSize != 0 && !p.writes(bitmap, seen) {
 		return -eFAULT
 	}
 	return 0
 }
 
-// apfsObject is the path of the file a number names on the volume a path is on: not its root,
-// which APFS's requests by number do not take, nor a file of another volume of its group.
-// ENOENT if there is none.
+// apfsObject is the path of the file a number names on the volume a path is on: not its root
+// (2) nor number 3, which 'J' 13 says are none of every volume (measured), nor a file of another
+// volume of its group. ENOENT if there is none.
 // limit(diverge): a file is found by its number only once this machine has seen it (as /.vol and openbyid find it); one not yet seen is said to be none.
 func (p *Process) apfsObject(name string, number uint64) (string, int64) {
 	v := p.volumeAt(name)
-	if number < 3 {
+	if number <= 3 {
 		return "", -eNOENT
 	}
 	found, errno := p.objectByID(v.fsid, number, true)
@@ -434,4 +445,56 @@ func (p *Process) apfsObject(name string, number uint64) (string, int64) {
 		return "", -eNOENT
 	}
 	return found, 0
+}
+
+// apfsPrevLink is APFS's 'J' 10, which HFS has as HFSIOC_PREV_LINK: of the number of a file of
+// the volume whose root is asked, the number of the link before it of the same file, 0 for none.
+// mds asks it, of the data volume, of a number of a file of its own.
+//
+// As measured (macOS 27.3, VirtualMac2,1): no data is EFAULT, before anything else, as the
+// kernel reads the request in before it asks the file system (fsctl_internal); a directory of
+// /dev is then ENOTSUP, whatever the options; a user is refused (EACCES) on a volume not its
+// own, before the path is looked at; root is told EINVAL of what is not a volume's root (a file,
+// or /private/tmp); a number of no file, 0, 1 and one of a file of the other volume of the group
+// are ENOENT; the root (2), number 3, a directory, a symbolic link and a file of one name are 0,
+// on /, the data volume and Preboot, and so are a symbolic link and a FIFO of two names. A
+// regular file of more than one name has numbers of its links of APFS's own, which nothing else
+// here says.
+// limit(unmeasured): a regular file with more than one name stops, for the numbers of its links are not kept; a user's own volume (on a Mac, a disk image a user attached) and iOS stop; macOS releases before 27.3 are answered as it is, and were not measured.
+func (p *Process) apfsPrevLink(kind ctlKind, name string, data, options uint64, a []uint64) int64 {
+	if !p.readableAll(data, 8) {
+		return -eFAULT
+	}
+	if kind == ctlDevDir && !p.cache.Platform.Embedded() {
+		return -eNOTSUP
+	}
+	v := p.volumeAt(name)
+	if !p.onAPFS(kind, name) || options != 0 || p.cache.Platform.Embedded() {
+		p.unimplemented("fsctl 'J' 10 of what is not an APFS volume of a Mac's, or with options", a)
+		return -eNOSYS
+	}
+	switch {
+	case p.uid != 0:
+		return -eACCES // the volumes here are root's
+	case name != v.mount:
+		return -eINVAL
+	}
+	number := p.u64(data)
+	file := v.mount
+	if number != rootInode && number != 3 { // 3 is said of as the root is (measured)
+		var errno int64
+		if file, errno = p.apfsObject(name, number); errno != 0 {
+			return errno
+		}
+	}
+	_, info, errno := p.describePath("fsctl", file, false)
+	if errno != 0 {
+		return -eNOENT
+	}
+	if info.mode&syscall.S_IFMT == syscall.S_IFREG && info.linkCount() > 1 {
+		p.unimplemented(fmt.Sprintf("fsctl 'J' 10 of %s, which has %d names", file, info.linkCount()), a)
+		return -eNOSYS
+	}
+	p.write(data, le64(0))
+	return 0
 }

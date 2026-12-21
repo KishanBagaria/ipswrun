@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 903 sites across 149 files |
-| Structured `// limit(...)` annotations | 455 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 905 sites across 149 files |
+| Structured `// limit(...)` annotations | 456 |
 | Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -70,7 +70,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/acls.go`](emulator/acls.go) | 3 | unimplemented |
 | [`emulator/aio.go`](emulator/aio.go) | 2 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
-| [`emulator/apfsctl.go`](emulator/apfsctl.go) | 8 | unimplemented |
+| [`emulator/apfsctl.go`](emulator/apfsctl.go) | 10 | unimplemented |
 | [`emulator/attrs.go`](emulator/attrs.go) | 1 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
@@ -256,13 +256,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/apfsctl.go</code> (8)</summary>
+<summary><code>emulator/apfsctl.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.apfsBulkAccess` | `unimplemented` | fsctl 'J' 13 of what is not an APFS volume of a Mac's, or with options |
 | `Process.apfsBulkAccess` | `unimplemented` | fsctl 'J' 13 with a map of %d bytes at %#x and mode %#x, which were not measured |
 | `Process.apfsControl` | `unimplemented` | fsctl %#x for unmeasured APFS arguments or volume |
+| `Process.apfsPrevLink` | `unimplemented` | fsctl 'J' 10 of %s, which has %d names |
+| `Process.apfsPrevLink` | `unimplemented` | fsctl 'J' 10 of what is not an APFS volume of a Mac's, or with options |
 | `Process.apfsReadStats` | `unimplemented` | ffsctl APFS statistics of a moved or unlinked object |
 | `Process.apfsReadStats` | `unimplemented` | fsctl APFS directory statistics outside the home or a mount |
 | `Process.apfsReadStats` | `unimplemented` | fsctl APFS maintained directory statistics key or generation |
@@ -2537,6 +2539,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS thresholds use the levels read on a Mac's system and data volumes. iOS volume status assumes the same thresholds. Setter ordering follows APFS and was not changed on the host. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS's get-dev-by-role entitlement and the device path for a volume group are from the release kernelcache. Only the refusal was measured natively. |
+| `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | a regular file with more than one name stops, for the numbers of its links are not kept; a user's own volume (on a Mac, a disk image a user attached) and iOS stop; macOS releases before 27.3 are answered as it is, and were not measured. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | an address of a map with no size, a map over 16 MiB, or a mode with bits above the low three, stops; a user's answers to write a file of another's were measured only on a disk image, which ignores owners; not measured on iOS. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | the container statistics options refused on macOS have not been measured on iOS. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
@@ -2727,7 +2730,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/procs.go`](emulator/procs.go) | whether a user that may read its user's tasks, and has no entitlement to look at them, may look at them |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
-| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | of a directory of /dev, of a request whose addresses are not the guest's, and on iOS, this request stops. |
+| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | of what is not of an APFS volume (anything of /dev, a descriptor of no path), of a request whose addresses are not the guest's, and on iOS, this request stops. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | rip_attach refuses a protocol above 255, from xnu's source. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | what becomes of such an answer is from xnu's source (ip_output, ip_input), as |
@@ -3002,6 +3005,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
-| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, which the run has none of (limits.md, Spotlight); a Mac answers with TextEdit once its index is built, and with nothing just after it starts |
 | `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk and --identity, storagekitd waits for the platform expert (the service root) to be quiet, and times out: the kernel holds it busy from StartIOKitMatching until kernelmanagerd says it is ready (IOService::iokitDaemonLaunched), and kernelmanagerd is not started. Started too, kernelmanagerd checks in, and the busy count passes to IOUserResources' match of IOUserDockChannelSerial, which waits for its DriverKit program to check in, and gives up only after 120 s (kIOUserServerCheckInTimeoutSecs, source-only); the run stops when kernelmanagerd has launchd start the dext, as no DriverKit program runs here. On a Mac the dext runs (a _driverkit process, macOS 27.3) and the expert is quiet |
+| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, into which the run imports nothing (limits.md, Spotlight); a Mac answers with TextEdit once its index is built, and with nothing just after it starts |
 

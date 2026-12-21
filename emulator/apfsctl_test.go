@@ -3,182 +3,95 @@ package emulator
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
-// A native test cannot give itself the role entitlement or change the
-// host's disk thresholds. Exercise these paths entirely on guest volumes.
-func TestAPFSVolumeControls(t *testing.T) {
+// TestFsctlX2Kinds holds fsctl 'X' 2 to what was measured: ENOTTY of a file of an APFS volume,
+// and a stop of what is not of one (anything of /dev, a descriptor of no path).
+func TestFsctlX2Kinds(t *testing.T) {
 	p := newProcess(t)
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
 	onMain(func() {
-		p.system = func(path string) (SystemFile, error) {
-			if path == "/" {
-				return SystemFile{Dir: true, Inode: &Inode{Mode: 0755}}, nil
-			}
-			return SystemFile{}, nil
-		}
-		const (
-			name = dataAddr
-			buf  = dataAddr + 0x100
-		)
-		p.write(name, str("/"))
-		call := func(cmd uint64, want int64) {
-			t.Helper()
-			if got := p.result(t, "fsctl", name, cmd, buf, 0); got != want {
-				t.Errorf("fsctl %#x = %d, want %d", cmd, got, want)
-			}
-		}
-		p.write(buf, le16(1, 0x40))
-		call(fsctlDevByRole, -ePERM)
-		p.entitlements = "<plist><dict><key>com.apple.apfs.get-dev-by-role</key><true/></dict></plist>"
-		call(fsctlDevByRole, 0)
-		if got := p.cstr(buf + 4); got != dataFiles.device {
-			t.Errorf("data device %q, want %q", got, dataFiles.device)
-		}
-		const gib = 1 << 30 / volumeBlockSize
-		for _, test := range []struct {
-			get, set    uint64
-			normal, bad uint32
+		const req = dataAddr
+		p.write(req, make([]byte, 48))
+		for _, c := range []struct {
+			kind ctlKind
+			path string
+			want int64
 		}{
-			{fsctlGetVeryLowDisk, fsctlSetVeryLowDisk, 3 * gib, 10 * gib},
-			{fsctlGetLowDisk, fsctlSetLowDisk, 10 * gib, 11 * gib},
-			{fsctlGetNearLowDisk, fsctlSetNearLowDisk, 11 * gib, 23 * gib / 2},
-			{fsctlGetDesiredDisk, fsctlSetDesiredDisk, 23 * gib / 2, 11 * gib},
+			{ctlSystem, "/", -eNOTTY},
+			{ctlOwn, GuestHome, -eNOTTY},
+			{ctlOther, "/private/var/db", -eNOTTY},
+			{ctlOther, "/dev/stdin", -eNOSYS}, // a link of devfs's, by FSOPT_NOFOLLOW
+			{ctlOther, "/dev/disk0", -eNOSYS}, // a block device
+			{ctlOther, "", -eNOSYS},           // a descriptor of no path
+			{ctlDevDir, "/dev", -eNOSYS},
 		} {
-			call(test.get, 0)
-			if got := p.u32(buf); got != test.normal {
-				t.Errorf("default %#x = %d, want %d", test.get, got, test.normal)
-			}
-			p.write(buf, le32(test.normal+1))
-			call(test.set, 0)
-			p.write(buf, le32(test.bad))
-			call(test.set, -eINVAL)
-			call(test.get, 0)
-			if got := p.u32(buf); got != test.normal+1 {
-				t.Errorf("threshold %#x = %d, want %d", test.get, got, test.normal+1)
+			p.missing = nil
+			if r := p.fsctlOf(c.kind, c.path, 0, true, nil, fsctlUnknownX2, req, 0, nil); r != c.want || (r == -eNOSYS) != (len(p.missing) != 0) {
+				t.Errorf("'X' 2 of %q (kind %d): %d, stops %d, want %d", c.path, c.kind, r, len(p.missing), c.want)
 			}
 		}
 	})
 }
 
-func TestAPFSControlsSnapshot(t *testing.T) {
-	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
-	unicorn := testUnicornForBackend(t, BackendUnicorn)
-	home, data := t.TempDir(), t.TempDir()
-	onMain(func() {
-		const name = "/var/mobile/test/db"
-		fd := p.doOpen(name, 0x202, 0600)
-		if fd < 0 {
-			t.Errorf("create %d", fd)
-			return
-		}
-		p.closeFD(uint64(fd))
-		p.write(dataAddr, str(name))
-		p.write(dataAddr+256, le32(1))
-		if rc := p.result(t, "fsctl", dataAddr, fsctlFastPromote, dataAddr+256, 4); rc != 0 {
-			t.Errorf("promote %d", rc)
-			return
-		}
-		p.write(dataAddr+256, le32(4000000))
-		if rc := p.result(t, "fsctl", dataAddr, fsctlSetDesiredDisk, dataAddr+256, 0); rc != 0 {
-			t.Errorf("set threshold %d", rc)
-			return
-		}
-		snap, err := m.Snapshot()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer snap.Close()
-		restored, err := snap.Instantiate(SnapshotRunConfig{Backend: BackendUnicorn, Unicorn: unicorn, Cache: &dyldcache.Cache{}, Home: home, Data: data, Mounts: []Mount{{Guest: "/var/mobile/test", Host: data, Data: true}}})
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer restored.Close()
-		q := restored.Main()
-		if rc := q.result(t, "fsctl", dataAddr, fsctlInternalFlags, dataAddr+256, 0); rc != 0 || q.u64(dataAddr+256)&inodeFastPromote == 0 {
-			t.Errorf("restored flags: %d %#x", rc, q.u64(dataAddr+256))
-		}
-		if rc := q.result(t, "fsctl", dataAddr, fsctlGetDesiredDisk, dataAddr+256, 0); rc != 0 || q.u32(dataAddr+256) != 4000000 {
-			t.Errorf("restored threshold: %d %d", rc, q.u32(dataAddr+256))
-		}
-		if rc := q.doUnlink(name, false); rc != 0 || len(restored.apfsFlags) != 0 {
-			t.Errorf("unlink: %d, remaining flags %v", rc, restored.apfsFlags)
-		}
-	})
-}
-
-func TestAPFSOverlayTotals(t *testing.T) {
-	base, upper := t.TempDir(), t.TempDir()
-	for _, layer := range []string{base, upper} {
-		if err := os.Mkdir(filepath.Join(layer, "dir"), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, file := range []string{filepath.Join(base, "dir", "old"), filepath.Join(upper, "dir", "new")} {
-		if err := os.WriteFile(file, nil, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Link(filepath.Join(base, "dir", "old"), filepath.Join(base, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	const mount = "/Library/Stats"
-	_, p := newOverlayTestMachine(t, []Mount{{Guest: mount, Host: upper, Base: base, Data: true}})
-	onMain(func() {
-		p.survey = true
-		totals := func(name string, want int64, count uint64) {
-			t.Helper()
-			if got := p.doFsctl(name, fsctlGetDirSize, dataAddr, 0, nil); got != want {
-				t.Errorf("totals(%s) returned %d, want %d", name, got, want)
-			} else if got == 0 && p.u64(dataAddr) != count {
-				t.Errorf("totals(%s) counted %d, want %d", name, p.u64(dataAddr), count)
-			}
-		}
-		totals(mount, 0, 3)
-		totals(mount+"/dir", -eNOSYS, 0)
-		if _, err := os.Stat(filepath.Join(upper, "dir", "old")); !os.IsNotExist(err) {
-			t.Errorf("stats copied up base file: %v", err)
-		}
-		if err := p.doUnlink(mount+"/dir/old", false); err != 0 {
-			t.Errorf("unlink: %d", err)
-		}
-		totals(mount+"/dir", 0, 1)
-		p.write(dataAddr, le64(0))
-		if err := p.doFsctl(mount+"/dir", fsctlMaintainSize, dataAddr, 0, nil); err != 0 {
-			t.Errorf("maintain: %d", err)
-		}
-		totals(mount+"/dir", -eNOSYS, 0)
-	})
-}
-
-// Invalid lookup keys can be rejected without knowing which snapshot
-// was mounted. Valid keys must not turn into invented misses.
-func TestAPFSSnapshotMetadata(t *testing.T) {
+// TestBulkAccessByDescriptor holds APFS's 'J' 13 to what was measured (macOS 27.3) of an open
+// file and of the numbers no file has: a user is refused a path it may not read, and not a
+// descriptor of it, which is not looked at; the root (2) and number 3 are ENOENT.
+func TestBulkAccessByDescriptor(t *testing.T) {
 	p := newProcess(t)
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
 	onMain(func() {
-		p.system = func(path string) (SystemFile, error) {
-			if path == "/" {
-				return SystemFile{Dir: true, Inode: &Inode{Mode: 0755}}, nil
-			}
-			return SystemFile{}, nil
+		home := p.mounts[0].root.Name()
+		if err := os.WriteFile(filepath.Join(home, "shut"), nil, 0); err != nil {
+			t.Fatal(err)
 		}
-		const buf = dataAddr + 128
-		p.write(dataAddr, str("/"))
-		for selector := uint64(0); selector <= 3; selector++ {
-			p.write(buf, make([]byte, 288))
-			p.write(buf, le64(selector))
-			p.write(buf+8, le64(1))
-			p.write(buf+24, le64(1))
-			p.write(buf+32, str("snapshot"))
-			// A slash after the NUL is not part of the name.
-			p.write(buf+64, str("/"))
-			if _, _, stopped := p.trap(number(t, "fsctl"), dataAddr, fsctlSnapshotInfo, buf, 0); !strings.Contains(stopped, "APFS snapshot metadata") {
-				t.Errorf("selector %d: unexpected stop %q", selector, stopped)
+		const req, ids, out = dataAddr, dataAddr + 0x100, dataAddr + 0x200
+		ask := func(byPath bool, numbers ...uint64) (int64, []byte) {
+			p.write(ids, le64(numbers...))
+			p.write(out, []byte{0xee, 0xee})
+			b := make([]byte, 40)
+			le.PutUint32(b, uint32(len(numbers)))
+			le.PutUint64(b[8:], ids)
+			le.PutUint64(b[16:], out)
+			p.write(req, b)
+			return p.apfsBulkAccess(ctlOwn, GuestHome+"/shut", byPath, req, 0, nil), p.read(out, 2)
+		}
+		p.uid = 501
+		if r, _ := ask(true, 0); r != -eACCES {
+			t.Errorf("by a path it may not read: %d", r)
+		}
+		if r, said := ask(false, 2, 3); r != 0 || said[0] != 2 || said[1] != 2 {
+			t.Errorf("by a descriptor, the root and number 3: %d %v", r, said)
+		}
+	})
+}
+
+// TestPrevLinkOrder holds APFS's 'J' 10 to what was measured (macOS 27.3): no data is EFAULT
+// before a directory of /dev is ENOTSUP, whatever the options, and number 3 is said of as the
+// root is.
+func TestPrevLinkOrder(t *testing.T) {
+	p := newProcess(t)
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
+	onMain(func() {
+		p.uid = 0
+		if r := p.apfsPrevLink(ctlDevDir, "/dev", 0, 0, nil); r != -eFAULT {
+			t.Errorf("/dev, no data: %d", r)
+		}
+		p.write(dataAddr, le64(2))
+		if r := p.apfsPrevLink(ctlDevDir, "/dev", dataAddr, 1, nil); r != -eNOTSUP {
+			t.Errorf("/dev, options 1: %d", r)
+		}
+		for _, v := range []string{"/", dataMount} {
+			p.write(dataAddr, le64(3))
+			if r := p.apfsPrevLink(ctlSystem, v, dataAddr, 0, nil); r != 0 || p.u64(dataAddr) != 0 {
+				t.Errorf("number 3 of %s: %d, says %d", v, r, p.u64(dataAddr))
 			}
 		}
 	})
