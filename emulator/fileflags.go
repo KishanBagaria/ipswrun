@@ -19,6 +19,7 @@ type status struct {
 	at          int64  // of a device of characters: where it is, which is every descriptor's of the open file (see device in files.go)
 	seeks       uint64 // how often lseek succeeded on this open file, for regular-file EV_CLEAR (as measured)
 	written     bool   // it was written through, which is told when its last descriptor is closed (see fsevents.go)
+	openEvt     bool   // its file is marked to be opened for events only, by F_CHECK_OPENEVT (see openevt.go)
 	locked      bool   // it has had a lock on the whole of its file, or its own on a part: given up or not, a watch of the file is told of an unlock when its last descriptor is closed (see kqvnode.go)
 }
 

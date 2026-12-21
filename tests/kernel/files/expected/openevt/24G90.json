@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "a file, asked: 0 (errno 0)\nmarked: 0 (errno 0)\nmarked again: 1 (errno 0)\nmarked with 2: 1 (errno 0)\nanother descriptor of it, marked: 1 (errno 0)\nnot marked: 1 (errno 0)\nthe other, not marked: 0 (errno 0)\nmarked with -1: 0 (errno 0)\nthe first closed, the other asked: 1 (errno 0)\nmarked through the other: 0 (errno 0)\nevery descriptor closed, opened again: 0 (errno 0)\none opened after it was marked, the first closed: 1 (errno 0)\na copy left open: 1 (errno 0)\na copied process holds it: 1 (errno 0)\nmarked: 0 (errno 0)\nthe copied process gone: 0 (errno 0)\nfor events only: 0 (errno 0)\nfor events only, again: 1 (errno 0)\na directory: 0 (errno 0)\na directory, again: 1 (errno 0)\na file of the system: 0 (errno 0)\na file of the system, again: 1 (errno 0)\n/dev/null: 0 (errno 0)\n/dev/null, again: 1 (errno 0)\na named pipe: 0 (errno 0)\nits other end: 1 (errno 0)\nanother named pipe: 0 (errno 0)\none end closed, the other asked: 1 (errno 0)\na named pipe nobody had open, opened again: 0 (errno 0)\na pipe: -1 (errno 9)\na socket: -1 (errno 9)\nno descriptor: -1 (errno 9)\n",
+  "version": "15.6.1"
+}

@@ -526,6 +526,7 @@ groupbeside	tests/kernel/sockets	macos,ios
 udpleast	tests/kernel/sockets	macos,ios
 sandboxended	tests/kernel/system	macos
 setupdone	tests/kernel/files	macos
+openevt	tests/kernel/files	macos
 setupdoneroot	tests/kernel/files	macos	--root
 ownprot	tests/kernel/memory	macos,ios
 mincore	tests/kernel/memory	macos

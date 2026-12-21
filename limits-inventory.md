@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 905 sites across 149 files |
-| Structured `// limit(...)` annotations | 461 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 906 sites across 150 files |
+| Structured `// limit(...)` annotations | 462 |
 | Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -163,6 +163,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nfsstats.go`](emulator/nfsstats.go) | 2 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 8 | unimplemented |
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 1 | unimplemented |
+| [`emulator/openevt.go`](emulator/openevt.go) | 1 | unimplemented |
 | [`emulator/openonce.go`](emulator/openonce.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
 | [`emulator/pageaccount.go`](emulator/pageaccount.go) | 3 | unimplemented |
@@ -1612,6 +1613,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/openevt.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.checkOpenEvt` | `unimplemented` | fcntl request 58 of a descriptor whose file cannot be told |
+
+</details>
+
+<details>
 <summary><code>emulator/openonce.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -2397,6 +2407,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
 | `diverge` | [`emulator/necp_client.go`](emulator/necp_client.go) | the kernel coalesces these updates and makes them 100 ms later (necp_timeout_microseconds); here they are made at once. |
 | `diverge` | [`emulator/nvram.go`](emulator/nvram.go) | the NVRAM of a device other than VirtualMac2,1 is empty when its kernel starts, and what the kernel writes there is not kept. |
+| `diverge` | [`emulator/openevt.go`](emulator/openevt.go) | a file kept in use otherwise, mapped, a working directory or a running program, or a descriptor of it in a message, loses the mark when its last descriptor in a process is closed; a Mac's keeps it until those go too. |
 | `diverge` | [`emulator/openonce.go`](emulator/openonce.go) | Only the guests' opens and mappings are counted, not those of the host's processes, a process's own executable, a working directory, nor an open file held only by a fileport or a message. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | memory a copy of the process has copy-on-write is EINVAL for every malloc tag; macOS 27.2.1 gave EINVAL for tag 2 but success for tag 3, its object then being the copy's or not. |

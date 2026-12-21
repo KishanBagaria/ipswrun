@@ -920,6 +920,8 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 // locks, non-host descriptors moved to next drop only the temporary refcount bump without firing
 // close/unlock side effects, and descriptors not kept by next close normally.
 func (p *Process) releaseForExec(next *Process) {
+	marked := p.openEvtFiles()
+	defer p.m.keepOpenEvtOf(marked, next)
 	keptPtrs := make(map[fd]bool, len(next.fds))
 	keptHost := map[hostFile]bool{}
 	for _, f := range next.fds {

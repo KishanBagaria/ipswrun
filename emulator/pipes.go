@@ -53,6 +53,7 @@ type pipe struct {
 	detached      []byte // stat of a FIFO after its last name was removed
 	detachedAttrs map[string][]byte
 	detachedACL   *acl // its access list, if it has one
+	openEvt       bool // it is marked by F_CHECK_OPENEVT, until nobody has it open (see openevt.go)
 	// ended is that its last writer has gone and nobody has been told so yet by a read or seen
 	// another come: select then says it can be read (from the source, not measured).
 	ended bool
@@ -540,7 +541,7 @@ func (p *Process) pipeClosed(f *pipeFD) {
 		last := q.readers == 0 && q.writers == 0
 		if last {
 			// A new open should find a fresh socket pair and no buffered data.
-			q.data = nil
+			q.data, q.openEvt = nil, false
 			if p.m.fifoPipes[q.named] == q {
 				delete(p.m.fifoPipes, q.named)
 			}

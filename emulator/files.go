@@ -3139,6 +3139,7 @@ func (p *Process) keeps(id hostFile) bool {
 // dropFD lets go of what a descriptor was of, once it is in no table: closed, or sent over a
 // socket and never received.
 func (p *Process) dropFD(f fd) {
+	p.keepOpenEvt(f)
 	if _, isHost := f.(*hostFileFD); !isHost {
 		if state := f.base().state; state != nil && state.locked && !p.m.hasDescriptor(state) {
 			p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
@@ -5503,6 +5504,8 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	switch cmd {
 	case 52: // F_PATHPKG_CHECK
 		return p.pathPackageCheck(f, arg)
+	case 58: // F_CHECK_OPENEVT
+		return p.checkOpenEvt(f, arg, a)
 	case 50: // F_GETPATH
 		if isNoFileFD(f) { // it has none, as measured
 			return -eBADF

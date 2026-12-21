@@ -426,6 +426,7 @@ type snapPipe struct {
 	Changes uint64
 	Ended   bool
 	FIFO    bool
+	OpenEvt bool
 	Named   snapHostFile
 	NameLoc hostFileLoc
 	Mode    uint16
@@ -1608,6 +1609,7 @@ type snapStatus struct {
 	Seeks       uint64
 	Written     bool
 	Locked      bool
+	OpenEvt     bool
 }
 
 type pageBuilder struct {
@@ -4009,7 +4011,7 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 func (e *snapEncoder) encodeStatuses() []snapStatus {
 	out := make([]snapStatus, len(e.statusIDs))
 	for st, id := range e.statusIDs {
-		out[id-1] = snapStatus{ID: id, ConfinedPID: st.confinedPID, Flags: st.flags, Descriptors: st.descriptors, ShmAddr: st.shmAddr, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
+		out[id-1] = snapStatus{ID: id, ConfinedPID: st.confinedPID, Flags: st.flags, Descriptors: st.descriptors, ShmAddr: st.shmAddr, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked, OpenEvt: st.openEvt}
 	}
 	return out
 }
@@ -4049,7 +4051,7 @@ func (e *snapEncoder) encodePipes() []snapPipe {
 			Detached:      slices.Clone(pp.detached),
 			DetachedAttrs: cloneValues(pp.detachedAttrs, slices.Clone[[]byte]),
 			DetachedACL:   toSnapACL(pp.detachedACL),
-			FIFO:          pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
+			FIFO:          pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended, OpenEvt: pp.openEvt,
 		}
 	}
 	return out
@@ -4959,7 +4961,7 @@ func (d *snapDecoder) decode() error {
 		d.spans[sp.ID] = &span{of: d.shared(sp.SharedID), off: sp.Off, size: sp.Size, maxProt: sp.MaxProt}
 	}
 	for _, st := range sm.Statuses {
-		d.statuses[st.ID] = &status{confinedPID: st.ConfinedPID, flags: st.Flags, descriptors: st.Descriptors, shmAddr: st.ShmAddr, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
+		d.statuses[st.ID] = &status{confinedPID: st.ConfinedPID, flags: st.Flags, descriptors: st.Descriptors, shmAddr: st.ShmAddr, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked, openEvt: st.OpenEvt}
 	}
 	for _, ns := range sm.NamedSems {
 		s := &namedSemaphore{name: ns.Name, id: ns.ID, value: ns.Value, mode: ns.Mode, uid: ns.UID, gid: ns.GID}
@@ -5014,7 +5016,7 @@ func (d *snapDecoder) decode() error {
 			detached:      slices.Clone(sp.Detached),
 			detachedAttrs: cloneValues(sp.DetachedAttrs, slices.Clone[[]byte]),
 			detachedACL:   sp.DetachedACL.acl(),
-			fifo:          sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
+			fifo:          sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended, openEvt: sp.OpenEvt,
 		}
 	}
 	for _, pr := range sm.SockPairs {
