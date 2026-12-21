@@ -248,37 +248,78 @@ func (p *Process) sysctlProcArgs(mib []int32, oldp, oldlenp uint64, a []uint64, 
 // sysTaskReadForPID is task_read_for_pid(the caller's task, pid, &port): a port by which a
 // process's task can be read. A user is given none but its own process's (EPERM, and a port of
 // 0, even for a child of its own, as measured on macOS 27.2.1 of a program with no entitlement
-// asking of one that does not allow its task to be had; what one with either is told is not known); a pid there is no process of is
-// ESRCH, and a task that is not the caller's EINVAL. Its own is a second name for its task, a
-// right to send, the same name for as long as it has it (tests/kernel/mach/taskport.c). Root
-// that is entitled to read every task is given a port to read the process by (see
-// kernelPort.read for what it answers). What root without the entitlement is given stops the
-// run, as does launchd's, which is no process here.
+// asking of one that does not allow its task to be had; what one with either is told is not
+// known). The kernel's is refused (EPERM) before anything else is looked at, by root too, as
+// measured on macOS 27.3; then a task that is not the caller's is EINVAL, and a pid there is no
+// process of ESRCH. Its own is a second name for its task, a right to send, the same name for
+// as long as it has it (tests/kernel/mach/taskport.c). Root that is entitled to read every task
+// is given a port to read the process by (see kernelPort.read for what it answers), and
+// launchd's stops the run, as it is no process here; for root without the entitlement, and a
+// user with it, see mayHaveTask.
 func sysTaskReadForPID(p *Process, a []uint64) int64 {
 	pid := uint32(a[1])
 	p.write(a[2], le32(0)) // no port, whatever is answered
 	switch {
+	case pid == 0:
+		return -ePERM
 	case !p.isTask(uint32(a[0])):
 		return -eINVAL
-	case pid != launchdPID && pid != 0 && p.m.process(pid) == nil:
+	case pid != launchdPID && p.m.process(pid) == nil:
 		return -eSRCH
 	case pid == p.pid:
 		// A name of its own for its task, the same while the process has it. What only the
 		// task's own port may do (changing its memory) is not refused by this one here.
 		p.write(a[2], le32(p.kernelSelf(&p.taskRead, kindTask)))
 		return 0
-	case p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read") && pid != launchdPID && pid != 0:
+	case p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read") && pid != launchdPID:
 		// One of the system's own that may read every task (ps and top, which are root's by
 		// their files' modes): from the source (task_for_pid_posix_check, and the policy for a
 		// port to read by), a Mac's own answer to them not being one that can be seen.
 		to := p.m.process(pid)
 		p.write(a[2], le32(p.kernelRightTo(&to.taskRead, kernelPort{kind: kindTask, of: to})))
 		return 0
-	case p.uid == 0:
-		p.unimplemented("task_read_for_pid by root", a)
+	case p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read"):
+		p.unimplemented("task_read_for_pid of launchd by root that may read every task", a)
 		return -eNOSYS
 	}
+	if to, ok := p.mayHaveTask(pid, "com.apple.system-task-ports.read"); ok {
+		p.write(a[2], le32(p.kernelRightTo(&to.taskRead, kernelPort{kind: kindTask, of: to})))
+		return 0
+	}
 	return -ePERM
+}
+
+// mayHaveTask is the process pid, and whether one that may not have every task's port of the
+// kind an entitlement gives is given that process's. As measured on macOS 27.3 (with protection
+// on) of a port to read and to look at by: root is given that of a process of its own program,
+// and not that of one of the system's (launchd, notifyd, a shell); a user without the
+// entitlement no other's, not even its own child's; and one with it (vmmap) that of its own
+// shell. From the source (task_for_pid_posix_check), one with the entitlement is given only that
+// of a process whose user is, in every one of its ids, the one the caller acts as, that has not
+// changed whom it acts as, and each of whose groups, the real and saved ones too, is among the
+// caller's or is the caller's real or saved group (kauth_cred_gid_subset); a real group of
+// none of these was measured on macOS 27.3 to be refused to vmmap.
+func (p *Process) mayHaveTask(pid uint32, entitlement string) (*Process, bool) {
+	to := p.m.process(pid)
+	if to == nil || pid == launchdPID {
+		return nil, false
+	}
+	if p.uid == 0 {
+		return to, !to.platform
+	}
+	if !p.hasEntitlementAny(entitlement) {
+		return nil, false
+	}
+	ids, mine := to.ids(), p.ids()
+	if to.uid != p.uid || ids.ruid != p.uid || ids.svuid != p.uid || to.sugid {
+		return nil, false
+	}
+	for _, g := range append([]uint32{to.gid, ids.rgid, ids.svgid}, to.groups...) {
+		if !p.inGroup(g) && g != mine.rgid && g != mine.svgid {
+			return nil, false
+		}
+	}
+	return to, true
 }
 
 // sysTaskInspectForPID is task_inspect_for_pid(the caller's task, pid, &port): a port by which
@@ -290,9 +331,8 @@ func sysTaskReadForPID(p *Process, a []uint64) int64 {
 // name is written as 0 whenever none is given; nowhere to write the name is no error. Root on
 // a Mac whose protection is off is given any process's, launchd's too; with it on that is for
 // the system's own that may read every task, as spindump may, and is so here from the source,
-// as of a port to read by (see sysTaskReadForPID). What root without the entitlement is given
-// stops the run, as does launchd's, which is no process here, and anything asked of such a
-// port.
+// as of a port to read by (see sysTaskReadForPID), and launchd's stops the run, as it is no
+// process here; for root without the entitlement, and a user with it, see mayHaveTask.
 func sysTaskInspectForPID(p *Process, a []uint64) int64 {
 	pid := uint32(a[1])
 	p.writes(a[2], le32(0)) // no port, whatever is answered
@@ -307,9 +347,19 @@ func sysTaskInspectForPID(p *Process, a []uint64) int64 {
 		to := p.m.process(pid)
 		p.writes(a[2], le32(p.kernelRightTo(&to.taskInspect, kernelPort{kind: kindTaskInspect, of: to})))
 		return 0
-	case p.uid == 0:
-		p.unimplemented("task_inspect_for_pid by root", a)
+	case p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read", "com.apple.system-task-ports.inspect"):
+		p.unimplemented("task_inspect_for_pid of launchd by root that may look at every task", a)
 		return -eNOSYS
+	}
+	if to, ok := p.mayHaveTask(pid, "com.apple.system-task-ports.inspect"); ok {
+		p.writes(a[2], le32(p.kernelRightTo(&to.taskInspect, kernelPort{kind: kindTaskInspect, of: to})))
+		return 0
+	}
+	if _, ok := p.mayHaveTask(pid, "com.apple.system-task-ports.read"); ok && p.uid != 0 {
+		// The kernel leaves it to the security policy (mac_proc_check_get_task), whose rule is
+		// not in the source, and a program that is not Apple's cannot hold the entitlement.
+		// limit(unmeasured): whether a user that may read its user's tasks, and has no entitlement to look at them, may look at them
+		p.unimplemented("task_inspect_for_pid by a user that may read its user's tasks and has no entitlement to look at them", a)
 	}
 	return -ePERM
 }

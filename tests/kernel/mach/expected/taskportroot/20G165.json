@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "self: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nchild: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nlaunchd: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nsystem: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nkernel by no task: read -1 errno 1 port 0\n",
+  "version": "11.6"
+}

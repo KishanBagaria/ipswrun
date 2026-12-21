@@ -1,0 +1,5 @@
+self: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1
+child: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1
+launchd: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0
+system: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0
+kernel by no task: read -1 errno 1 port 0

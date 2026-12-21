@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "self: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nchild: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nlaunchd: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nsystem: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nkernel by no task: read -1 errno 1 port 0\n",
+  "version": "15.6.1"
+}

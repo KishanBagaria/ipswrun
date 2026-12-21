@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "self: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nchild: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nlaunchd: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nsystem: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nkernel by no task: read -1 errno 1 port 0\n",
+  "version": "27.2.1"
+}

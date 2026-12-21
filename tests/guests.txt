@@ -355,6 +355,7 @@ taskname	tests/kernel/mach	macos,ios
 # taskpolicy says what kind of program it is, which the kernel's source refuses on an iPhone and none was there to measure.
 taskpolicy	tests/kernel/mach	macos
 taskport	tests/kernel/mach	macos,ios
+taskportroot	tests/kernel/mach	macos	--root
 threadinfo	tests/kernel/mach	macos,ios
 threadwaits	tests/kernel/mach	macos,ios
 tasktoken	tests/kernel/mach	macos,ios

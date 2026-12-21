@@ -14,10 +14,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 894 sites across 149 files |
-| Structured `// limit(...)` annotations | 445 |
-| Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
-| Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 898 sites across 149 files |
+| Structured `// limit(...)` annotations | 449 |
+| Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Command parity suite (`tests/commands`) | 530 / 532 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
 
@@ -68,7 +68,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | ---: | --- |
 | [`dyldcache/cache.go`](dyldcache/cache.go) | 1 | unsupported |
 | [`emulator/acls.go`](emulator/acls.go) | 3 | unimplemented |
-| [`emulator/aio.go`](emulator/aio.go) | 1 | unimplemented |
+| [`emulator/aio.go`](emulator/aio.go) | 2 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
 | [`emulator/apfsctl.go`](emulator/apfsctl.go) | 6 | unimplemented |
 | [`emulator/attrs.go`](emulator/attrs.go) | 1 | unimplemented |
@@ -99,7 +99,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
-| [`emulator/freeze.go`](emulator/freeze.go) | 5 | unimplemented |
+| [`emulator/freeze.go`](emulator/freeze.go) | 7 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
@@ -172,7 +172,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/power.go`](emulator/power.go) | 6 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
 | [`emulator/prockqueue.go`](emulator/prockqueue.go) | 2 | unimplemented |
-| [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
+| [`emulator/procs.go`](emulator/procs.go) | 7 | unimplemented |
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
 | [`emulator/procsocket.go`](emulator/procsocket.go) | 6 | unimplemented |
 | [`emulator/procudp.go`](emulator/procudp.go) | 2 | unimplemented |
@@ -237,10 +237,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/aio.go</code> (1)</summary>
+<summary><code>emulator/aio.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.aioDo` | `unimplemented` | asynchronous write or sync of a frozen volume (F_FREEZE_FS) |
 | `Process.aioUnknownFD` | `unimplemented` | asynchronous I/O of what is no file of the home, a mount or the system volume: <path> |
 
 </details>
@@ -714,15 +715,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/freeze.go</code> (5)</summary>
+<summary><code>emulator/freeze.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.freezeFS` | `unimplemented` | freezing <mount> while <frozenMount> is frozen (F_FREEZE_FS) |
 | `Process.freezeFS` | `unimplemented` | freezing or thawing by a disk's node |
 | `Process.freezeFS` | `unimplemented` | freezing or thawing by a named pipe |
 | `Process.freezeFS` | `unimplemented` | freezing or thawing the volume of a descriptor the run was given |
-| `Process.heldByFreeze` | `unimplemented` | <name> of <mount> while the system volume is frozen (F_FREEZE_FS) |
-| `Process.heldByFreeze` | `unimplemented` | <name> of the volume the process froze (F_FREEZE_FS) |
+| `Process.freezeFS` | `unimplemented` | thawing <mount> while <frozenMount> is the volume the process froze (F_THAW_FS) |
+| `Process.freezeHolds` | `unimplemented` | <name> of <mount> while the system volume is frozen (F_FREEZE_FS) |
+| `Process.freezeHolds` | `unimplemented` | <name> of the volume the process froze (F_FREEZE_FS) |
 
 </details>
 
@@ -1716,7 +1719,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procs.go</code> (6)</summary>
+<summary><code>emulator/procs.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1724,8 +1727,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.pidFDInfo` | `unimplemented` | proc_info call %d of pid %d as root, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of launchd as root, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of pid 0 as root, flavor %d |
-| `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid by root |
-| `sysTaskReadForPID` | `unimplemented` | task_read_for_pid by root |
+| `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid by a user that may read its user's tasks and has no entitlement to look at them |
+| `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid of launchd by root that may look at every task |
+| `sysTaskReadForPID` | `unimplemented` | task_read_for_pid of launchd by root that may read every task |
 
 </details>
 
@@ -2585,10 +2589,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a freeze of a volume while another is frozen |
 | `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a freeze or thaw of a disk's node, which its driver's ioctl answers |
 | `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a freeze or thaw of a named pipe, which fifo_ioctl answers |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a name that cannot be read is EFAULT while a volume is frozen, as namei copies it in before the file system is asked (vfs_lookup.c) |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | a thaw, by the process that froze a volume, of another volume |
 | `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | another process's freeze while a volume is frozen waits for the thaw, and then freezes |
-| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | fdatasync, fchmod, fchown, futimes, chflags, links, clones, special files, exchangedata, removing and listing extended attributes and attribute lists, held while a volume is frozen as the measured calls are |
+| `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | fdatasync, fchmod, fchown, futimes, chflags, links, clones, copyfile, special files, exchangedata, delete, removing and listing extended attributes and attribute lists, and the guarded, extended and protection-class forms of the calls, held while a volume is frozen as the measured calls are |
 | `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | what a freeze of the system volume holds of the volumes but it and the data volume |
 | `unmeasured` | [`emulator/freeze.go`](emulator/freeze.go) | what the process that froze a volume does to it but make a file |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that a setattrlist of no attributes tells a watcher of the files' changes nothing is from the kernel's source, and was not measured |
@@ -2708,6 +2715,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
+| `unmeasured` | [`emulator/procs.go`](emulator/procs.go) | whether a user that may read its user's tasks, and has no entitlement to look at them, may look at them |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | rip_attach refuses a protocol above 255, from xnu's source. |
@@ -2759,7 +2767,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (76)</summary>
+<summary>From XNU source (unmeasured) (77)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2805,9 +2813,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |
 | [`emulator/procctl.go`](emulator/procctl.go) | MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or unregisters the current task as a privileged listener for low-memory pressure notifications (from XNU bsd/kern/kern_memorystatus.c, not measured). |
 | [`emulator/procs.go`](emulator/procs.go) | Derived from XNU source (not measured as root on live macOS). |
+| [`emulator/procs.go`](emulator/procs.go) | From the source (task_for_pid_posix_check), one with the entitlement is given only that of a process whose user is, in every one of its ids, the one the caller acts as, that has not changed whom it acts as, and each of whose groups, the… |
 | [`emulator/procs.go`](emulator/procs.go) | From the source and not as it has it here: a process that has become another program is the newest on a Mac, and of those that have ended the last to end comes first; here each keeps the place it began in. |
 | [`emulator/procs.go`](emulator/procs.go) | One of the system's own that may read every task (ps and top, which are root's by their files' modes): from the source (task_for_pid_posix_check, and the policy for a port to read by), a Mac's own answer to them not being one that can be… |
-| [`emulator/procs.go`](emulator/procs.go) | Root on a Mac whose protection is off is given any process's, launchd's too; with it on that is for the system's own that may read every task, as spindump may, and is so here from the source, as of a port to read by (see sysTaskReadForPID). |
+| [`emulator/procs.go`](emulator/procs.go) | Root on a Mac whose protection is off is given any process's, launchd's too; with it on that is for the system's own that may read every task, as spindump may, and is so here from the source, as of a port to read by (see… |
 | [`emulator/readfail.go`](emulator/readfail.go) | That is from the source and was not measured. |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | migVMInherit is mach_vm_inherit (4803): minherit by its Mach name. From the source and not measured: what it refuses is said as an argument that is none. |
 | [`emulator/reclaim.go`](emulator/reclaim.go) | In the order of the source: lengths of none, or more entries than the most, are KERN_INVALID_ARGUMENT; an iPhone's kernel has it turned off (from the source: not measured); more than 128 MB is KERN_NO_SPACE; a second ring is refused. On… |
@@ -2978,11 +2987,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 ## Command parity suite (`tests/commands`)
 
-3 of 533 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
+2 of 532 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
-| `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks the name servers /etc/resolv.conf names, and the run has none: with no network there is none to reach, and with --network what the guests resolve goes by the host through ipswrun's own stand-in for /var/run/mDNSResponder (emulator/dns.go), not mDNSResponder, alone, and no resolver configuration is written (no /etc/resolv.conf; scutil --dns has none) |
 | `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, which the run has none of (limits.md, Spotlight); a Mac answers with TextEdit once its index is built, and with nothing just after it starts |
-| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk and --identity, storagekitd's waits for the platform expert to be quiet time out, as the kernel holds it busy until kernelmanagerd checks in, which the run does not start, and diskutil lists the disk and its APFS container as a Mac lists a whole-disk container. Started too, kernelmanagerd checks in, and the run stops when it has launchd start the dext the kernel matched (IOUserDockChannelSerial): no DriverKit program runs here |
+| `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk and --identity, storagekitd waits for the platform expert (the service root) to be quiet, and times out: the kernel holds it busy from StartIOKitMatching until kernelmanagerd says it is ready (IOService::iokitDaemonLaunched), and kernelmanagerd is not started. Started too, kernelmanagerd checks in, and the busy count passes to IOUserResources' match of IOUserDockChannelSerial, which waits for its DriverKit program to check in, and gives up only after 120 s (kIOUserServerCheckInTimeoutSecs, source-only); the run stops when kernelmanagerd has launchd start the dext, as no DriverKit program runs here. On a Mac the dext runs (a _driverkit process, macOS 27.3) and the expert is quiet |
 

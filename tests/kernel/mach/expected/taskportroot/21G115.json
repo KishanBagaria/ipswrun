@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "self: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nchild: read 0 errno 0 port 1 threads 1; inspect 0 errno 0 port 1\nlaunchd: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nsystem: read -1 errno 1 port 0 threads -1; inspect -1 errno 1 port 0\nkernel by no task: read -1 errno 1 port 0\n",
+  "version": "12.6"
+}
