@@ -259,6 +259,43 @@ func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
 	return out
 }
 
+// necpUpdateAll is necp_update_all_clients, which the kernel does when a default route is
+// added or deleted (rtrequest_common_locked): each client's result is made again, and one that
+// changed is unread again and its descriptor woken (necp_update_client_fd_locked), so that a
+// client added before the machine had a way out is told when it has one.
+//
+// limit(diverge): the kernel coalesces these updates and makes them 100 ms later (necp_timeout_microseconds); here they are made at once.
+func (m *Machine) necpUpdateAll() {
+	seen := map[*necpClientFD]bool{}
+	changed := false
+	for _, q := range m.procs {
+		if q.exited {
+			continue
+		}
+		for _, f := range q.fds {
+			nc, ok := f.(*necpClientFD)
+			if !ok || seen[nc] {
+				continue
+			}
+			seen[nc] = true
+			for _, id := range nc.order {
+				c := nc.clients[id]
+				if c == nil {
+					continue
+				}
+				if result := q.necpBuildResult(c.id, c.params); !bytes.Equal(result, c.result) {
+					c.result, c.resultRead = result, false
+					nc.changes++
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		m.streamChanged(0)
+	}
+}
+
 func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 	var b [necpIfDetailsSize]byte
 	if i := p.m.cardIndexed(ifIndex); ifIndex > 1 && i != nil {

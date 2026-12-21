@@ -217,6 +217,9 @@ func (p *Process) cardRouteSend(writer *socket, data []byte) (int64, bool) {
 		p.m.routes4 = slices.DeleteFunc(p.m.routes4, func(x *route4) bool { return x == r })
 		r.flags = r.flags&^rtfUp | rtfCondemned
 		p.routeReply(writer, domainInternet, routeReport(data, r, le.Uint32(data[12:])))
+		if dest == ([4]byte{}) {
+			p.m.necpUpdateAll()
+		}
 		return int64(len(data)), true
 	}
 	if p.m.findRoute4(dest, mask, scope) != nil {
@@ -281,6 +284,9 @@ func (p *Process) cardRouteSend(writer *socket, data []byte) (int64, bool) {
 	p.m.routes4 = append(p.m.routes4, r)
 	told[8] |= rtfDone
 	p.routeReply(writer, domainInternet, told)
+	if dest == ([4]byte{}) { // a default route: the kernel updates every NECP client (rtrequest_common_locked)
+		p.m.necpUpdateAll()
+	}
 	return int64(len(data)), true
 }
 
