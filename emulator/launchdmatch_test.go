@@ -126,6 +126,8 @@ func TestLaunchdServiceEvents(t *testing.T) {
 		{map[string]any{"IOMatchAll": true}, true, true, false},
 		{map[string]any{"IOMatchAll": true, "IONotificationType": "IOServiceFirstMatch"}, true, false, false},
 		{map[string]any{"IONotificationType": "IOServiceMatched"}, true, true, false},
+		{map[string]any{"IONotificationType": "IOServicePublish"}, true, true, false},
+		{map[string]any{"IONotificationType": "IOServiceFirstPublish"}, true, false, false},
 		{map[string]any{"IOMatchAll": true, "IONotificationType": "IOServiceTerminate"}, false, false, true},
 	} {
 		if wantsServiceEvent(tc.d, true, false) != tc.initial || wantsServiceEvent(tc.d, false, false) != tc.repeat || wantsServiceEvent(tc.d, false, true) != tc.terminate {

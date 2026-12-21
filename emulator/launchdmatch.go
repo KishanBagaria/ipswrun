@@ -49,7 +49,7 @@ func matchJobClass(d map[string]any) (string, bool) {
 			}
 		case "IONotificationType":
 			switch v {
-			case "IOServiceMatched", "IOServiceFirstMatch", "IOServiceTerminate":
+			case "IOServicePublish", "IOServiceFirstPublish", "IOServiceMatched", "IOServiceFirstMatch", "IOServiceTerminate":
 			default:
 				return "", false
 			}
@@ -152,15 +152,17 @@ func (m *Machine) installMatchJobs(jobs []MatchJob) error {
 	return nil
 }
 
-// XNU doInstallNotification enumerates existing matches for both match
-// kinds. Termination has no initial enumeration.
+// XNU doInstallNotification enumerates existing matches for the publish and
+// match kinds. Termination has no initial enumeration. A publish notification
+// is sent at registration and a match one once matching has run; here both are
+// sent at registration (serviceEvent).
 func wantsServiceEvent(d map[string]any, first, terminating bool) bool {
 	switch d["IONotificationType"] {
 	case "IOServiceTerminate":
 		return terminating
-	case "IOServiceFirstMatch":
+	case "IOServiceFirstPublish", "IOServiceFirstMatch":
 		return first && !terminating
-	case "IOServiceMatched":
+	case "IOServicePublish", "IOServiceMatched":
 		return !terminating
 	}
 	return !terminating && (first || d["IOMatchAll"] == true)
