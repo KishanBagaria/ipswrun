@@ -107,7 +107,7 @@ func init() {
 		"usrctl":     {1, constant(-ePERM)},
 		"pivot_root": {2, constant(-ePERM)},
 
-		"system_override":            {2, refused("system_override", ePERM, true)},
+		"system_override":            {2, refusedWithout("system_override", ePERM, "com.apple.private.kernel.system-override")},
 		"proc_trace_log":             {2, refused("proc_trace_log", ePERM, true)},
 		"fs_snapshot":                {6, refused("fs_snapshot", ePERM, true)},
 		"stack_snapshot_with_config": {3, refused("stack_snapshot_with_config", ePERM, true)},

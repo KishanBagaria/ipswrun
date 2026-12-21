@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 906 sites across 150 files |
-| Structured `// limit(...)` annotations | 462 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 907 sites across 150 files |
+| Structured `// limit(...)` annotations | 463 |
 | Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -101,7 +101,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/freeze.go`](emulator/freeze.go) | 7 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
-| [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
+| [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
@@ -756,12 +756,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/gated.go</code> (10)</summary>
+<summary><code>emulator/gated.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.unmounted` | `unimplemented` | unmount by root |
 | `refused` | `unimplemented` | <name> by root or a process with private entitlements, which was not measured |
+| `refusedWithout` | `unimplemented` | <name> by a process with <entitlement>, which was not measured |
 | `sysCopyfile` | `unimplemented` | copyfile with flags that were not measured |
 | `sysFunmount` | `unimplemented` | funmount of what is no file |
 | `sysPidHibernate` | `unimplemented` | pid_hibernate on an embedded platform, which was not measured |
@@ -2628,6 +2629,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
+| `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | which entitlement grants the privilege is read from the kernelcache: a probe with one is killed on a Mac with SIP on. |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ICMP FIONREAD follows XNU sb_cc, including sender addresses and control bytes. Native loopback echo replies were unavailable. |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ip6_raw_ctloutput, from xnu's source (only root can set it): any even |
 | `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | of a raw or ICMP socket it is taken to be as measured of a UDP one, sosetopt having one case for all |

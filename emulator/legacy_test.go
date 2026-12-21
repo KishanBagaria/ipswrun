@@ -214,10 +214,13 @@ func TestGatedCalls(t *testing.T) {
 		}
 		p.uid = p.m.user.uid
 		p.entitlements = "<plist><dict><key>com.apple.private.kernel.something</key><true/></dict></plist>"
-		for _, name := range []string{"system_override", "fs_snapshot", "kas_info", "stack_snapshot_with_config"} {
+		for _, name := range []string{"fs_snapshot", "kas_info", "stack_snapshot_with_config"} {
 			stops(name, true)
 		}
 		stops("undelete", false)
+		stops("system_override", false) // a private entitlement but not the call's own
+		p.entitlements = "<plist><dict><key>com.apple.private.kernel.system-override</key><true/></dict></plist>"
+		stops("system_override", true)
 		p.entitlements = ""
 
 		// settid_with_pid.

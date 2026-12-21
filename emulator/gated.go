@@ -30,12 +30,26 @@ func refused(name string, errno int64, rootToo bool) func(*Process, []uint64) in
 	}
 }
 
+// refusedWithout is a call only a process with an entitlement may make, root or not: errno for
+// one without it, and a stop for one with it. The entitlement is the one the kernel's Sandbox
+// policy grants the call's privilege for, as its table of them in the kernelcache names it.
+// limit(unmeasured): which entitlement grants the privilege is read from the kernelcache: a probe with one is killed on a Mac with SIP on.
+func refusedWithout(name string, errno int64, entitlement string) func(*Process, []uint64) int64 {
+	return func(p *Process, a []uint64) int64 {
+		if !p.hasBoolEntitlement(entitlement) {
+			return -errno
+		}
+		p.unimplemented(name+" by a process with "+entitlement+", which was not measured", a)
+		return -eNOSYS
+	}
+}
+
 // Those calls are in bsdHandlers (bsd.go). Refused whoever asks, root too, whatever they were
 // given (measured with several arguments each, nothing and what cannot be read among them): undelete, which xnu's
 // source no longer has do anything; coalition, which is for a process of launchd's own
 // coalition; usrctl and pivot_root, which are for launchd itself (xnu's source), and no guest is
-// it. Refused root as well as a user, by an entitlement neither had: system_override,
-// proc_trace_log, fs_snapshot, the two stackshot calls, grab_pgo_data, tracker_action, graftdmg
+// it. Refused root as well as a user, by an entitlement neither had: system_override (of
+// PRIV_SYSTEM_OVERRIDE, com.apple.private.kernel.system-override, see refusedWithout), proc_trace_log, fs_snapshot, the two stackshot calls, grab_pgo_data, tracker_action, graftdmg
 // and ungraftdmg. Refused a user, where root was answered otherwise: kas_info, audit, auditctl,
 // getfh, fhopen, proc_uuid_policy and coalition_ledger (EPERM), and socket_delegate (EACCES).
 
