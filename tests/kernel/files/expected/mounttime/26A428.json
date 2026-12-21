@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "mounted: the system volume 0, at the boot's second 1; the data volume 0, not before the system volume 1\nlast unmounted: the system volume 0, never 1; the data volume 0, before it was mounted 1\nmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\nlast unmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\n",
+  "version": "27.0"
+}

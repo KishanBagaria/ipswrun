@@ -1,0 +1,4 @@
+mounted: the system volume 0, at the boot's second 1; the data volume 0, not before the system volume 1
+last unmounted: the system volume 0, never 1; the data volume 0, before it was mounted 1
+mounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1
+last unmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1

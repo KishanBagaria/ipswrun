@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "mounted: the system volume 0, at the boot's second 1; the data volume 0, not before the system volume 1\nlast unmounted: the system volume 0, never 1; the data volume 0, before it was mounted 1\nmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\nlast unmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\n",
+  "version": "15.6.1"
+}

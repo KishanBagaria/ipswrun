@@ -980,6 +980,7 @@ func (m *Machine) Close() {
 		m.framer.releaseFrame(ipa)
 	}
 	m.cacheFrames = nil
+	m.keepUnmounted()
 	closeMounts(m.mounts)
 	m.mounts = nil
 	for _, dir := range m.ownedDirs {

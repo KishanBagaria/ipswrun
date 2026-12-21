@@ -593,6 +593,7 @@ nstatquery	tests/kernel/sockets	macos,ios
 psetpriv	tests/kernel/mach	macos,ios
 dirbirth	tests/kernel/files	macos,ios
 volrename	tests/kernel/files	macos	--root
+mounttime	tests/kernel/files	macos
 dirstats	tests/kernel/files	macos,ios
 nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 nstatowner	tests/kernel/sockets	macos,ios	--root -- --isolated-guest

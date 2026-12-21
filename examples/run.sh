@@ -23,8 +23,8 @@
 #
 # The flags are those tests/guests.txt gives the example, and for the examples that use the network,
 # which no test runs, those below. RELEASE is the release (27.2.1), and DATA and HOME_DIR the data volume
-# and home of findmy and idslookup ({build} in them becomes the release's). A run is stopped after ten
-# minutes.
+# and home of findmy and idslookup ({build} in them becomes the release's). A run is stopped after
+# TIMEOUT seconds, ten minutes unless it says otherwise.
 #
 # anisette and idslookup run from a snapshot of their machine, booted and with its daemons started,
 # made by their first run (about a minute) and kept in SNAPSHOTS (~/Library/Caches/ipswrun-snapshots,
@@ -122,7 +122,7 @@ case $snapshot in
 		rm -rf "$snapshots/$name"-* # this one's, made again, and those of what is no more
 		mkdir -p "$snapshots" || exit
 		echo "making a snapshot of $name's machine, once: about a minute" >&2
-		"$bin/ipswrun" --timeout 600 "${save[@]}" --save-snapshot "$dir" "$release" "$bin/$name" "$@" >/dev/null 2> >(head -c 100000000 >"$log")
+		"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${save[@]}" --save-snapshot "$dir" "$release" "$bin/$name" "$@" >/dev/null 2> >(head -c 100000000 >"$log")
 		status=$?
 		wait
 		if [ $status != 0 ]; then
@@ -137,10 +137,10 @@ esac
 
 # The daemons' output, which is on standard error, is cut at 100 MB.
 if [ -z "$quiet" ]; then
-	"$bin/ipswrun" --timeout 600 "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >&2)
+	"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >&2)
 	exit
 fi
-"$bin/ipswrun" --timeout 600 "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >"$log")
+"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >"$log")
 status=$?
 wait
 grep -a "^$name: " "$log" >&2 # what the example itself says on standard error

@@ -5,6 +5,7 @@ import (
 	pathpkg "path"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // What is asked of a file besides its bytes and its mode, by the calls daemons make of the files
@@ -30,6 +31,8 @@ const (
 	fsctlGraftInfo      = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
 	fsctlVolumeUUID     = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
 	fsctlCASFlags       = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
+	fsctlMountTime      = 0x40046812 // SPOTLIGHT_IOC_GET_MOUNT_TIME (_IOR('h', 18, uint32_t))
+	fsctlUnmountTime    = 0x40046813 // SPOTLIGHT_IOC_GET_LAST_MTIME (_IOR('h', 19, uint32_t))
 
 	// systemVolumeUUID is what the system volume says its UUID is to fsctl, which on a Mac is
 	// not what getattrlist says of / (that is the mounted snapshot's), as measured.
@@ -336,6 +339,54 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		p.write(data, []byte(uuid))
 		return 0
+	case fsctlMountTime:
+		// When the file's volume was mounted, in whole seconds of the time of day, which
+		// fseventsd asks of its saved UUID. As measured of a user and of root (macOS 27.2.1,
+		// VirtualMac2,1): the system volume's is kern.boottime's second, and the data volume's
+		// and Preboot's the second after (with FileVault, which is not here, the data volume is
+		// mounted when it is unlocked, as measured on a Mac); options are not looked at; no data is EFAULT, a
+		// directory of /dev ENOTSUP and a device ENOTTY. It is when the volume was mounted, so
+		// it is the boot time as first said, not moved on by what the host was away since.
+		// limit(unmeasured): the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop.
+		switch {
+		case kind == ctlDevDir:
+			return -eNOTSUP
+		case kind != ctlSystem && kind != ctlOwn || p.cache.Platform.Embedded():
+			break
+		case data == 0:
+			return -eFAULT
+		default:
+			mounted := p.m.clock.reportedBoot()
+			if kind != ctlSystem {
+				mounted = mounted.Add(time.Second)
+			}
+			p.write(data, le32(uint32(mounted.Unix())))
+			return 0
+		}
+	case fsctlUnmountTime:
+		// When the file's volume was last unmounted, in whole seconds of the time of day, which
+		// fseventsd asks after the mount time. As measured (macOS 27.2.1, VirtualMac2,1): the
+		// sealed system volume's is 0, the data volume's when it was last unmounted, and a new
+		// volume's when it was made; the errors are the mount time's. Of the data volume of an
+		// APFS image (--restore-disk) it is in the volume's superblock, which is not read here.
+		switch {
+		case kind == ctlDevDir:
+			return -eNOTSUP
+		case kind != ctlSystem && kind != ctlOwn || p.cache.Platform.Embedded():
+			break
+		case data == 0:
+			return -eFAULT
+		case kind == ctlSystem:
+			p.write(data, le32(0))
+			return 0
+		case p.volumeAt(path).mount == dataMount:
+			// limit(diverge): the machine's boot is the host's, before the runs that went before and the data volume's making, so a last unmount after the volume's mount is said as the mount's time; a Mac's is always before it.
+			if seconds, ok := p.m.lastUnmounted(); ok {
+				mounted := uint32(p.m.clock.reportedBoot().Add(time.Second).Unix())
+				p.write(data, le32(min(seconds, mounted)))
+				return 0
+			}
+		}
 	case fsctlCASFlags:
 		const user, system, compressed = 0xffff, 0x3fff0000, 0x20 // UF_SETTABLE, SF_SETTABLE, UF_COMPRESSED
 		if kind == ctlDevDir {

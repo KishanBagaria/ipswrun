@@ -1,0 +1,7 @@
+{
+  "build": "24A335",
+  "cache_uuid": "D997B0E9-E31B-35FE-B129-3171B279B087",
+  "exit_code": 0,
+  "output": "mounted: the system volume 0, at the boot's second 1; the data volume 0, not before the system volume 1\nlast unmounted: the system volume 0, never 1; the data volume 0, before it was mounted 1\nmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\nlast unmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\n",
+  "version": "15.0"
+}

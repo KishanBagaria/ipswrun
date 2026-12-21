@@ -702,6 +702,13 @@ func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 	const made, written, read, finder, owner, group, mode, flags, security = 0x200, 0x400, 0x1000, 0x4000, 0x8000, 0x10000, 0x20000, 0x40000, 0x400000
 	list := p.read(a[1], 24)
 	common := le.Uint32(list[4:])
+	if common == 0 && le.Uint32(list[8:])&^0x80000000 == 0 && bytes.Equal(list[12:], make([]byte, 12)) {
+		// No attributes (ATTR_VOL_INFO alone among them is none): the kernel's source returns
+		// before it sets any (setattrlist_internal), so nothing is told. adid asks it of its
+		// provisioning file.
+		// limit(unmeasured): that a setattrlist of no attributes tells a watcher of the files' changes nothing is from the kernel's source, and was not measured
+		return func(int64) {}
+	}
 	if common == 0 && le.Uint32(list[8:]) != 0 {
 		// A volume's name alone is the volume's to keep, and nothing is told of it: the kernel's
 		// source sets no file's attributes for it (setattrlist_internal).
@@ -711,7 +718,7 @@ func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 	if common == 0 || common&^(made|written|read|finder|owner|group|mode|flags|security) != 0 || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
 		return func(r int64) {
 			if r >= 0 {
-				p.unimplemented(fmt.Sprintf("setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (common attributes %#x), while the files' changes are watched (/dev/fsevents)", common), a)
+				p.unimplemented(fmt.Sprintf("setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (attributes %#x), while the files' changes are watched (/dev/fsevents)", list[4:]), a)
 			}
 		}
 	}
@@ -776,7 +783,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 			cmd, dataArg = a[2], a[3]
 		}
 		switch cmd {
-		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts:
+		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts, fsctlMountTime, fsctlUnmountTime:
 			return nil // volume queries and the package table change no files
 		case fsctlMarkPurgeable, 0xc004682f: // HFSIOC_SET_HOTFILE_STATE
 			return nil // no events observed on macOS

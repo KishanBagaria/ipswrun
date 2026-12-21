@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 885 sites across 148 files |
-| Structured `// limit(...)` annotations | 429 |
+| Structured `// limit(...)` annotations | 433 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -725,7 +725,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.partOf` | `unimplemented` | a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: <path> |
 | `Process.removing` | `unimplemented` | the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): <whole> |
 | `Process.renaming` | `unimplemented` | a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents) |
-| `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (common attributes %#x), while the files' changes are watched… |
+| `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (attributes %#x), while the files' changes are watched… |
 | `Process.unmeasuredChange` | `unimplemented` | <name> while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built |
 | `fseDeviceFD.lseek` | `unimplemented` | lseek of /dev/fsevents to anywhere but where it is |
 | `fseDeviceFD.write` | `unimplemented` | a write to /dev/fsevents, which tells the kernel of changes it is to tell of |
@@ -2373,6 +2373,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
+| `diverge` | [`emulator/protection.go`](emulator/protection.go) | the machine's boot is the host's, before the runs that went before and the data volume's making, so a last unmount after the volume's mount is said as the mount's time; a Mac's is always before it. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
@@ -2395,6 +2396,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0. |
+| `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
@@ -2561,6 +2563,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
+| `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that a setattrlist of no attributes tells a watcher of the files' changes nothing is from the kernel's source, and was not measured |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | that renaming a volume tells a watcher of the files' changes nothing is from the kernel's source, and was not measured of APFS |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all and one more for Finder info, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
@@ -2677,6 +2680,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
+| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | rip_attach refuses a protocol above 255, from xnu's source. |
 | `unmeasured` | [`emulator/rawip.go`](emulator/rawip.go) | what becomes of such an answer is from xnu's source (ip_output, ip_input), as |
 | `unmeasured` | [`emulator/registry.go`](emulator/registry.go) | a device not in bootProcessor is taken to start on its first processor, which only the kernel is told. |

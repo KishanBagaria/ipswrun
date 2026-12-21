@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "mounted: the system volume 0, at the boot's second 1; the data volume 0, not before the system volume 1\nlast unmounted: the system volume 0, never 1; the data volume 0, before it was mounted 1\nmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\nlast unmounted: nowhere to put it 14; /dev 45; /dev/null 25; option 1 0, the same 1\n",
+  "version": "12.0.1"
+}
