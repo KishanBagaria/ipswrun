@@ -33,6 +33,7 @@ const (
 	fsctlCASFlags       = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
 	fsctlMountTime      = 0x40046812 // SPOTLIGHT_IOC_GET_MOUNT_TIME (_IOR('h', 18, uint32_t))
 	fsctlUnmountTime    = 0x40046813 // SPOTLIGHT_IOC_GET_LAST_MTIME (_IOR('h', 19, uint32_t))
+	fsctlUnknownX2      = 0x80305802 // _IOW('X', 2, 48 bytes), in no source
 
 	// systemVolumeUUID is what the system volume says its UUID is to fsctl, which on a Mac is
 	// not what getattrlist says of / (that is the mounted snapshot's), as measured.
@@ -555,6 +556,16 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		p.unimplemented(fmt.Sprintf("APFS snapshot metadata for %s (selector %d)", path, selector), a)
 		return -eNOSYS
+	case fsctlUnknownX2:
+		// A request in no source, which mds makes of each volume it indexes (a count, and two
+		// addresses, of 48 bytes), and then asks the same of APFS's 'J' 13 (see fsctlBulkAccess)
+		// when it is refused. As measured of a user and of root (macOS 27.3, VirtualMac2,1): of
+		// /, the data volume, Preboot and a disk image's APFS volume, with mds's request, it is
+		// ENOTTY, which is what a file system answers a request it does not take.
+		// limit(unmeasured): of a directory of /dev, of a request whose addresses are not the guest's, and on iOS, this request stops.
+		if (kind == ctlSystem || kind == ctlOwn || p.volumeAt(path).fsType() == fsTypeAPFS) && kind != ctlDevDir && !p.cache.Platform.Embedded() && p.readableAll(data, 48) {
+			return -eNOTTY
+		}
 	case fsctlGraftInfo:
 		// Which images are grafted into a file's volume and whether the file is in one, which
 		// lsd asks. As measured (macOS 27.2.1, and 27.2 in a virtual machine with a probe signed

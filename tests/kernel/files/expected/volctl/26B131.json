@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "root: 'X' 2 of /: -1 errno 25\nroot: 'X' 2 of /System/Volumes/Data: -1 errno 25\nroot: 'X' 2 of /System/Volumes/Preboot: -1 errno 25\nuser: 'X' 2 of /: -1 errno 25\nuser: 'X' 2 of /System/Volumes/Data: -1 errno 25\n",
+  "version": "27.2.1"
+}

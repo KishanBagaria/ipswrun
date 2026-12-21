@@ -1,0 +1,5 @@
+root: 'X' 2 of /: -1 errno 25
+root: 'X' 2 of /System/Volumes/Data: -1 errno 25
+root: 'X' 2 of /System/Volumes/Preboot: -1 errno 25
+user: 'X' 2 of /: -1 errno 25
+user: 'X' 2 of /System/Volumes/Data: -1 errno 25
