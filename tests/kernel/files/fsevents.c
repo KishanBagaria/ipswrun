@@ -322,6 +322,15 @@ int main(void) {
 	unlink(P("d"));
 	close(h);
 	after("written to, unlinked while open, closed");
+	h = open(P("d"), O_CREAT | O_WRONLY, 0644);
+	write(h, "1", 1);
+	close(open(P("d2"), O_CREAT | O_WRONLY, 0644));
+	after("written to, and another made");
+	rename(P("d2"), P("d"));
+	close(h);
+	after("the other renamed over it while it is open, then closed");
+	unlink(P("d"));
+	after("the other removed");
 	h = open(P("e"), O_CREAT | O_WRONLY, 0644);
 	write(h, "1", 1);
 	pid_t child = fork();

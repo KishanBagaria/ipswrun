@@ -365,7 +365,7 @@ type hostFileFD struct {
 	dirCursor
 	host      int
 	cutWriter *os.File // only while an O_RDONLY | O_TRUNC open waits for its lock
-	fseGone   *fsePart // of a file unlinked while it was open and its changes watched: what it was
+	fseGone   *fsePart // of a file unlinked or renamed over while it was open: what it was, which its close tells of (see fsevents.go)
 
 	// The host's file the descriptor is of, once asked (see identity): an open descriptor's file
 	// is the same for as long as it is open, but for the copy of a base's file made when it is

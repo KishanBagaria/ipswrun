@@ -1013,17 +1013,38 @@ func (p *Process) noteLinked(id fileID) {
 
 // renaming is rename (3): what was renamed, as it was, and the new path, with what was there
 // if anything was. The descriptors that are open of it are of the new name from then on,
-// which is the name the close of one written to tells.
+// which is the name the close of one written to tells. One open of what was renamed over is
+// told of, if it was written to, as what that was, by the name it had, as one unlinked is, as
+// measured on macOS 27.3 (tests/kernel/files/fsevents.c).
 func (p *Process) renaming(from, to string) func(int64) {
 	if from == "" || to == "" {
 		return nil
 	}
 	watched := p.m.filesWatched()
 	was, now := p.absolute(from), p.absolute(to)
+	var over []*hostFileFD // open of what is there
+	for _, q := range p.m.procs {
+		for _, fdEntry := range q.fds {
+			if f, ok := fdEntry.(*hostFileFD); ok && f.path == now && f.fseGone == nil && was != now {
+				over = append(over, f)
+			}
+		}
+	}
+	if len(over) > 0 {
+		// A rename between two names of one file does nothing (the source), so what is open of
+		// it is not of a file that is gone.
+		_, info, errno := p.describePath("lstat", to, false)
+		_, moved, movedErr := p.describePath("lstat", from, false)
+		if errno == 0 && movedErr == 0 && moved.dev == info.dev && moved.ino == info.ino {
+			over = nil
+		}
+	}
 	var old, there fsePart
 	var ok, replaced bool
 	if watched {
 		old, ok = p.part(from, false)
+	}
+	if watched || len(over) > 0 {
 		there, replaced = p.part(to, false)
 	}
 	// A file that had several names and whose last is renamed over is gone, and its number is
@@ -1041,17 +1062,22 @@ func (p *Process) renaming(from, to string) func(int64) {
 			return
 		}
 		if gone != ([2]uint64{}) {
+			if p.m.fse.linked[gone] && replaced && len(over) > 0 && p.m.needsFileEvent(now) {
+				p.unimplemented("the last name of a file that had several renamed over while it is open and written to, while the files' changes are watched (/dev/fsevents): "+now, nil)
+			}
 			delete(p.m.fse.linked, gone)
+		}
+		if replaced {
+			for _, f := range over {
+				what := there
+				f.fseGone = &what
+			}
 		}
 		for _, q := range p.m.procs {
 			for _, fdEntry := range q.fds {
-				if f, ok := fdEntry.(*hostFileFD); ok {
-					if f.path == now && f.status().written {
-						p.unimplemented("a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents)", nil)
-					}
-					if under(f.path, was) {
-						f.path = now + f.path[len(was):]
-					}
+				// What is open of a file that is gone keeps the name it had.
+				if f, ok := fdEntry.(*hostFileFD); ok && f.fseGone == nil && under(f.path, was) {
+					f.path = now + f.path[len(was):]
 				}
 			}
 		}
@@ -1092,7 +1118,7 @@ func (p *Process) swapping(from, to string) func(int64) {
 			for _, fdEntry := range q.fds {
 				f, ok := fdEntry.(*hostFileFD)
 				switch {
-				case !ok:
+				case !ok || f.fseGone != nil: // of a file that is gone, which keeps the name it had
 				case under(f.path, one):
 					f.path = two + f.path[len(one):]
 				case under(f.path, two):

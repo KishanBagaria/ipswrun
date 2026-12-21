@@ -747,7 +747,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.part` | `unimplemented` | a change to a file named by way of a link or in other letters than its name has, while the files' changes are watched (/dev/fsevents): a Mac tells it by the… |
 | `Process.partOf` | `unimplemented` | a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: <path> |
 | `Process.removing` | `unimplemented` | the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): <whole> |
-| `Process.renaming` | `unimplemented` | a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents) |
+| `Process.renaming` | `unimplemented` | the last name of a file that had several renamed over while it is open and written to, while the files' changes are watched (/dev/fsevents): <now> |
 | `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list, Finder info or a file's times (attributes %#x), while the files' changes are watched… |
 | `Process.unmeasuredChange` | `unimplemented` | <name> while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built |
 | `fseDeviceFD.lseek` | `unimplemented` | lseek of /dev/fsevents to anywhere but where it is |
