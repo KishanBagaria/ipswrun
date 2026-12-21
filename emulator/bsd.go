@@ -3674,7 +3674,7 @@ func sysctlKey(raw []byte) string {
 }
 
 var sysctlMIBs = map[[2]int32]string{
-	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 29}: "kern.maxfilesperproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
+	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 29}: "kern.maxfilesperproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 9}: "kern.securelevel", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
@@ -3909,6 +3909,7 @@ var sysctlFormats = map[string]struct {
 	"kern.maxproc":                              {0xc0e00002, "I"},
 	"kern.maxprocperuid":                        {0xc0e00002, "I"},
 	"kern.hostid":                               {0xc1e00002, "I"},
+	"kern.securelevel":                          {0xc0e00002, "I"},
 	"kern.wq_max_threads":                       {0xc0e00002, "I"},
 	"kern.bootargs":                             {0x81e00003, "A"},
 	"kern.bootsessionuuid":                      {0x80e00003, "A"},
@@ -4449,6 +4450,11 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID), "kern.maxfilesperproc": n(maxFD),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
+			// The kernel's security level is 0, as measured on macOS 27.3 (and as xnu starts it); a write
+			// by a user is EPERM, as measured, and one by root stops the run, as sysctlWrite has no case
+			// for it.
+			// limit(unmeasured): kern.securelevel on iOS is 0 from xnu's source; not measured on a device.
+			"kern.securelevel":   n(0),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
 			// OSKext reads get_system_inuserspacereboot. No guest reboot is in progress.
 			"kern.willuserspacereboot": n(0),

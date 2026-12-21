@@ -13,11 +13,11 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 70 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 898 sites across 149 files |
-| Structured `// limit(...)` annotations | 449 |
+| Structured `// limit(...)` annotations | 450 |
 | Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
-| Command parity suite (`tests/commands`) | 530 / 532 match macOS (2 known differences) |
+| Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
 
@@ -2549,6 +2549,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.monotonicclock_rate_usecs is left out but on VirtualMac2,1; a Mac15,9 answers 30 (macOS 27.3), other Macs were not measured |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.securelevel on iOS is 0 from xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | the privilege of asking of anyone's is taken to be that of the entitlement com.apple.private.kernel.global-proc-info (PRIV_GLOBAL_PROC_INFO, which a policy grants); a probe with it is killed on a Mac with SIP on |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
@@ -2987,7 +2988,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 
 ## Command parity suite (`tests/commands`)
 
-2 of 532 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
+2 of 626 commands in [`tests/commands`](tests/commands) have known differences recorded in [`tests/commands/known.tsv`](tests/commands/known.tsv):
 
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |

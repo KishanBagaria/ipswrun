@@ -1,0 +1,3 @@
+kern.securelevel: 0
+sysctl: kern.securelevel=0: Operation not permitted
+1

@@ -144,6 +144,8 @@ sysctl -n hw.pagesize
 sysctl -n kern.ostype
 sysctl -n hw.optional.arm64
 sysctl -n hw.byteorder
+sysctl -n kern.securelevel
+sysctl -w kern.securelevel=0; echo $?
 sysctl kern.maxproc | cut -d: -f1
 sysctl -n machdep.cpu.brand_string | cut -c1-5
 getconf PAGESIZE
