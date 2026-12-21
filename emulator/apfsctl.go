@@ -25,6 +25,7 @@ const (
 	fsctlSetDesiredDisk = 0x80046816 // HFSIOC_SET_DESIRED_DISK
 	fsctlVolumeStatus   = 0x40046818 // HFSIOC_VOLUME_STATUS
 	fsctlGetDesiredDisk = 0x4004681d // HFSIOC_GET_DESIRED_DISK
+	fsctlBulkAccess     = 0x80284a0d // _IOW('J', 13, 40 bytes), of APFS's own: may the caller have each of some files so
 
 	inodeMaintainStats = 0x2
 	inodeStatsOrigin   = 0x4
@@ -332,4 +333,105 @@ func (p *Process) apfsTotals(t target, a []uint64) (uint64, uint64, int64) {
 		}
 	}
 	return count, size, 0
+}
+
+// apfsBulkAccess is APFS's 'J' 13: of each of some numbers of files of the volume a path is on,
+// whether the caller may have the file as a mode says (as access(2) says of a path), a byte each.
+// The request is a count, a word, where the numbers are, where the bytes go, a word and the
+// mode in the low three bits of the last (0 is to read). mds asks it of each volume it indexes,
+// of number 0 alone, to read, and then of the files it imports with a map: the second word is
+// its size in bytes and the fifth where it is, and of each file the caller may have, the numbers
+// of the folders it is in, but the volume's root, are marked there (bit number modulo the map's
+// bits), the map being emptied first, and written after the answers.
+//
+// As measured of a user and of root (macOS 27.3, VirtualMac2,1) of /, the data volume, Preboot
+// and a disk image's volume, and of a file there by its path, which a user must be able to read
+// (EACCES of a file of root's of mode 600; not as access is asked, of a file whose name only
+// links to it, nor before or after the request is read): a count of 0 is 0, with nothing
+// said; a number of no file, and the volume's root (2), are ENOENT; root may have any file any
+// way; a user is told what access says, of a file and of a directory (the data volume's
+// /private/var/root and /private/etc/sudoers are EACCES to read, /private/etc/hosts is not; a
+// file without x bits EACCES to execute); the answer is 0 whatever the bytes say. That a count
+// over 1024, or no address for the numbers or the bytes, is EINVAL is read of APFS's code.
+// With a map, no address for it and the mode's top bit are EINVAL, and a map too big for where it
+// is EFAULT after the answers are written (measured, with maps of 1 byte to 16 MiB).
+// limit(unmeasured): an address of a map with no size, a map over 16 MiB, or a mode with bits above the low three, stops; a user's answers to write a file of another's were measured only on a disk image, which ignores owners; not measured on iOS.
+func (p *Process) apfsBulkAccess(kind ctlKind, name string, data, options uint64, a []uint64) int64 {
+	if kind == ctlDevDir || p.volumeAt(name).fsType() != fsTypeAPFS || options != 0 || p.cache.Platform.Embedded() {
+		p.unimplemented("fsctl 'J' 13 of what is not an APFS volume of a Mac's, or with options", a)
+		return -eNOSYS
+	}
+	if !p.readableAll(data, 40) {
+		return -eFAULT
+	}
+	if p.uid != 0 {
+		if errno := p.accessFor(name, 4, true); errno != 0 {
+			return errno
+		}
+	}
+	req := p.read(data, 40)
+	count, mapSize, numbers, answers := uint64(le.Uint32(req)), uint64(le.Uint32(req[4:])), le.Uint64(req[8:]), le.Uint64(req[16:])
+	bitmap, mode := le.Uint64(req[24:]), le.Uint64(req[32:])
+	switch {
+	case count == 0:
+		return 0
+	case count > 1024 || numbers == 0 || answers == 0:
+		return -eINVAL
+	case mapSize != 0 && (bitmap == 0 || mode&(1<<31) != 0):
+		return -eINVAL
+	case mapSize == 0 && bitmap != 0 || mode&^7 != 0 || mapSize > 1<<24:
+		p.unimplemented(fmt.Sprintf("fsctl 'J' 13 with a map of %d bytes at %#x and mode %#x, which were not measured", mapSize, bitmap, mode), a)
+		return -eNOSYS
+	}
+	if mode == 0 {
+		mode = 4
+	}
+	if !p.readableAll(numbers, count*8) {
+		return -eFAULT
+	}
+	ids := p.read(numbers, count*8)
+	out := make([]byte, count)
+	seen := make([]byte, mapSize)
+	for i := range out {
+		file, errno := p.apfsObject(name, le.Uint64(ids[i*8:]))
+		switch {
+		case errno != 0:
+			out[i] = byte(-errno)
+		case p.uid != 0:
+			out[i] = byte(-p.accessFor(file, mode, false))
+		}
+		if errno != 0 || out[i] != 0 || mapSize == 0 {
+			continue
+		}
+		// The folders the file is in, but the volume's root, are marked in the map as passed.
+		top := p.volumeAt(name).mount
+		for dir := path.Dir(file); dir != "/" && dir != top && dir != "."; dir = path.Dir(dir) {
+			_, info, errno := p.describePath("fsctl", dir, false)
+			if errno != 0 || info.ino == rootInode {
+				break
+			}
+			bit := info.ino % (mapSize * 8)
+			seen[bit/8] |= 1 << (bit % 8)
+		}
+	}
+	if !p.writes(answers, out) || mapSize != 0 && !p.writes(bitmap, seen) {
+		return -eFAULT
+	}
+	return 0
+}
+
+// apfsObject is the path of the file a number names on the volume a path is on: not its root,
+// which APFS's requests by number do not take, nor a file of another volume of its group.
+// ENOENT if there is none.
+// limit(diverge): a file is found by its number only once this machine has seen it (as /.vol and openbyid find it); one not yet seen is said to be none.
+func (p *Process) apfsObject(name string, number uint64) (string, int64) {
+	v := p.volumeAt(name)
+	if number < 3 {
+		return "", -eNOENT
+	}
+	found, errno := p.objectByID(v.fsid, number, true)
+	if errno != 0 || p.volumeAt(found).mount != v.mount {
+		return "", -eNOENT
+	}
+	return found, 0
 }

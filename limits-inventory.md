@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 901 sites across 149 files |
-| Structured `// limit(...)` annotations | 453 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 903 sites across 149 files |
+| Structured `// limit(...)` annotations | 455 |
 | Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -70,7 +70,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/acls.go`](emulator/acls.go) | 3 | unimplemented |
 | [`emulator/aio.go`](emulator/aio.go) | 2 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
-| [`emulator/apfsctl.go`](emulator/apfsctl.go) | 6 | unimplemented |
+| [`emulator/apfsctl.go`](emulator/apfsctl.go) | 8 | unimplemented |
 | [`emulator/attrs.go`](emulator/attrs.go) | 1 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
@@ -256,10 +256,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/apfsctl.go</code> (6)</summary>
+<summary><code>emulator/apfsctl.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.apfsBulkAccess` | `unimplemented` | fsctl 'J' 13 of what is not an APFS volume of a Mac's, or with options |
+| `Process.apfsBulkAccess` | `unimplemented` | fsctl 'J' 13 with a map of %d bytes at %#x and mode %#x, which were not measured |
 | `Process.apfsControl` | `unimplemented` | fsctl %#x for unmeasured APFS arguments or volume |
 | `Process.apfsReadStats` | `unimplemented` | ffsctl APFS statistics of a moved or unlinked object |
 | `Process.apfsReadStats` | `unimplemented` | fsctl APFS directory statistics outside the home or a mount |
@@ -2321,6 +2323,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS internal flags report resource forks, Finder info, fast promotion and directory statistics. Other on-disk flags and the history of hard links across statistics roots are not reproduced. |
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | On-demand APFS directory statistics use host block allocation, which may differ from APFS on other filesystems. |
+| `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | a file is found by its number only once this machine has seen it (as /.vol and openbyid find it); one not yet seen is said to be none. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | APFS volume timestamps use file timestamps. The restore image's volume times are not yet exposed. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | image directory sizes count only entries visible to the guest. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
@@ -2534,6 +2537,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS thresholds use the levels read on a Mac's system and data volumes. iOS volume status assumes the same thresholds. Setter ordering follows APFS and was not changed on the host. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS's get-dev-by-role entitlement and the device path for a volume group are from the release kernelcache. Only the refusal was measured natively. |
+| `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | an address of a map with no size, a map over 16 MiB, or a mode with bits above the low three, stops; a user's answers to write a file of another's were measured only on a disk image, which ignores owners; not measured on iOS. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | the container statistics options refused on macOS have not been measured on iOS. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |

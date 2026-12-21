@@ -556,6 +556,8 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		p.unimplemented(fmt.Sprintf("APFS snapshot metadata for %s (selector %d)", path, selector), a)
 		return -eNOSYS
+	case fsctlBulkAccess:
+		return p.apfsBulkAccess(kind, path, data, options, a)
 	case fsctlUnknownX2:
 		// A request in no source, which mds makes of each volume it indexes (a count, and two
 		// addresses, of 48 bytes), and then asks the same of APFS's 'J' 13 (see fsctlBulkAccess)

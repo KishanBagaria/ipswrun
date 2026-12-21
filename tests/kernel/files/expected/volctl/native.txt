@@ -1,5 +1,29 @@
 root: 'X' 2 of /: -1 errno 25
 root: 'X' 2 of /System/Volumes/Data: -1 errno 25
 root: 'X' 2 of /System/Volumes/Preboot: -1 errno 25
+root: 'J' 13 of /, number 0, as mds asks, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /, the root, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /System/Volumes/Data, number 0, as mds asks, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /System/Volumes/Data, the root, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /System/Volumes/Preboot, number 0, as mds asks, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /System/Volumes/Preboot, the root, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /, none of them, mode 4, 0 of it: 0 errno 0, says -1
+root: 'J' 13 of /, too many, mode 4, 1025 of it: -1 errno 22, says -1
+root: 'J' 13 of /System/Volumes/Data, a number of no file, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /, a file of the data volume, mode 4, 1 of it: 0 errno 0, says 2
+root: 'J' 13 of /, /bin/ls, mode 1, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of /System/Volumes/Data, the file made, mode 4, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of /System/Volumes/Data, the file made, mode 1, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of it, the file made, by its own path, mode 0, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of /System/Volumes/Data, /private/etc/hosts, mode 4, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of /System/Volumes/Data, /private/etc/sudoers, mode 4, 1 of it: 0 errno 0, says 0
+root: 'J' 13 of /System/Volumes/Data, /private/var/root, mode 4, 1 of it: 0 errno 0, says 0
 user: 'X' 2 of /: -1 errno 25
 user: 'X' 2 of /System/Volumes/Data: -1 errno 25
+user: 'J' 13 of /, number 0, as mds asks, mode 4, 1 of it: 0 errno 0, says 2
+user: 'J' 13 of /System/Volumes/Data, the file made, mode 4, 1 of it: 0 errno 0, says 13
+user: 'J' 13 of /System/Volumes/Data, the file made, mode 1, 1 of it: 0 errno 0, says 13
+user: 'J' 13 of it, the file made, by its own path, mode 0, 1 of it: -1 errno 13, says -1
+user: 'J' 13 of /System/Volumes/Data, /private/etc/hosts, mode 4, 1 of it: 0 errno 0, says 0
+user: 'J' 13 of /System/Volumes/Data, /private/etc/sudoers, mode 4, 1 of it: 0 errno 0, says 13
+user: 'J' 13 of /System/Volumes/Data, /private/var/root, mode 4, 1 of it: 0 errno 0, says 13

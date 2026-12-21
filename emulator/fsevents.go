@@ -783,7 +783,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 			cmd, dataArg = a[2], a[3]
 		}
 		switch cmd {
-		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts, fsctlMountTime, fsctlUnmountTime:
+		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts, fsctlMountTime, fsctlUnmountTime, fsctlBulkAccess:
 			return nil // volume queries and the package table change no files
 		case fsctlMarkPurgeable, 0xc004682f: // HFSIOC_SET_HOTFILE_STATE
 			return nil // no events observed on macOS
