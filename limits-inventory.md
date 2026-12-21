@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 907 sites across 150 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 908 sites across 150 files |
 | Structured `// limit(...)` annotations | 463 |
 | Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -189,7 +189,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 15 | unimplemented |
-| [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
+| [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
@@ -1965,11 +1965,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/searchfs.go</code> (2)</summary>
+<summary><code>emulator/searchfs.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysSearchfs` | `unimplemented` | searchfs options %#x, script code %d, criteria %#x %#x %#x, attributes %#x |
+| `sysSearchfs` | `unimplemented` | searchfs attributes %#x |
+| `sysSearchfs` | `unimplemented` | searchfs options %#x, script code %#x, criteria %#x %#x %#x, attributes %#x |
 | `volumeSearch.walk` | `unimplemented` | searchfs cursor depth |
 
 </details>
@@ -2423,7 +2424,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
 | `diverge` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | of a data volume filled before its files' marks were kept, a path's mark is what the release's template has at that path, whatever the file there now is. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
-| `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
+| `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions (file numbers, with the volume's last object given twice when it matches). Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/sockets.go`](emulator/sockets.go) | the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same. |

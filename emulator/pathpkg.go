@@ -46,14 +46,22 @@ func (exts packageExtensions) component(path []byte) int {
 		if len(name) == 0 {
 			continue
 		}
-		if len(name) > 3 && name[0] != '.' {
-			if dot := bytes.LastIndexByte(name, '.'); dot >= 0 && exts.contains(name[dot+1:]) {
-				return index
-			}
+		if exts.isPackage(name) {
+			return index
 		}
 		index++
 	}
 	return -1
+}
+
+// isPackage is is_package_name: a name of more than three bytes, not beginning with a dot, whose
+// last extension is in the table.
+func (exts packageExtensions) isPackage(name []byte) bool {
+	if len(name) <= 3 || name[0] == '.' {
+		return false
+	}
+	dot := bytes.LastIndexByte(name, '.')
+	return dot >= 0 && exts.contains(name[dot+1:])
 }
 
 // strncasecmp folds ASCII bytes, not Unicode code points.

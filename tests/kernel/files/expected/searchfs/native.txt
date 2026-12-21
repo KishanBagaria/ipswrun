@@ -18,3 +18,34 @@ negative: -1 22 count -1 layer 9
 outside: -1 22 count -1 layer 9
 short second name: -1 22 count -1 layer 9
 name: -1 35 count 1 layer 0 name 1 match 1
+by id: 0 0 count some: plain folder folder/inner .dotfile invisible invisible/child System System/a System/a/b last
+by id, files: 0 0 count some: plain folder/inner .dotfile invisible/child System/a/b last
+by id, folders: 0 0 count some: folder invisible System System/a
+by id, neither: 0 0 count 0:
+by id, negated: 0 0 count 0:
+by id, partial names: 0 0 count some: plain folder folder/inner .dotfile invisible invisible/child System System/a System/a/b last
+by id, not invisible: 0 0 count some: plain folder folder/inner .dotfile System System/a System/a/b last
+by id, not System: 0 0 count some: plain folder folder/inner .dotfile invisible invisible/child System last
+by id, volume attributes: 0 0 count some: plain folder folder/inner .dotfile invisible invisible/child System System/a System/a/b last
+by id, mds's attributes: -1 22 count 0:
+by id, mds's attributes, negated: -1 22 count 0:
+by id, unreturnable 0: -1 22 count 0:
+by id, unreturnable 0, negated: 0 0 count 0:
+by id, unreturnable 0, neither: 0 0 count 0:
+by id, unreturnable 1: -1 22 count 0:
+by id, unreturnable 1, negated: -1 22 count 0:
+by id, unreturnable 1, neither: -1 22 count 0:
+by id, unreturnable 2: -1 22 count 0:
+by id, unreturnable 2, negated: -1 22 count 0:
+by id, unreturnable 2, neither: -1 22 count 0:
+by id, unreturnable 3: -1 22 count 0:
+by id, unreturnable 3, negated: -1 22 count 0:
+by id, unreturnable 3, neither: -1 22 count 0:
+by id, unreturnable 4: -1 22 count 0:
+by id, unreturnable 4, negated: -1 22 count 0:
+by id, unreturnable 4, neither: -1 22 count 0:
+by id, empty first block: -1 22 count 0:
+by id, empty second block: -1 22 count 0:
+by id, long second block: 0 0 count some: plain folder folder/inner .dotfile invisible invisible/child System System/a System/a/b last
+common attributes: same 1
+file attributes: same 1

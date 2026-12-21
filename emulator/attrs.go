@@ -361,7 +361,8 @@ func attrFinderInfo(c *attrContext) []byte {
 	if c.p.m == nil {
 		return nil
 	}
-	_, id, errno := c.p.changeableMeta(c.path, true)
+	// A link asked of without being followed has its own.
+	_, id, errno := c.p.changeableMeta(c.path, c.mode&syscall.S_IFMT != syscall.S_IFLNK)
 	if errno != 0 {
 		return nil
 	}
