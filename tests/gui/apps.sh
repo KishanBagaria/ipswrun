@@ -20,7 +20,8 @@
 # is on the data volume (TextEdit's document, Terminal's file, Finder's folder); a process that
 # ended by a signal is named. The pictures are the rest: look at them. Places on the display are
 # fractions of a 1920x1080 one. Seen on 26B131: Calculator does its sum (12+30=42), Finder opens
-# a folder and makes and names one, System Settings shows its panes, Terminal runs a command
+# a folder and makes and names one, System Settings shows its panes and finds Keyboard's
+# settings by a word typed in its search field, Terminal runs a command
 # and shows what it says, and TextEdit saves what was typed under the name typed in its save
 # panel; what System Settings does not do yet is in limits.md (Desktop and apps).
 set -uo pipefail
@@ -136,8 +137,9 @@ for app in "${apps[@]}"; do
 +75 shot 3-quit"
 		;;
 	settings)
-		# Panes chosen in the sidebar (its search finds nothing: limits.md), then General's About.
-		name='System Settings' then=quit length=80
+		# Panes chosen in the sidebar, then General's About, then a word typed in the sidebar's
+		# search field (command-F), whose results are the panes' settings that match it.
+		name='System Settings' then=quit length=92
 		steps="$(open_app 'System Settings')
 +35 shot 1-opened
 +36 move 0.352 0.561
@@ -151,8 +153,11 @@ for app in "${apps[@]}"; do
 +60 move 0.470 0.425
 +60.5 click
 +68 shot 4-about
-+69 cmd q
-+78 shot 5-quit"
++69 cmd f
++71 type keyboard
++80 shot 5-search
++81 cmd q
++90 shot 6-quit"
 		;;
 	safari)
 		# Opened from its place in the Dock, the second, and given a page of the network to show.
@@ -261,6 +266,13 @@ for app in "${apps[@]}"; do
 		;;
 	finder)
 		[ -d "$volume/Users/demo/Documents/Made in Finder" ] || fail "no folder ~/Documents/Made in Finder"
+		;;
+	settings)
+		# What the search finds is what systemsettingsagent has given corespotlightd of the
+		# panes' App Intents extensions, which runningboardd starts for it, Keyboard's among them
+		# (corespotlightd writes its index out later, so the index is not what is looked at).
+		grep -a -q -E '"path": "[^"]*/KeyboardSettingsIntents"' "$dir/run.json" ||
+			fail "Keyboard's App Intents extension did not run for systemsettingsagent"
 		;;
 	esac
 	ls "$dir"/*.png >/dev/null 2>&1 || fail "no pictures"

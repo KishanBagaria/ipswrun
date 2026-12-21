@@ -207,7 +207,7 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 | Preview, Safari | Require `com.apple.ContainerMigrationService`. |
 | App Store | Connection failure. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
-| System Settings, Spotlight | Search finds no pane. On a Mac it is a CoreSpotlight query to `corespotlightd` (`com.apple.spotlight.SearchAgent`, without `mds`'s results) of the items System Settings gives `corespotlightd` itself (measured from a macOS 27.3 log); here `corespotlightd` is not started on demand; started, it finds no index and no `com.apple.spotlightknowledged`. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
+| System Settings, Spotlight | Search does not find the settings of panes whose App Intents extensions are widget extensions (Wallpaper, Sound, Bluetooth, Date & Time, Battery, Control Center, Notifications, Mouse, Trackpad, Time Machine and AirDrop among them): `systemsettingsagent` reaches those through `chronod` (`com.apple.chronoservices`), which `desktop.services` leaves out, as with it runningboardd soon asks launchd (routine 1010) for an instance of a widget (Journal's) by the UUID of an instance that still runs, which was not measured and stops the run. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
 
 ## Out of reach under the current rules
 

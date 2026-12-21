@@ -85,3 +85,11 @@ usernotifications.listener
 systemstatus
 backlightd
 wallpaper*
+# System Settings' search: its agent, at the login, asks linkd for the App Intents entities of
+# the panes' extensions (each started for it by runningboardd) and gives them to corespotlightd,
+# whose index Settings' search field asks. systemsettingsagent is the agent's label (it is run
+# at load and has no Mach service).
+systemsettingsagent
+linkd.*
+spotlight.IndexAgent
+spotlight.SearchAgent
