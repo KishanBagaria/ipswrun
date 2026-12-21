@@ -1969,7 +1969,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysSearchfs` | `unimplemented` | searchfs options or attributes |
+| `sysSearchfs` | `unimplemented` | searchfs options %#x, script code %d, criteria %#x %#x %#x, attributes %#x |
 | `volumeSearch.walk` | `unimplemented` | searchfs cursor depth |
 
 </details>
@@ -3025,5 +3025,5 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | List | Outcome | Command | Why |
 | --- | --- | --- | --- |
 | `everyday` | `differs` | `diskutil list 2>&1 \| head -1 \| wc -l` | diskutil list exits 0 with no output: it asks storagekitd, which the run does not start. Started on VirtualMac2,1 with --restore-disk and --identity, storagekitd waits for the platform expert (the service root) to be quiet, and times out: the kernel holds it busy from StartIOKitMatching until kernelmanagerd says it is ready (IOService::iokitDaemonLaunched), and kernelmanagerd is not started. Started too, kernelmanagerd checks in, and the busy count passes to IOUserResources' match of IOUserDockChannelSerial, which waits for its DriverKit program to check in, and gives up only after 120 s (kIOUserServerCheckInTimeoutSecs, source-only); the run stops when kernelmanagerd has launchd start the dext, as no DriverKit program runs here. On a Mac the dext runs (a _driverkit process, macOS 27.3) and the expert is quiet |
-| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, into which the run imports nothing (limits.md, Spotlight); a Mac answers with TextEdit once its index is built, and with nothing just after it starts |
+| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind answers from the index mds keeps, in which the run has nothing (limits.md, Spotlight); a Mac answers with TextEdit once its index is built, and with nothing just after it starts |
 

@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"path"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func sysSearchfs(p *Process, a []uint64) int64 {
 		case options&^0x8000000f != 0, uint32(a[3]) != 0,
 			criteria&^1 != 0, le.Uint64(b[88:]) != 0, le.Uint64(b[96:]) != 0,
 			want[0]&^1 != 0, want[1]|want[2]|want[3]|want[4] != 0:
-			p.unimplemented("searchfs options or attributes", a)
+			p.unimplemented(fmt.Sprintf("searchfs options %#x, script code %d, criteria %#x %#x %#x, attributes %#x", options, uint32(a[3]), criteria, le.Uint64(b[88:]), le.Uint64(b[96:]), want), a)
 			return -eNOSYS
 		default:
 			s := volumeSearch{
