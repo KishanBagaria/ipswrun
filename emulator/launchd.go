@@ -1075,7 +1075,15 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				}
 			}
 			path := request.string("path")
-			if request.uint("type") != 5 || host == nil || path == "" || service == nil || len(request.keys) != 4 || len(overlay.keys) != 2 ||
+			// A PlugInKit extension (NSExtension, its host connecting to its
+			// apple-extension-service) is submitted with RunningBoard {Managed: true} beside
+			// its service, as runningboardd submits corespotlightd's.
+			// limit(unmeasured): what launchd makes of an extension's RunningBoard {Managed: true} is not known; its job is said of as an ExtensionKit one's, as routine 712 says natively of two PlugInKit extensions running (macOS 27.3)
+			keys := 2
+			if rb, _ := overlay.valueOrNil("RunningBoard").(*xpcDictionary); len(rb.keysOrNone()) == 1 && rb.valueOrNil("Managed") == true {
+				keys = 3
+			}
+			if request.uint("type") != 5 || host == nil || path == "" || service == nil || len(request.keys) != 4 || len(overlay.keys) != keys ||
 				overlay.string("CFBundlePackageType") != "XPC!" || m.cfg.Extension == nil {
 				p.unimplemented(fmt.Sprintf("launchd 1007 (an extension submitted) with %v: only a bundle's service for a process that runs was read", request), nil)
 				return false

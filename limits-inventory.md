@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 905 sites across 149 files |
-| Structured `// limit(...)` annotations | 456 |
+| Structured `// limit(...)` annotations | 458 |
 | Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2572,6 +2572,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | which endpoints' ports launchd gives the manager of an extension whose service names none it manages is not known (no probe may manage jobs); all are given |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | SIOCSIFNETSIGNATURE's errors are from xnu's source (ifnet_set_netsignature) and were not measured |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | an interface a driver allocates by ifnet_allocate_extended is taken to have IFXF_ALLOC_KPI and IFXF_INBAND_WAKE_PKT_TAGGING, from xnu's source; the measured VM's en0 is a native Skywalk interface, which has only the second |
 | `unmeasured` | [`emulator/cardnet.go`](emulator/cardnet.go) | every event told of the card's interface is taken to count its generation up; the VM's en0 says 18 after boot, which was not reproduced |
@@ -2664,6 +2665,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the port an agent is given for a name no plist has is taken to have a queue of two, as a program's has |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd makes of an extension's RunningBoard {Managed: true} is not known; its job is said of as an ExtensionKit one's, as routine 712 says natively of two PlugInKit extensions running (macOS 27.3) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of an instance of an application's own service bundle was measured of Metal's compiler service's alone, and is said so of every bundle's |

@@ -2751,7 +2751,10 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		// more, for their views, that the manager is not given).
 		unmanaged := slices.ContainsFunc(managed, func(name string) bool { return !slices.Contains(subs, name) })
 		job.ext.managed = managed
-		if unmanaged || len(managed) == 0 || len(job.ProgramArguments) == 0 || !is("ServiceType", "Application") || !is("_ManagedBy", "com.apple.runningboard") {
+		// A PlugInKit extension's service names none it manages (_ManagedBy_Services): the
+		// manager is given each endpoint's port (see extensionAttrs).
+		// limit(unmeasured): which endpoints' ports launchd gives the manager of an extension whose service names none it manages is not known (no probe may manage jobs); all are given
+		if unmanaged || len(job.ProgramArguments) == 0 || !is("ServiceType", "Application") || !is("_ManagedBy", "com.apple.runningboard") {
 			return nil, fmt.Sprintf("a service managed for %v, with the endpoints %v", managed, subs), nil
 		}
 		// The priority: the build's jetsam properties' for the extension point, or 30.

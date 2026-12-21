@@ -458,6 +458,12 @@ func TestLaunchdExtensionJobs(t *testing.T) {
 	if len(p.m.extensions) != 1 {
 		t.Fatalf("an extension submitted twice is %d jobs", len(p.m.extensions))
 	}
+	// A PlugInKit extension's submission has RunningBoard {Managed: true} beside its service.
+	plugin := submit()
+	plugin.values["overlay"].(*xpcDictionary).set("RunningBoard", (&xpcDictionary{}).set("Managed", true))
+	if !send(routineJobSubmitExt, plugin) || len(p.m.extensions) != 1 {
+		t.Fatalf("a PlugInKit extension's submission is not the job: %d jobs", len(p.m.extensions))
+	}
 	var job *extensionJob
 	for _, e := range p.m.extensions {
 		job = e
