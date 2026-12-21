@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "the assets' folder: 01, class A\nwhat is not there in it: 00, class A\nthe older assets' folder, of the same mark: 01, class A\nApple's folder, of an empty mark: 01, the system's class\nwhat is not there in it: 00, the system's class\nthe updates' folder: 01, class B\nthe analytics' folder: 01, class C\nthe updates' folder again: 01, class B\n",
+  "version": "26.6.2"
+}

@@ -3,6 +3,7 @@ package emulator
 import (
 	"bufio"
 	"cmp"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"os"
@@ -227,10 +228,17 @@ func (m *Machine) materialize(mt *mounted, rel string) {
 // put in its place is its own.
 type kept struct {
 	Owner
-	mode  uint16
-	flags uint32
-	said  bool
-	ino   uint64
+	mode   uint16
+	flags  uint32
+	said   bool
+	ino    uint64
+	mark   string // the class of storage it is marked with, if marked (see sandboxStorageClass)
+	marked bool
+}
+
+// worthKeeping says whether the record has anything to say of a file that the host's does not.
+func (k kept) worthKeeping(user Owner) bool {
+	return k.said || k.flags != 0 || k.marked || k.Owner != user
 }
 
 // ownerLine, deferredLine, and materializedLine start record lines for template metadata;
@@ -257,7 +265,7 @@ func (m *Machine) inherit(mt *mounted, rel string, inode *Inode) {
 	if err != nil {
 		failed("looking at", err)
 	}
-	k := kept{Owner: Owner{inode.UID, inode.GID}, mode: inode.Mode & 0o7777, flags: inode.Flags}
+	k := kept{Owner: Owner{inode.UID, inode.GID}, mode: inode.Mode & 0o7777, flags: inode.Flags, mark: inode.Mark, marked: inode.Marked}
 	if fi.Mode()&os.ModeSymlink == 0 {
 		host := os.FileMode(k.mode&0o777) | 0o600
 		if fi.IsDir() {
@@ -274,7 +282,7 @@ func (m *Machine) inherit(mt *mounted, rel string, inode *Inode) {
 	}
 	k.ino = uint64(st.Ino)
 	m.keep(hostFileOf(&st), k)
-	if mt.record != nil && (k.said || k.flags != 0 || k.Owner != (Owner{m.user.uid, m.user.gid})) {
+	if mt.record != nil && k.worthKeeping(Owner{m.user.uid, m.user.gid}) {
 		mt.writeOwner(rel, k)
 	}
 }
@@ -284,6 +292,9 @@ func (m *Machine) keep(id hostFile, k kept) {
 	m.own(id, k.Owner)
 	if k.flags != 0 {
 		m.flags[id] = k.flags
+	}
+	if k.marked {
+		m.mark(id, k.mark)
 	}
 	if k.said {
 		m.said[id] = k.mode
@@ -304,7 +315,7 @@ func (m *Machine) claim(mt *mounted) {
 			delete(mt.kept, rel)
 			continue
 		}
-		if k.said || k.flags != 0 || k.Owner != (Owner{m.user.uid, m.user.gid}) {
+		if k.worthKeeping(Owner{m.user.uid, m.user.gid}) {
 			m.keep(hostFileOf(&st), k)
 		} else if st.Nlink <= 1 || st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 			// Keep hard-link names available for a later flag change.
@@ -334,8 +345,11 @@ func (mt *mounted) ownerText(rel string, k kept) string {
 	}
 	// Older records have just the octal mode or "-". Keep the inode
 	// column stable for copy-up, data clones and snapshot relocation.
-	if k.flags != 0 || strings.ContainsAny(rel, "\r\n") {
+	if k.flags != 0 || k.marked || strings.ContainsAny(rel, "\r\n") {
 		said += ":" + strconv.FormatUint(uint64(k.flags), 16)
+		if k.marked { // m and the class in hex, which may be empty
+			said += ":m" + hex.EncodeToString([]byte(k.mark))
+		}
 		rel = strconv.Quote(rel)
 	}
 	return strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(k.UID), 10), strconv.FormatUint(uint64(k.GID), 10), said, strconv.FormatUint(k.ino, 10), rel}, "\t")
@@ -386,6 +400,9 @@ func (mt *mounted) compact() error {
 func (m *Machine) recordOwner(t target, id hostFile) {
 	k := kept{Owner: m.owned(id), ino: id.ino, flags: m.flags[id]}
 	k.mode, k.said = m.said[id]
+	if mark, marked := m.xattrs[id][rootlessAttribute]; marked {
+		k.mark, k.marked = string(mark), true
+	}
 	// A descriptor may have outlived a rename. Try its current name
 	// when the original path no longer names the same host inode.
 	for _, candidate := range []target{t, {path: m.seen[fileID{volumeOf(t.path).dev, id.ino & 0xffffffff}]}} {
@@ -620,12 +637,21 @@ func (mt *mounted) scanRecord(f *os.File) {
 				k := kept{Owner: Owner{uint32(uid), uint32(gid)}, ino: ino}
 				modeText, flags, encoded := strings.Cut(fields[4], ":")
 				if encoded {
+					flags, mark, marked := strings.Cut(flags, ":")
 					bits, err := strconv.ParseUint(flags, 16, 32)
 					rel, pathErr := strconv.Unquote(fields[6])
-					if err != nil || pathErr != nil {
+					var class []byte
+					var markErr error
+					if marked {
+						if !strings.HasPrefix(mark, "m") {
+							continue
+						}
+						class, markErr = hex.DecodeString(mark[1:])
+					}
+					if err != nil || pathErr != nil || markErr != nil {
 						continue
 					}
-					k.flags = uint32(bits)
+					k.flags, k.mark, k.marked = uint32(bits), string(class), marked
 					fields[6] = rel
 				}
 				if modeText != "-" {

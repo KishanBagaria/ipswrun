@@ -688,6 +688,26 @@ func (m *Image) Open(vol, path string) (*File, error) {
 	return entry.File, err
 }
 
+// ErrNoXattrs says the extended attributes of an image's files are not read: an OTA's.
+var ErrNoXattrs = errors.New("the extended attributes of an OTA's files are not read")
+
+// Xattr is the value of the extended attribute name of what path is in vol, and whether it has
+// one; nothing there has none. Of an OTA it is ErrNoXattrs.
+func (m *Image) Xattr(vol, path, name string) ([]byte, bool, error) {
+	if m.isOTA() {
+		return nil, false, ErrNoXattrs
+	}
+	v, err := m.volume(vol)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s:%s: %w", vol, path, err)
+	}
+	entry, err := v.lookup(path)
+	if err != nil || entry.ID == 0 {
+		return nil, false, err
+	}
+	return v.Xattr(entry.ID, name)
+}
+
 // ReadDir returns the sorted entry names of a directory in vol, or nil when path is not a directory.
 func (m *Image) ReadDir(vol, path string) ([]string, error) {
 	if m.isOTA() {

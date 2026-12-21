@@ -508,6 +508,7 @@ npx	tests/kernel/sockets	macos,ios
 otherarch	tests/kernel/proc	macos
 protectedvolume	tests/kernel/system	macos
 tokenclass	tests/kernel/system	macos
+tokenrestricted	tests/kernel/system	macos
 localopts	tests/kernel/sockets	macos,ios
 localwait	tests/kernel/sockets	macos,ios
 lowportroot	tests/kernel/sockets	macos	--root
@@ -594,6 +595,7 @@ psetpriv	tests/kernel/mach	macos,ios
 dirbirth	tests/kernel/files	macos,ios
 volrename	tests/kernel/files	macos	--root
 mounttime	tests/kernel/files	macos
+staticcontent	tests/kernel/files	macos
 dirstats	tests/kernel/files	macos,ios
 nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 nstatowner	tests/kernel/sockets	macos,ios	--root -- --isolated-guest

@@ -32,4 +32,4 @@ require (
 	github.com/vbauerster/mpb/v7 v7.5.3 // indirect
 )
 
-replace github.com/blacktop/go-apfs => github.com/KishanBagaria/go-apfs v1.0.34-0.20261209175824-6e2deda05a05
+replace github.com/blacktop/go-apfs => github.com/KishanBagaria/go-apfs v1.0.34-0.20261221090059-9bab64cd3070

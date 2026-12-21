@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "the assets' folder: 01, class A\nwhat is not there in it: 00, class A\nthe older assets' folder, of the same mark: 01, class A\nApple's folder, of an empty mark: 01, the system's class\nwhat is not there in it: 00, the system's class\nthe updates' folder: 01, class B\nthe analytics' folder: 01, class C\nthe updates' folder again: 01, class B\n",
+  "version": "15.6.1"
+}

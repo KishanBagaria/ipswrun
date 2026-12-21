@@ -1,0 +1,12 @@
+file rw                      arg 1: r=0 errno=0
+file rw                      arg 0: r=0 errno=0
+file rw                      arg 5: r=0 errno=0
+file ro                      arg 1: r=0 errno=0
+file wo                      arg 1: r=0 errno=0
+dir                          arg 1: r=0 errno=0
+pipe                         arg 1: r=-1 errno=9
+/dev/null                    arg 1: r=-1 errno=19
+system file ro               arg 1: r=-1 errno=9
+bad fd                       arg 1: r=-1 errno=9
+0444 file ro                 arg 1: r=-1 errno=9
+rw fd after chmod 0444       arg 1: r=-1 errno=9

@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 111 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 885 sites across 148 files |
-| Structured `// limit(...)` annotations | 433 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 888 sites across 148 files |
+| Structured `// limit(...)` annotations | 434 |
 | Source-comment epistemic caveats | 178 (76 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -97,7 +97,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/disknodes.go`](emulator/disknodes.go) | 3 | stopKind, unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
@@ -186,7 +186,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
-| [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | 15 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
@@ -675,7 +675,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (17)</summary>
+<summary><code>emulator/files.go</code> (18)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -685,6 +685,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.fcntlCaching` | `unimplemented` | syncing a symlink whose original vnode cannot be opened |
 | `Process.fcntlCaching` | `unimplemented` | syncing a symlink without a backing directory |
 | `Process.fcntlMeasured` | `unimplemented` | F_CHECK_LV on a character device other than /dev/null |
+| `Process.fcntlMeasured` | `unimplemented` | F_SETSTATICCONTENT of what was not measured: <path> |
 | `Process.fcntlMeasured` | `unimplemented` | fcntl request %d |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
 | `Process.openLocked` | `unimplemented` | O_TRUNC with a lock on an unmeasured device or synthetic file |
@@ -1904,10 +1905,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/sandboxext.go</code> (13)</summary>
+<summary><code>emulator/sandboxext.go</code> (15)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.classNumber` | `unimplemented` | a sandbox extension for a file whose storage class is not known (more classes met than were seen numbered): <whole> |
+| `Process.markedClass` | `unimplemented` | a sandbox extension for a restricted file marked with no class of storage, nor any folder above it: <whole> |
 | `Process.sandboxConsume` | `unimplemented` | a sandbox extension taken with a length between 1<<26 and 1<<27 |
 | `Process.sandboxInspect` | `unimplemented` | Sandbox 16 subsystem 1 inspect by root or entitled caller |
 | `Process.sandboxInspect` | `unimplemented` | Sandbox 16 subsystem 4 container paths inspect |
@@ -2376,6 +2379,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/protection.go`](emulator/protection.go) | the machine's boot is the host's, before the runs that went before and the data volume's making, so a last unmount after the volume's mount is said as the mount's time; a Mac's is always before it. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
+| `diverge` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | of a data volume filled before its files' marks were kept, a path's mark is what the release's template has at that path, whatever the file there now is. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |

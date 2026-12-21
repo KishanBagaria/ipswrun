@@ -238,18 +238,73 @@ func (p *Process) storageClass(whole, of string, a []uint64) (int, bool) {
 	case name == "":
 		return 1, true
 	}
+	return p.classNumber(name, whole, a)
+}
+
+// classNumber is the number a token says of a class of storage: the kernel numbers each as it
+// first meets it, and so does this.
+func (p *Process) classNumber(name, whole string, a []uint64) (int, bool) {
+	m := p.m
 	if m.classNumbers == nil {
 		m.classNumbers = map[string]int{}
 	}
 	n, met := m.classNumbers[name]
 	if !met {
 		if n = firstClassNumber + len(m.classNumbers); n > 0xff {
-			return stop("more classes met than were seen numbered")
+			p.unimplemented("a sandbox extension for a file whose storage class is not known (more classes met than were seen numbered): "+whole, a)
+			return 0, false
 		}
 		m.classNumbers[name] = n
 		p.note("  the storage class %s is numbered %#x", name, n)
 	}
 	return n, true
+}
+
+// markedClass is the class of storage a restricted file of the data volume is of: that which it,
+// or the nearest folder above it, is marked with (com.apple.rootless), and 03 of an empty mark,
+// as of the system volume. As measured (macOS 27.2.1, VirtualMac2,1, the protection on):
+// /System/Library/AssetsV2, marked MobileAsset, and its unmarked folders and files are of one
+// class (3a there), its downloadDir, marked MobileAssetDownload, and what is in it of another
+// (3b), and /Library/Apple, marked with nothing, 03. A file with no mark above it stops.
+//
+// limit(diverge): of a data volume filled before its files' marks were kept, a path's mark is what the release's template has at that path, whatever the file there now is.
+func (p *Process) markedClass(whole string, a []uint64) (int, bool) {
+	for at := whole; ; at = pathpkg.Dir(at) {
+		mark, marked := []byte(nil), false
+		if _, id, errno := p.changeableMeta(at, false); errno == 0 {
+			mark, marked = p.m.xattrs[id][rootlessAttribute]
+		}
+		if !marked {
+			mark, marked = p.templateMark(at)
+		}
+		switch {
+		case marked && len(mark) == 0:
+			return systemClassNumber, true
+		case marked:
+			return p.classNumber(string(mark), whole, a)
+		case at == "/" || at == ".":
+			p.unimplemented("a sandbox extension for a restricted file marked with no class of storage, nor any folder above it: "+whole, a)
+			return 0, false
+		}
+	}
+}
+
+// templateMark is the class of storage the release's template of the data volume marks a path
+// with, if it marks it.
+func (p *Process) templateMark(path string) ([]byte, bool) {
+	for i := range p.mounts {
+		mt := &p.mounts[i]
+		if mt.template == nil || !under(path, mt.guest) {
+			continue
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(path, mt.guest), "/")
+		entry, err := mt.template(rel)
+		if err != nil || entry.Inode == nil || !entry.Inode.Marked {
+			return nil, false
+		}
+		return []byte(entry.Inode.Mark), true
+	}
+	return nil, false
 }
 
 // toProcess are the flags of a token for a process by its pid and version (an audit token's,
@@ -513,7 +568,11 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		p.write(buffer, str(token))
 		return 0
 	}
-	flagged := info.flags != 0 && there == "01" // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
+	// A file of the data volume that the system's protection restricts (SF_RESTRICTED), and is
+	// flagged with nothing else, is of the class it, or the nearest folder above it, is marked
+	// with (see markedClass).
+	restricted := info.flags == flagRestricted && t.root != nil && t.dataOn != 0
+	flagged := info.flags != 0 && there == "01" && !restricted // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
 	// The data volume's root is no folder of the guest's, and its token is as the folders' of the
 	// volume with the flag, but for its number: the root's own (2), and not the marked one stat
 	// says (dataRootInode), as measured (macOS 27.2) of the root however it is written and of a
@@ -537,6 +596,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	case unclassed:
 	case flagged:
 		number = noUnlinkClass
+	case restricted:
+		number, numbered = p.markedClass(whole, a)
 	default:
 		number, numbered = p.storageClass(whole, of, a)
 	}

@@ -305,6 +305,9 @@ type Inode struct {
 	UID, GID uint32
 	Flags    uint32   // those it carries beside its mode (st_flags)
 	Times    [4]int64 // when it was last read, written, changed and made, in nanoseconds since 1970; none if not known
+	// Mark is the class of storage it is marked with (the attribute com.apple.rootless), if Marked.
+	Mark   string
+	Marked bool
 }
 
 // Config describes the machine the guests run on.

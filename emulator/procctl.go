@@ -621,6 +621,7 @@ func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 			return -eNOSYS
 		}
 		p.m.mark(id, name)
+		p.m.recordFlags(p.fds[fd].base().path, id) // a kept data volume keeps it for the next run
 		return 0
 	}
 	switch has, ok := p.m.xattrs[id][rootlessAttribute]; {

@@ -5471,7 +5471,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.setClass(f, uint64(uint32(arg)), a)
 	case 76: // F_SINGLE_WRITER
 		return p.singleWriter(f, uint64(int64(int32(arg))), a)
-	case 95, 96, 98, 101:
+	case 68, 95, 96, 98, 101:
 		return p.fcntlMeasured(f, cmd, arg, a)
 	case 84: // F_RECYCLE: not permitted, whatever is open and whatever is asked, as measured as a user and as root
 		if p.hasEntitlementAny("com.apple.private.vfs.dataless-manipulation", "com.apple.private.vfs.dataless-resolver") {
@@ -5799,6 +5799,28 @@ func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
 			return p.checkLibrary(&hostFileFD{host: v.host}, arg)
 		}
 		return p.checkLibrary(f, arg)
+	case 68: // F_SETSTATICCONTENT
+		// That what is written to a file will mostly stay as it is, which the storage may use.
+		// As measured (macOS 27.2.1, VirtualMac2,1), of a user and of root: of a file or a
+		// directory of the data volume or the home it is 0, whatever the descriptor was opened
+		// for and whatever is said, if the caller may write the file by its mode now (root
+		// always), and EBADF if not; of the system volume's EBADF, of root too; of a pipe and of
+		// no descriptor EBADF; of /dev/null ENODEV. Nothing a program can see changes.
+		switch kind, info := p.ctlOf(f); kind {
+		case ctlNoFile, ctlSystem:
+			return -eBADF
+		case ctlOwn:
+			if !p.permits(info, 2) {
+				return -eBADF
+			}
+			return 0
+		case ctlDevice:
+			if f.base().path == "/dev/null" {
+				return -eNODEV
+			}
+		}
+		p.unimplemented("F_SETSTATICCONTENT of what was not measured: "+f.base().path, a)
+		return -eNOSYS
 	case 101: // F_SPECULATIVE_READ
 		v, errno := vnodeForControl(f)
 		if errno != 0 {

@@ -1162,13 +1162,26 @@ func volumeTemplate(image *rangefs.Image, at string) func(string) (TemplateEntry
 		switch {
 		case err != nil:
 			return TemplateEntry{}, err
-		case entry.Kind == rangefs.Directory:
+		}
+		inode := inodeOf(entry)
+		// What the system's protection restricts may be marked with a class of storage, which
+		// the template has as a Mac's data volume does (AssetsV2's MobileAsset, as measured).
+		// An OTA's attributes are not read: its files are of no mark.
+		if entry.Flags&flagRestricted != 0 && entry.Kind != rangefs.Symlink {
+			mark, marked, err := image.Xattr(rangefs.FileSystem, path, rootlessAttribute)
+			if err != nil && !errors.Is(err, rangefs.ErrNoXattrs) {
+				return TemplateEntry{}, err
+			}
+			inode.Mark, inode.Marked = string(mark), marked
+		}
+		switch entry.Kind {
+		case rangefs.Directory:
 			names, err := image.ReadDir(rangefs.FileSystem, path)
-			return TemplateEntry{Dir: true, Names: names, Inode: inodeOf(entry)}, err
-		case entry.Kind == rangefs.Symlink:
-			return TemplateEntry{Link: entry.Target, Inode: inodeOf(entry)}, nil
-		case entry.Kind == rangefs.Regular:
-			return TemplateEntry{Size: entry.File.Size(), Read: entry.File.ReadAll, Inode: inodeOf(entry)}, nil
+			return TemplateEntry{Dir: true, Names: names, Inode: inode}, err
+		case rangefs.Symlink:
+			return TemplateEntry{Link: entry.Target, Inode: inode}, nil
+		case rangefs.Regular:
+			return TemplateEntry{Size: entry.File.Size(), Read: entry.File.ReadAll, Inode: inode}, nil
 		}
 		return TemplateEntry{}, nil
 	}

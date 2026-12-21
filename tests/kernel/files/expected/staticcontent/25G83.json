@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "file rw                      arg 1: r=0 errno=0\nfile rw                      arg 0: r=0 errno=0\nfile rw                      arg 5: r=0 errno=0\nfile ro                      arg 1: r=0 errno=0\nfile wo                      arg 1: r=0 errno=0\ndir                          arg 1: r=0 errno=0\npipe                         arg 1: r=-1 errno=9\n/dev/null                    arg 1: r=-1 errno=19\nsystem file ro               arg 1: r=-1 errno=9\nbad fd                       arg 1: r=-1 errno=9\n0444 file ro                 arg 1: r=-1 errno=9\nrw fd after chmod 0444       arg 1: r=-1 errno=9\n",
+  "version": "26.6.2"
+}

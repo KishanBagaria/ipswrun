@@ -1,0 +1,8 @@
+the assets' folder: 01, class A
+what is not there in it: 00, class A
+the older assets' folder, of the same mark: 01, class A
+Apple's folder, of an empty mark: 01, the system's class
+what is not there in it: 00, the system's class
+the updates' folder: 01, class B
+the analytics' folder: 01, class C
+the updates' folder again: 01, class B
