@@ -1,4 +1,4 @@
-// The hooks the IDS examples (idslookup, and imessage) ask for in identityservicesd and apsd
+// The hooks the IDS examples (idslookup, and imessage) ask for in identityservicesd, apsd and adid
 // (ipswrun --hook), and why.
 // Both stand in for a user logged in at the Mac's screen, which ipswrun cannot give: a login
 // window, a Dock and WindowServer, which need a display and a GPU it does not have.
@@ -14,16 +14,24 @@
 // WindowServer for (CGSSessionCopyAllSessionProperties). This answers that one is: the first
 // user made (the first of 501 and up), as on a Mac with one user.
 //
-// Nothing else of either daemon is changed. It is the run's change to Apple's code, not the
+// adid: in a virtual machine (kern.hv_vmm_present 1), adid provisions the machine for Apple's
+// services only through the virtual machine's FairPlay device, which ipswrun does not have
+// (limits.md), so no Apple ID signs in. This answers that the machine is not a virtual one, as
+// before ipswrun said it is, so adid provisions it as it does a Mac's own hardware.
+//
+// Nothing else of these daemons is changed. It is the run's change to Apple's code, not the
 // emulator's, and with it the daemons are not running as shipped.
 //
 //   make -C examples bin/ids-hooks.dylib
 //   ipswrun --hook identityservicesd=examples/bin/ids-hooks.dylib --hook apsd=examples/bin/ids-hooks.dylib \
+//     --hook adid=examples/bin/ids-hooks.dylib \
 //     ... 27.2.1 examples/bin/idslookup someone@example.com
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <pwd.h>
+#import <string.h>
+#import <sys/sysctl.h>
 
 extern CFArrayRef CGSSessionCopyAllSessionProperties(void);
 extern const CFStringRef kCGSSessionUserIDKey;
@@ -41,13 +49,30 @@ static CFArrayRef sessions(void) {
 }
 
 // dyld calls sessions where the process calls CGSSessionCopyAllSessionProperties.
+// adid asks whether the machine is a virtual one by name: it is answered that it is not.
+static int sysctlByName(const char *name, void *old, size_t *oldSize, void *new, size_t newSize) {
+    if (name && !strcmp(name, "kern.hv_vmm_present") && !new && oldSize) {
+        if (old) {
+            if (*oldSize < sizeof(int)) return errno = ENOMEM, -1;
+            *(int *)old = 0;
+        }
+        *oldSize = sizeof(int);
+        return 0;
+    }
+    return sysctlbyname(name, old, oldSize, new, newSize);
+}
+
 __attribute__((used, section("__DATA,__interpose"))) static const struct {
     const void *replacement, *original;
-} interposed[] = {{(const void *)sessions, (const void *)CGSSessionCopyAllSessionProperties}};
+} interposed[] = {
+    {(const void *)sessions, (const void *)CGSSessionCopyAllSessionProperties},
+    {(const void *)sysctlByName, (const void *)sysctlbyname},
+};
 
 static unsigned long long setUp(id self, SEL _cmd, unsigned int user) { return 2; }
 
 __attribute__((constructor)) static void hook(void) {
+    if (!strcmp(getprogname(), "adid")) return;
     if (!dlopen("/System/Library/PrivateFrameworks/SetupAssistantFramework.framework/Versions/A/SetupAssistantFramework", RTLD_NOW)) {
         fprintf(stderr, "ids-hooks: no SetupAssistantFramework: %s\n", dlerror());
         return;

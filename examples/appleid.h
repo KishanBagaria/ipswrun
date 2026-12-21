@@ -56,6 +56,13 @@ static void presentServerUI(id self, SEL _cmd, id configuration, void (^completi
         NSData *body = fetch(req, &resp);
         NSDictionary *status = body ? [NSPropertyListSerialization propertyListWithData:body options:0 format:NULL error:nil] : nil;
         if (resp.statusCode == 200 && [status[@"ec"] integerValue] == 0 && resp.allHeaderFields[@"X-Apple-PE-Token"]) {
+            // akd reads how the sheet ended from the final response's X-Apple-AK-Action (complete, continue,
+            // cancel...: +[AKAppleIDServerResourceLoadDelegate signalFromServerResponse:]) and fails the sign-in
+            // with -7039 without one. validate's response has none: on a Mac the sheet's page says it is
+            // complete once the code is taken, so it is said here.
+            NSMutableDictionary *headers = [resp.allHeaderFields mutableCopy];
+            if (!headers[@"X-Apple-AK-Action"]) headers[@"X-Apple-AK-Action"] = @"complete";
+            resp = [[NSHTTPURLResponse alloc] initWithURL:resp.URL statusCode:resp.statusCode HTTPVersion:@"HTTP/1.1" headerFields:headers];
             [loader processResponse:resp];
             return completion(resp, nil, nil);
         }

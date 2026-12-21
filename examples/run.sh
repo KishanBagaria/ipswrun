@@ -20,10 +20,11 @@
 #   findmy       signs in to an Apple ID, and lists its devices and the people sharing their location
 #   idslookup    whether phone numbers or emails are on iMessage and FaceTime:
 #                examples/run.sh idslookup +15555550123 someone@example.com
+#   imessage     registers this machine for iMessage and sends one message typed at the terminal
 #
 # The flags are those tests/guests.txt gives the example, and for the examples that use the network,
 # which no test runs, those below. RELEASE is the release (27.2.1), and DATA and HOME_DIR the data volume
-# and home of findmy and idslookup ({build} in them becomes the release's). A run is stopped after
+# and home of findmy, idslookup and imessage ({build} in them becomes the release's). A run is stopped after
 # TIMEOUT seconds, ten minutes unless it says otherwise.
 #
 # anisette and idslookup run from a snapshot of their machine, booted and with its daemons started,
@@ -55,18 +56,20 @@ anisette)
 findmy)
 	flags=(--network --data "${DATA:-$HOME/appleid/$build}" --home "${HOME_DIR:-$HOME/appleid/$build-home}"
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*') ;;
-idslookup)
+idslookup | imessage)
 	# The machine the iMessage example registered, with a user at its screen (examples/ids-hooks.m):
-	# without one, identityservicesd and apsd send no lookup to Apple.
+	# without one, identityservicesd and apsd send no lookup to Apple. adid is told the machine is
+	# not a virtual one, or it provisions nothing and no Apple ID signs in.
 	flags=(--device VirtualMac2,1 --network --identity
-		--hook identityservicesd=$bin/ids-hooks.dylib --hook apsd=$bin/ids-hooks.dylib
-		--data "${DATA:-$HOME/Library/Caches/ipswrun-appleid/$build-vma2}"
-		--home "${HOME_DIR:-$HOME/Library/Caches/ipswrun-appleid/$build-vma2-home}"
+		--hook identityservicesd=$bin/ids-hooks.dylib --hook apsd=$bin/ids-hooks.dylib --hook adid=$bin/ids-hooks.dylib
+		--data "${DATA:-$HOME/appleid/$build-vma2}" --home "${HOME_DIR:-$HOME/appleid/$build-vma2-home}"
 		--on-demand 'com.apple.identityservicesd.*' --on-demand com.apple.apsd --on-demand 'com.apple.aps.*'
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*' --on-demand 'com.apple.tccd*'
 		--on-demand com.apple.SystemConfiguration.configd --on-demand com.apple.securityd.xpc
 		--on-demand 'com.apple.ctkd.*' --on-demand 'com.apple.system.opendirectoryd.*')
-	quiet=1 snapshot=1 ;;
+	# imessage keeps its sign-in and registration on the data volume, so it boots afresh.
+	quiet=1
+	[ "$name" = idslookup ] && snapshot=1 ;;
 *)
 	how=$(awk -F'\t' -v n="$name" '$1 == n && $2 == "examples" && $3 ~ /macos/ { print $4; exit }' tests/guests.txt)
 	if [ "$how" = beside ]; then

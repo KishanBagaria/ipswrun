@@ -22,6 +22,9 @@ $(BIN)/adi: adi.entitlements
 $(BIN)/anisette $(BIN)/findmy: authkit.h private.h authkit.entitlements
 $(BIN)/anisette $(BIN)/findmy: ENTITLEMENTS = authkit.entitlements
 $(BIN)/findmy: appleid.h
+# imessage also registers with identityservicesd and sends through it, as Messages is entitled to.
+$(BIN)/imessage: authkit.h private.h appleid.h imessage.entitlements
+$(BIN)/imessage: ENTITLEMENTS = imessage.entitlements
 
 # idslookup asks identityservicesd whether handles are registered with IDS, entitled as Messages is to.
 $(BIN)/idslookup: private.h idslookup.entitlements
