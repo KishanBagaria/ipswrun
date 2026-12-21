@@ -232,6 +232,7 @@ type Machine struct {
 	hostPriv            *port                        // the privileged host port, distinct from host even in a root process
 	host, clocks, pset  *port                        // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
 	seenAt              map[string]fileID            // the names those files were seen under (see seenNames)
+	seenKids            map[string]map[string]bool   // each directory of those names, and of their directories, with what is in it of them (see seeName)
 	seen                map[fileID]string            // where each file a guest has looked at is, by its number (see saw)
 	ranges              map[hostFile][]rangeLock     // the locks open files hold on parts of files (see rangelocks.go)
 	lockNames           map[string]uint64            // the files of the system volume that were locked whole, by name

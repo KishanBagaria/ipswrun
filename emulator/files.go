@@ -6286,7 +6286,8 @@ func (m *Machine) saw(id fileID, path string) {
 	if was, ok := at[path]; ok && was != id {
 		m.unsaw(path, false)
 	}
-	m.seen[id], at[path] = path, id
+	m.seen[id] = path
+	m.seeName(path, id)
 }
 
 // seenNames is every name a file the machine has seen was seen under, with the file's number: a
@@ -6298,11 +6299,74 @@ func (m *Machine) seenNames() map[string]fileID {
 	}
 	if m.seenAt == nil {
 		m.seenAt = make(map[string]fileID, len(m.seen))
+		m.seenKids = map[string]map[string]bool{}
 		for id, path := range m.seen {
-			m.seenAt[path] = id
+			m.seeName(path, id)
 		}
 	}
 	return m.seenAt
+}
+
+// seeName is a name a file was seen under (seenAt). The name, and each directory above it, is
+// put in the directory it is in (seenKids), so that what is under a directory is found
+// without looking at every name (seenUnder). A name that goes is left there, and passed over
+// by seenUnder, until its directory is renamed.
+func (m *Machine) seeName(name string, id fileID) {
+	if m.seenAt == nil {
+		m.seenNames()
+	}
+	m.seenAt[name] = id
+	for cur := name; ; {
+		dir := pathpkg.Dir(cur)
+		if dir == cur {
+			return
+		}
+		kids := m.seenKids[dir]
+		if kids == nil {
+			kids = map[string]bool{}
+			m.seenKids[dir] = kids
+		}
+		if kids[cur] {
+			return // and so is every directory above it
+		}
+		kids[cur] = true
+		cur = dir
+	}
+}
+
+// seenUnder is the names files were seen under that are name or under it, as directories.
+func (m *Machine) seenUnder(name string) []string {
+	at := m.seenNames()
+	var found []string
+	if _, ok := at[name]; ok {
+		found = append(found, name)
+	}
+	stack := []string{name}
+	for len(stack) > 0 {
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for kid := range m.seenKids[dir] {
+			if _, ok := at[kid]; ok {
+				found = append(found, kid)
+			}
+			stack = append(stack, kid)
+		}
+	}
+	return found
+}
+
+// unseeTree takes name and what is under it out of the directories it was put in (seeName).
+func (m *Machine) unseeTree(name string) {
+	delete(m.seenKids[pathpkg.Dir(name)], name)
+	stack := []string{name}
+	for len(stack) > 0 {
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for kid := range m.seenKids[dir] {
+			stack = append(stack, kid)
+		}
+		delete(m.seenKids, dir)
+	}
 }
 
 // unsaw is a name's going, by its removal or by another file's taking it: the file is no
@@ -6340,16 +6404,16 @@ func (m *Machine) unsaw(path string, last bool) {
 // found by their numbers where they now are (measured on macOS 27.2).
 func (m *Machine) renamed(from, to string) {
 	at := m.seenNames()
-	var under []string
-	for name := range at {
-		if name == from || strings.HasPrefix(name, from+"/") {
-			under = append(under, name)
-		}
-	}
-	for _, name := range under {
-		id, now := at[name], to+name[len(from):]
+	under := m.seenUnder(from)
+	ids := make([]fileID, len(under))
+	for i, name := range under {
+		ids[i] = at[name]
 		delete(at, name)
-		at[now] = id
+	}
+	m.unseeTree(from)
+	for i, name := range under {
+		id, now := ids[i], to+name[len(from):]
+		m.seeName(now, id)
 		if m.seen[id] == name {
 			m.seen[id] = now
 		}

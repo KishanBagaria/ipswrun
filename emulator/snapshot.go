@@ -4601,7 +4601,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		m.seen[fromSnapFileID(k)] = name
 	}
 	for name, id := range s.state.SeenAliases {
-		m.seenNames()[name] = fromSnapFileID(id)
+		m.seeName(name, fromSnapFileID(id))
 	}
 
 	// Patch moved template inodes if snapshot mountsDir moved across disks/dirs.
