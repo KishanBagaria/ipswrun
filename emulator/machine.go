@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,7 @@ type Machine struct {
 	// The user's domain of launchd: the agents' services, and which were looked for (see userDomain).
 	userServices    map[string]*service
 	userBootstraps  map[uint32]*port
+	userDomains     map[uint32]*userDomain // the domains of other users, by uid (see userDomain)
 	systemBootstrap *port
 	askedOfUser     map[string]bool
 	replaced        []*Process    // processes that are no longer among procs, to be closed with them
@@ -339,9 +341,11 @@ type Guest struct {
 	// Services are the Mach services it provides: the names it may check in with launchd, which
 	// keeps what is sent to them until it does.
 	Services      []string
-	Root          bool // it runs as root, not as the guests' user
-	userDomain    bool // launchd started it as the user's agent: its services are the user's (see Machine.userDomain)
-	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
+	Root          bool        // it runs as root, not as the guests' user
+	userDomain    bool        // launchd started it as the user's agent: its services are the user's (see Machine.userDomain)
+	domain        *userDomain // launchd started it as an agent of another user's domain, whose its services are
+	unstartable   bool        // and that user has no account to start it as (see ofDomain)
+	SystemSession bool        // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
 	Owner *Owner
 	// Groups, if any, are the groups it is in besides its own.
@@ -372,6 +376,15 @@ type Job struct {
 	environment  []string // launchd entries before domain defaults and exec flags
 	events       map[string]any
 	plist        *launchdJob // the plist it was read from (see jobAttrs)
+	domain       *userDomain // of an agent of another user's domain (see userDomain)
+}
+
+// key is what the job is known by among launchd's: its label in its domain.
+func (j *Job) key() string {
+	if j.domain != nil {
+		return jobKey(j.Label, true) + "\x00" + strconv.FormatUint(uint64(j.domain.uid), 10)
+	}
+	return jobKey(j.Label, j.Agent)
 }
 
 // LoadedJob describes startup and exit triggers for a selected launchd job.
@@ -798,7 +811,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	// The first guest can itself be a job selected by a launch trigger.
 	regularJob := g.Job != nil && !g.Job.legacy && g.instance == "" && g.client == nil
 	if regularJob {
-		m.scheduleActivation(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
+		m.scheduleActivation(g.Job.key(), time.Time{})
 	}
 	m.loadJobSockets(p)
 	m.loadMatchJobs()
@@ -835,6 +848,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		}
 	}
 	p.initialDomain = initialBootstrap(p.uid, g.Job, g.SystemSession)
+	if g.domain != nil {
+		p.initialDomain, p.domain, p.auditAsid = bootstrapOtherUser, g.domain, g.domain.audit
+	}
 	if g.Image != nil {
 		p.raise(p.raisedBy(path))
 	}
@@ -886,7 +902,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}
-		key := jobKey(g.Job.Label, g.Job.Agent)
+		key := g.Job.key()
 		m.jobStarts[key]++
 		delete(m.activationDue, key)
 		delete(m.pendingMatches, key)
@@ -912,6 +928,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	services := m.services
 	if g.userDomain { // an agent launchd started for the user (see userDomain)
 		services = m.userServices
+	}
+	if g.domain != nil { // an agent of another user's domain (see userDomain)
+		services = g.domain.services
 	}
 	if g.client != nil { // an Application service bundle's, its client's alone
 		services, p.appClient, p.appInstance = g.client.appServices, g.client, g.instance

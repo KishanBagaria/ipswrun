@@ -163,7 +163,7 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 				continue
 			}
 		}
-		if g.Job != nil && startedLabels[jobKey(g.Job.Label, g.Job.Agent)] {
+		if g.Job != nil && startedLabels[g.Job.key()] {
 			continue
 		}
 		gg, rerr := pb.readSystem(*g, read)
@@ -174,7 +174,7 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 			return nil, pb.cache, fmt.Errorf("warm service %s (%s): %w", svc, gg.Executable, err)
 		}
 		if g.Job != nil {
-			startedLabels[jobKey(g.Job.Label, g.Job.Agent)] = true
+			startedLabels[g.Job.key()] = true
 		}
 	}
 

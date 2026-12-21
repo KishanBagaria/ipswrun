@@ -155,12 +155,20 @@ func TestUserSession(t *testing.T) {
 			t.Errorf("%v: %v", again, r)
 		}
 	}
-	// A lookup in the domain made stops the run, whether or not its port was asked for.
-	m.userBootstrap(262)
+	// One made in Background is the domain root's lookup makes, with its agents.
+	if d := m.userDomains[262]; d == nil || d.uid != 262 || d.audit == 0 {
+		t.Errorf("the Background domain made: %+v", d)
+	}
+	// One made in another session is not built: a lookup in it stops the run, whether or not
+	// its port was asked for.
+	if r := ask(264, "LoginWindow"); len(r.keys) != 0 {
+		t.Errorf("another session: %v", r)
+	}
+	m.userBootstrap(264)
 	var caught any
 	func() {
 		defer func() { caught = recover() }()
-		m.userDomainError(p, (&xpcDictionary{}).set("handle", uint64(262)))
+		m.userDomainError(p, (&xpcDictionary{}).set("handle", uint64(264)))
 	}()
 	if caught == nil || !strings.Contains(fmt.Sprint(caught), "routine 839") {
 		t.Errorf("a lookup in the domain made: %v", caught)
@@ -189,4 +197,128 @@ func TestUserSessionShapes(t *testing.T) {
 			t.Errorf("%s: answered", name)
 		}
 	}
+}
+
+// TestOtherUserDomain holds launchd's domains of users other than the run's to what a macOS
+// 27.3 virtual machine answers (tests/kernel/system/otheruser.c): root's lookup makes the domain,
+// with the user's Background agents, and an agent there is started as that user.
+func TestOtherUserDomain(t *testing.T) {
+	p := newProcess(t)
+	m := p.m
+	if p.cache == nil || p.cache.Platform.Embedded() {
+		t.Skip("needs a Mac's cache")
+	}
+	onMain(func() {
+		p.uid, m.user.uid = 0, 501
+		agent := func(label string, session any) *Guest {
+			job := &launchdJob{Label: label, agent: true, LimitLoadToSessionType: session, MachServices: map[string]any{label: true}}
+			return &Guest{Executable: "/test", Services: []string{label}, Job: &Job{Label: label, Agent: true, plist: job}}
+		}
+		m.cfg.Launch = func(name string, system bool) (*Guest, error) {
+			switch {
+			case name == "test.background" && !system:
+				return agent(name, []any{"Aqua", "Background"}), nil
+			case name == "test.aqua" && !system:
+				return agent(name, nil), nil
+			case name == "test.daemon":
+				return &Guest{Executable: "/test", Root: true, Services: []string{name}, Job: &Job{Label: name, plist: &launchdJob{Label: name}}}, nil
+			}
+			return nil, nil
+		}
+		m.cfg.Passwd = func(bool) ([]byte, error) {
+			return []byte("nobody:*:-2:-2::0:0:Unprivileged User:/var/empty:/usr/bin/false\n_test:*:4321:4322::0:0:Test:/var/empty:/usr/bin/false\n"), nil
+		}
+		if o, ok, err := m.userOwner(1<<32 - 2); err != nil || !ok || o != (Owner{1<<32 - 2, 1<<32 - 2}) {
+			t.Errorf("nobody, written -2: %v %v %v", o, ok, err)
+		}
+		lookup := func(routine uint32, uid uint64, name string) *xpcDictionary {
+			t.Helper()
+			req := (&xpcDictionary{}).set("type", uint64(2)).set("handle", uid).set("name", name).set("flags", uint64(0))
+			if routine == routineLookUpLegacy {
+				req.set("lookup-handle", uint64(0))
+			}
+			return askLaunchdDictionary(t, p, routine, req)
+		}
+		// Root: an unknown name is not found, and the domain is made all the same.
+		if r := lookup(routineLookUp, 4321, "test.none"); r.values["error"] != int64(unknownService) {
+			t.Errorf("unknown name: %v", r)
+		}
+		d := m.userDomains[4321]
+		if d == nil || d.audit == 0 || m.userBootstraps[4321] == nil {
+			t.Fatalf("no domain made: %+v", d)
+		}
+		if r := lookup(routineLookUpLegacy, 4321, "test.none"); r.values["error"] != int64(eSRCH) {
+			t.Errorf("unknown name, bootstrap_look_up's routine: %v", r)
+		}
+		// An Aqua agent is not loaded there; a daemon's name is the system's.
+		if r := lookup(routineLookUp, 4321, "test.aqua"); r.values["error"] != int64(unknownService) {
+			t.Errorf("Aqua agent: %v", r)
+		}
+		if r := lookup(routineLookUp, 4321, "test.daemon"); r.port("port") == 0 || m.services["test.daemon"] == nil {
+			t.Errorf("daemon: %v", r)
+		}
+		r := lookup(routineLookUp, 4321, "test.background")
+		s := d.services["test.background"]
+		if r.port("port") == 0 || s == nil || m.userServices["test.background"] != nil {
+			t.Fatalf("Background agent: %v", r)
+		}
+		// A message has launchd start it, as the user.
+		s.port.onPost()
+		if len(m.deferred) != 1 {
+			t.Errorf("not started: %d", len(m.deferred))
+		}
+		g := agent("test.background", "Background")
+		m.ofDomain(g, d)
+		if g.Owner == nil || *g.Owner != (Owner{4321, 4322}) || g.Root || g.Job.key() == jobKey("test.background", true) || g.unstartable {
+			t.Errorf("as the user: %+v", g)
+		}
+		// A user with no account has the domain and the name, and the agent is never started.
+		m.deferred = nil
+		if r := lookup(routineLookUp, 4400, "test.background"); r.port("port") == 0 {
+			t.Errorf("no account: %v", r)
+		}
+		m.userDomains[4400].services["test.background"].port.onPost()
+		if len(m.deferred) != 0 {
+			t.Errorf("started with no account")
+		}
+		if r := lookup(routineLookUp, 1<<32-1, "test.background"); r.values["error"] != int64(ePERM) || len(r.keys) != 1 {
+			t.Errorf("uid -1: %v", r)
+		}
+		// Another user asking: 144 of a domain there is, 1 alone of one there is not.
+		p.uid = 501
+		if r := lookup(routineLookUp, 4321, "test.background"); r.values["error"] != int64(144) {
+			t.Errorf("another user, a domain: %v", r)
+		}
+		if r := lookup(routineLookUp, 4999, "test.background"); r.values["error"] != int64(ePERM) || len(r.keys) != 1 || m.userDomains[4999] != nil {
+			t.Errorf("another user, no domain: %v", r)
+		}
+		// The run's user's domain is refused to another user too (user 4325 of 501's in the machine).
+		p.uid = 4325
+		if r := lookup(routineLookUp, 501, "test.background"); r.values["error"] != int64(144) || r.port("port") != 0 {
+			t.Errorf("another user, the run's user's domain: %v", r)
+		}
+		p.uid = 0
+
+		// An agent running in the domain checks in in the Background session, with the domain's
+		// names, and is not the run's user's agent of its label.
+		job := &Job{Label: "test.background", Agent: true, domain: d, plist: &launchdJob{Label: "test.background", agent: true,
+			LimitLoadToSessionType: []any{"Aqua", "Background"}, MachServices: map[string]any{"test.background": true}}}
+		q := &Process{m: m, pid: 4242, plist: job, domain: d, cache: p.cache}
+		s.provider, s.given, s.active = q, false, false
+		reply := &xpcDictionary{}
+		if !m.launchdCheckIn(q, (&xpcDictionary{}).set("type", uint64(7)).set("request", "CheckIn"), reply) {
+			t.Fatalf("check-in in the domain refused")
+		}
+		response := reply.values["response"].(*xpcDictionary)
+		if response.values["LimitLoadToSessionType"] != "Background" {
+			t.Errorf("session of the check-in: %v", response)
+		}
+		if services := response.values["MachServices"].(*xpcDictionary); services.values["test.background"] == nil {
+			t.Errorf("the domain's names: %v", services)
+		}
+		m.procs = append(m.procs, q)
+		if q.runsUserAgent("test.background") || m.labelHandle("test.background") == m.jobHandle(q) {
+			t.Errorf("an agent of another user's domain taken for the run's user's")
+		}
+	})
 }

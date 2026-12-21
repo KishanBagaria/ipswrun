@@ -35,7 +35,8 @@ func (p *Process) jobValue(request, reply *xpcDictionary) bool {
 		case p.loginPrompt:
 			// limit(unmeasured): LoginWindow follows launchd.plist(5) and TN2083 before login.
 			reply.set("out", "LoginWindow")
-		case job != nil && job.inLaunchDomain(2):
+		case job != nil && job.inLaunchDomain(2), p.domain != nil:
+			// limit(unmeasured): a process of another user's domain that is no job of it (an agent's child) is told Background, its domain's session
 			reply.set("out", "Background")
 		case !p.inUserDomain():
 			// The domain's, whoever the process has become since: a job of the system's that
@@ -50,6 +51,9 @@ func (p *Process) jobValue(request, reply *xpcDictionary) bool {
 		var uid uint32
 		if p.inUserDomain() {
 			uid = p.m.user.uid
+		}
+		if p.domain != nil {
+			uid = p.domain.uid
 		}
 		reply.set("out", int64(uid))
 	case jobManagerPID:

@@ -539,6 +539,7 @@ type Process struct {
 	bootstraps                   map[string]*xpcDictionary            // what it gave its connections to its own domain's services (routine 710), by name
 	loginPrompt                  bool                                 // it is in the domain launchd made for the login window's prompt (see routineLoginPrompt)
 	initialDomain                bootstrapKind                        // inherited with the bootstrap port across fork and exec
+	domain                       *userDomain                          // of bootstrapOtherUser: which user's domain
 	userSession                  bool                                 // the login window had launchd move it to the domain of the user it logged in (see routineLoginPrompt)
 	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
 	eventPorts                   map[string]*service                  // receive ports checked in by event stream name

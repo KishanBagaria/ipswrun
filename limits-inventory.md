@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 898 sites across 149 files |
-| Structured `// limit(...)` annotations | 450 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 901 sites across 149 files |
+| Structured `// limit(...)` annotations | 452 |
 | Source-comment epistemic caveats | 179 (77 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -133,9 +133,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 53 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 55 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
-| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 4 | unimplemented |
+| [`emulator/launchddomain.go`](emulator/launchddomain.go) | 5 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
@@ -1198,7 +1198,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (53)</summary>
+<summary><code>emulator/launchd.go</code> (55)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1206,6 +1206,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.armFirstMessage` | `stopKind` | launchd has no loader for the first message to |
 | `Machine.checkInHeld` | `unimplemented` | a check-in of the service <name>, which is another guest's |
 | `Machine.launchd` | `unimplemented` | a check-in by a job of launchd's of <name>, which a process registered with no port: not measured |
+| `Machine.launchd` | `unimplemented` | bootstrap_check_in of %s, which is not its job's, by a process of user %d's domain: not built |
+| `Machine.launchd` | `unimplemented` | bootstrap_register of %s by a process of user %d's domain: not built |
 | `Machine.launchd` | `unimplemented` | launchd %d of a handle that was not given for a label: not measured |
 | `Machine.launchd` | `stopKind` | launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
@@ -1269,10 +1271,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchddomain.go</code> (4)</summary>
+<summary><code>emulator/launchddomain.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Machine.lookupDomain` | `unimplemented` | launchd lookup in the domain of user %d, which is no uid |
 | `Machine.sessionDomainAsked` | `unimplemented` | launchd asked of user %d's domain, which root had made in a session (routine 839) and which keeps none of its agents here |
 | `Process.lookupUserBootstrap` | `unimplemented` | launchd per-user lookup in an unmeasured domain |
 | `Process.userContext` | `unimplemented` | launchd 835 (a user's context) of uid %d, who is not logged in: a new audit session on a Mac, not measured |
@@ -2372,7 +2375,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_threads.go`](emulator/kext_threads.go) | IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
-| `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the domain is only remembered: the agents of its session are not loaded for that user, as launchd loads them, and what is asked of it after stops the run. |
+| `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | a domain made in another session is only remembered: the agents of its session are not loaded for that user, as launchd loads them, and what is asked of it after stops the run. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
@@ -2662,8 +2665,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS. |
 | `unmeasured` | [`emulator/launchd_static.go`](emulator/launchd_static.go) | Launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent. |
 | `unmeasured` | [`emulator/launchdcalendar.go`](emulator/launchdcalendar.go) | Calendar agents on iOS and daemons follow macOS Aqua. Midnight for Day without Hour, the first day for Month without Day, and skipped/repeated DST minutes have not been measured at the boundary. |
-| `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents. |
+| `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | a process entitled to look up in other users' domains (com.apple.private.xpc.launchd.per-user-lookup) has launchd make one there is not, as root's lookup does |
+| `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | a process entitled to per-user lookups is answered as root is. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | the machine's user is taken to be logged in, to the session the login window logs them in to; root asking of any other user, root among them, is answered on a Mac with a bootstrap and an audit session (the user's own, or a new one for a user with no login), which is not done here and stops the run, as does a request of another shape. |
 | `unmeasured` | [`emulator/launchdenv.go`](emulator/launchdenv.go) | iOS uses the macOS jetsam environment precedence. MallocMaxMagazines and MallocLargeCache conversions follow the launchd binary. |
 | `unmeasured` | [`emulator/launchdinterval.go`](emulator/launchdinterval.go) | Daemon and iOS StartInterval timing follows macOS Aqua. The throttle uses the exact process start time, without launchd timer coalescing. |
@@ -2680,6 +2684,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | LoginWindow follows launchd.plist(5) and TN2083 before login. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | System plist jobs use the agent measurements for numeric settings. |
+| `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | a process of another user's domain that is no job of it (an agent's child) is told Background, its domain's session |
 | `unmeasured` | [`emulator/ledger_template.go`](emulator/ledger_template.go) | The task ledger template of a kernel that builds it at boot (macOS 11 to 15) is in the order of its calls and the SFI loop of the source; no machine of those releases was measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured. |

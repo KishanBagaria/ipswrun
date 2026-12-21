@@ -182,7 +182,7 @@ func (m *Machine) memoryCounts() (map[string]int, uint64, uint64) {
 			}
 		}
 	}
-	for _, domain := range []map[string]*service{m.services, m.userServices} {
+	for _, domain := range m.serviceDomains() {
 		for _, s := range domain {
 			add(s.port)
 		}

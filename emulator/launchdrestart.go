@@ -41,7 +41,7 @@ func (s *service) canRestart(name string) bool {
 // On exec the same PID can check in again and take the next queued
 // message (macOS 27.2.1). Only an exit arms a replacement process.
 func (m *Machine) returnJobPorts(p *Process, exiting bool) {
-	for _, domain := range []map[string]*service{m.services, m.userServices} {
+	for _, domain := range m.serviceDomains() {
 		for name, s := range domain {
 			if s.provider != p {
 				continue
@@ -91,7 +91,7 @@ func (m *Machine) returnJobPorts(p *Process, exiting bool) {
 
 func (m *Machine) watchService(s *service) {
 	p := s.provider
-	key := jobKey(p.plist.Label, p.plist.Agent)
+	key := p.plist.key()
 	s.port.onPost = func() {
 		if _, pending := m.activationDue[key]; !pending {
 			m.scheduleActivation(key, p.nextJobStart())
@@ -116,7 +116,9 @@ func (m *Machine) restartExitedJob(key string) {
 	for _, name := range slices.Sorted(maps.Keys(p.plist.plist.MachServices)) {
 		s := m.userServices[name]
 		user := s != nil && s.provider == p
-		if !user {
+		if p.domain != nil {
+			s, user = p.domain.services[name], false
+		} else if !user {
 			s = m.services[name]
 		}
 		if s == nil || s.provider != p || s.port == nil || s.port.onPost == nil || len(s.port.queue) == 0 {
@@ -133,8 +135,14 @@ func (m *Machine) restartExitedJob(key string) {
 		if err != nil {
 			stopf("restarting the provider of %s: %v", name, err)
 		}
-		if g == nil || g.Job == nil || jobKey(g.Job.Label, g.Job.Agent) != key || !slices.Contains(g.Services, name) {
+		if p.domain != nil && g != nil && g.Job != nil {
+			m.ofDomain(g, p.domain)
+		}
+		if g == nil || g.Job == nil || g.Job.key() != key || !slices.Contains(g.Services, name) {
 			stopKind(StopUnimplemented, "launchd could not resolve the previous provider of %s", name)
+		}
+		if m.cannotStart(g, name) {
+			return
 		}
 		if p.plist.Agent && !user && isSession(p.plist.plist.LimitLoadToSessionType, "LoginWindow") {
 			g.Root = true

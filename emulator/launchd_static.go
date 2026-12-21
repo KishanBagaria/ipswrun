@@ -20,7 +20,7 @@ func (p *Process) launchEventJob() *eventJob {
 	if p.plist == nil {
 		return nil
 	}
-	key := jobKey(p.plist.Label, p.plist.Agent)
+	key := p.plist.key()
 	if !p.isJob(key) {
 		return nil
 	}

@@ -305,7 +305,7 @@ func (j *Job) hides(name string) bool {
 // service, and the job is given the right again when it checks in again. WindowServer does so
 // with the HID event system's port as it starts. What was sent to the port waits.
 func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
-	for _, services := range []map[string]*service{p.eventPorts, m.services, m.userServices} {
+	for _, services := range append([]map[string]*service{p.eventPorts}, m.serviceDomains()...) {
 		for name, s := range services {
 			if s.port != q || s.provider != p || s.holder != nil || (!s.active && !s.given) || q.owner != p {
 				continue
@@ -387,6 +387,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// Whose services a name is looked for among: the user's and then the system's, or the
 	// system's alone (see userDomain). A job that checks in has those of its own domain.
 	name, user := request.string("name"), p.plist != nil && p.plist.Agent
+	// Or another user's domain and then the system's: the one the process is in, or one a lookup
+	// names (see userDomain).
+	other := p.domain
 	if routine == routineLookUpLegacy && request.uint("type") == 7 && request.uint("flags")&16 != 0 {
 		channel, _, _ := p.eventTarget(name, request.uint("lookup-handle"))
 		if p.plist == nil && !m.job(p) {
@@ -402,17 +405,19 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	macUserLookup := request.uint("type") == 2 && !p.cache.Platform.Embedded()
 	if routine == routineLookUp || routine == routineLookUpLegacy {
 		user = m.userDomain(p, request)
+		if request.uint("type") == 1 {
+			other = nil
+		}
 		if macUserLookup {
-			if err := m.userDomainError(p, request); err != 0 {
-				p.answerLaunchd(msg, routine, request, reply.set("error", err), true)
+			d, err, isBare, known := m.lookupDomain(p, request)
+			if !known {
+				return false
+			}
+			if err != 0 {
+				p.answerLaunchd(msg, routine, request, reply.set("error", err), isBare)
 				return true
 			}
-			uid := uint32(request.uint("handle"))
-			user = uid == m.user.uid
-			if !p.canLookupUser(uid) {
-				p.answerLaunchd(msg, routine, request, reply.set("error", int64(144)), false)
-				return true
-			}
+			user, other = d == nil, d
 		}
 		if request.uint("type") == 7 {
 			domain := request.port("domain-port")
@@ -426,17 +431,33 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 					p.answerLaunchd(msg, routine, request, reply.set("error", m.sessionDomainAsked(p, uid)), true)
 					return true
 				}
-				user = uid == m.user.uid
+				user, other = uid == m.user.uid, nil
+				if !user {
+					other = m.otherUserDomain(uid)
+				}
 			}
 		}
-		if at := m.serviceIn(name, user); at == nil || user && at.demanded && m.userServices[name] == nil {
-			m.onDemand(name, user, false)
+		switch {
+		case other != nil:
+			if liveService(other.services, name) == nil {
+				m.onDemandIn(name, other)
+			}
+			if m.serviceOf(name, other) == nil {
+				m.onDemand(name, false, false)
+			}
+		default:
+			if at := m.serviceIn(name, user); at == nil || user && at.demanded && m.userServices[name] == nil {
+				m.onDemand(name, user, false)
+			}
 		}
 		if m.services[name] == nil && name == dnssdServiceName && m.cfg.Network {
 			m.services[name] = &service{port: &port{m: m, dnssd: &dnssdPort{listener: true}}}
 		}
 	}
 	s := m.serviceIn(name, user)
+	if other != nil {
+		s = m.serviceOf(name, other)
+	}
 	// A name its job's plist says is not launching is found only by bootstrap_look_up's routine
 	// with flags 512, as BackBoardServices' endpoint provider asks for WindowServer's
 	// com.apple.backboard.hid-services.xpc, whether or not the job has checked it in yet, and the
@@ -738,6 +759,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// the user's domain or the program's; a program is refused an agent's name (1100), as
 		// over ssh (macOS 27.2) of com.apple.cfprefsd.agent, com.apple.dock.server and
 		// com.apple.tccd, which a plist has (see registerName).
+		if p.domain != nil {
+			p.unimplemented(fmt.Sprintf("bootstrap_register of %s by a process of user %d's domain: not built", request.string("name"), p.domain.uid), nil)
+			return false
+		}
 		agent := p.plist != nil && p.plist.Agent
 		program := p.plist == nil && !m.job(p)
 		if owner := m.nameOwner(request.string("name"), s); !p.cache.Platform.Embedded() && (agent || program && owner != Daemons && owner != QuietAgents) {
@@ -1001,7 +1026,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		label := got.g.Job.Label
 		for _, q := range m.procs {
-			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+			if q.runsUserAgent(label) {
 				p.unimplemented("launchd 1000 (a job submitted and started) of "+label+", which runs: not measured", nil)
 				return false
 			}
@@ -1265,7 +1290,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		for _, q := range m.procs {
-			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+			if q.runsUserAgent(label) {
 				p.unimplemented("launchd 1006 (a job's start) of "+label+", which runs: not measured", nil)
 				return false
 			}
@@ -1492,7 +1517,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.answer(msg, xpcReply, migReply{body: body}, launchdPID)
 		}
 		for _, q := range m.procs {
-			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+			if q.runsUserAgent(label) {
 				answer(q)
 				return true
 			}
@@ -1630,6 +1655,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// right each time, without activating the registered endpoint.
 		p.detachedServicePort(reply)
 		bare = true
+	case routine == routineCheckInMach && p.domain != nil && (s == nil || s.provider != p):
+		p.unimplemented(fmt.Sprintf("bootstrap_check_in of %s, which is not its job's, by a process of user %d's domain: not built", name, p.domain.uid), nil)
+		return false
 	case routine == routineCheckInMach && p.plist != nil && p.plist.Agent && !p.cache.Platform.Embedded() && (s == nil || s.provider == nil) && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "" && !m.plistHas(request.string("name")):
 		if !m.checkInByAgent(p, request.string("name"), s, reply) {
 			return false
@@ -1651,7 +1679,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// A lookup of a name nobody has, as launchd's own answer was read on macOS 27.2.1 (the
 		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
 		// which a connection goes on to call "No such process".
-		m.recordMissingService(p, name, user)
+		m.recordMissingService(p, name, user || other != nil)
 		if macUserLookup && routine == routineLookUpLegacy {
 			reply.set("error", int64(eSRCH))
 		} else {
@@ -1928,6 +1956,9 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 	if job.Agent {
 		domain = m.userServices
 	}
+	if p.domain != nil {
+		domain = p.domain.services
+	}
 	services := &xpcDictionary{}
 	for _, name := range slices.Sorted(maps.Keys(domain)) {
 		// Legacy check-in omits non-launching names and makes hidden
@@ -1954,7 +1985,7 @@ func (p *Process) jobWaitStatus() (int64, bool) {
 	if job.legacy {
 		return p.legacyStatus(), true
 	}
-	key := jobKey(job.Label, job.Agent)
+	key := job.key()
 	if p.m.jobStarts[key] <= 1 {
 		return 0, true
 	}
@@ -2134,6 +2165,9 @@ func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 	if user {
 		services, asked = m.userServices, m.askedOfUser
 	}
+	if g.domain != nil {
+		services, asked = g.domain.services, g.domain.asked
+	}
 	for _, provided := range g.Services {
 		asked[provided] = true
 		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
@@ -2144,7 +2178,7 @@ func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 				at.first = first
 				at.port = m.newServicePort()
 				if !quiet {
-					m.armFirstMessage(at, provided, user, g)
+					m.armFirstMessage(at, provided, user, g.domain, g)
 				}
 			}
 		} else if first == "" && at.first != "" {
@@ -2158,7 +2192,10 @@ func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 // A snapshot keeps the name that selected the job, not its executable.
 // Resolve it on the first message. A sibling name need not match the
 // original --on-demand pattern.
-func (m *Machine) armFirstMessage(s *service, name string, user bool, g *Guest) {
+//
+// d is the other user's domain the name is of, if it is of one (see userDomain): its agent is
+// started as that user, and a user with no account has it never started.
+func (m *Machine) armFirstMessage(s *service, name string, user bool, d *userDomain, g *Guest) {
 	s.port.onPost = func() {
 		if g == nil {
 			find := m.cfg.restart
@@ -2169,13 +2206,19 @@ func (m *Machine) armFirstMessage(s *service, name string, user bool, g *Guest) 
 				stopKind(StopUnimplemented, "launchd has no loader for the first message to %s", name)
 			}
 			var err error
-			g, err = away(m.clock, func() (*Guest, error) { return find(s.first, !user) })
+			g, err = away(m.clock, func() (*Guest, error) { return find(s.first, !user && d == nil) })
 			if err != nil {
 				stopf("looking for the provider of %s: %v", s.first, err)
+			}
+			if d != nil && g != nil && g.Job != nil {
+				m.ofDomain(g, d)
 			}
 			if !m.sameReservation(g, user, s.first) {
 				stopKind(StopUnimplemented, "launchd could not restore the provider of %s", name)
 			}
+		}
+		if m.cannotStart(g, name) {
+			return
 		}
 		m.demand(m.running, name, g, user)
 	}
@@ -2184,12 +2227,15 @@ func (m *Machine) armFirstMessage(s *service, name string, user bool, g *Guest) 
 // A changed snapshot loader must not leave an old alias armed or
 // claim a name that belongs to another job.
 func (m *Machine) sameReservation(g *Guest, user bool, first string) bool {
-	if g == nil || (g.Job != nil && g.Job.Agent) != user || !slices.Contains(g.Services, first) {
+	if g == nil || (g.Job != nil && g.Job.Agent) != (user || g.domain != nil) || !slices.Contains(g.Services, first) {
 		return false
 	}
 	domain := m.services
 	if user {
 		domain = m.userServices
+	}
+	if g.domain != nil {
+		domain = g.domain.services
 	}
 	count := 0
 	for name, s := range domain {
@@ -2212,7 +2258,7 @@ func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
 // demandThen is demand, and then, once the job's process is made, what is to be done with it.
 func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then func(*Process)) {
 	if g.Job != nil && (g.Job.Sockets || len(g.Services) != 0) && !g.Job.legacy && g.instance == "" && g.client == nil {
-		m.scheduleActivation(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
+		m.scheduleActivation(g.Job.key(), time.Time{})
 	}
 	m.reserveServices(g, user, "")
 	if p != nil {
@@ -2265,14 +2311,23 @@ func (m *Machine) serviceIn(name string, user bool) *service {
 	return liveService(m.services, name)
 }
 
-// everyService is each service launchd has, the system's, the user's and those of each
+// serviceDomains are the names of each of launchd's domains: the system's, the run's user's and
+// other users', by uid.
+func (m *Machine) serviceDomains() []map[string]*service {
+	domains := []map[string]*service{m.services, m.userServices}
+	for _, uid := range slices.Sorted(maps.Keys(m.userDomains)) {
+		domains = append(domains, m.userDomains[uid].services)
+	}
+	return domains
+}
+
+// everyService is each service launchd has, the system's, the users' and those of each
 // process's own domain.
 func (m *Machine) everyService(each func(*service)) {
-	for _, s := range m.services {
-		each(s)
-	}
-	for _, s := range m.userServices {
-		each(s)
+	for _, domain := range m.serviceDomains() {
+		for _, s := range domain {
+			each(s)
+		}
 	}
 	for _, p := range m.procs {
 		for _, s := range p.appServices {
@@ -2464,7 +2519,7 @@ func (m *Machine) jobEnded(p *Process) {
 	// exits 0 and 7, 2.02s between starts with ThrottleInterval=2 (macOS 27.2.1).
 	// limit(unmeasured): KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement.
 	if main := m.Main(); p.plist != nil && len(m.keepAlive) != 0 && (m.warming || main != nil && !main.exited) {
-		key := jobKey(p.plist.Label, p.plist.Agent)
+		key := p.plist.key()
 		if _, keep := m.keepAlive[key]; keep && m.lastJob(key, nil) == p && p.matchesExitCondition() {
 			if _, scheduled := m.activationDue[key]; !scheduled {
 				m.scheduleActivation(key, p.nextJobStart())
@@ -2524,7 +2579,7 @@ func (m *Machine) jobHandle(p *Process) xpcUUIDValue {
 		return h
 	}
 	h := newJobHandle()
-	if p.plist != nil && p.plist.Agent {
+	if p.plist != nil && p.plist.Agent && p.domain == nil {
 		// An agent that was asked for by its label has its handle already.
 		if known, ok := m.labelHandles[p.plist.Label]; ok {
 			h = known
@@ -2564,6 +2619,12 @@ func (m *Machine) idleAgentOf(q *port) string {
 	return ""
 }
 
+// runsUserAgent is whether p runs as the run's user's agent of the label: not one of another
+// user's domain (see userDomain), which is that domain's job.
+func (p *Process) runsUserAgent(label string) bool {
+	return !p.exited && p.plist != nil && p.plist.Agent && p.plist.Label == label && p.domain == nil
+}
+
 // labelHandle is the handle of a user's agent by its label (routine 1005), which is the one its
 // process has if it runs.
 func (m *Machine) labelHandle(label string) xpcUUIDValue {
@@ -2572,7 +2633,7 @@ func (m *Machine) labelHandle(label string) xpcUUIDValue {
 	}
 	h := newJobHandle()
 	for _, q := range m.procs {
-		if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+		if q.runsUserAgent(label) {
 			h = m.jobHandle(q)
 		}
 	}

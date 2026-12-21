@@ -964,6 +964,7 @@ type snapProcess struct {
 	Bootstraps  map[string]*snapXPCDict            // what it gave its connections to its own domain's services (routine 710)
 	BootNames   map[string]bool
 	BootDomain  bootstrapKind
+	Domain      uint32 // of BootDomain bootstrapOtherUser: whose
 	SysSession  bool
 	LoginPrompt bool
 	UserSession bool
@@ -1447,6 +1448,7 @@ type snapshotMachine struct {
 	MappedFiles       []snapMappedFile
 	Services          map[string]snapService
 	UserServices      map[string]snapService
+	UserDomains       map[uint32]snapUserDomain
 	Asked             map[string]bool
 	AskedOfUser       map[string]bool
 	Coalitions        uint64
@@ -2309,6 +2311,16 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for name, svc := range m.userServices {
 		sm.UserServices[name] = e.service(svc)
+	}
+	for uid, ud := range m.userDomains {
+		sd := snapUserDomain{Audit: ud.audit, Services: map[string]snapService{}, Asked: maps.Clone(ud.asked)}
+		for name, svc := range ud.services {
+			sd.Services[name] = e.service(svc)
+		}
+		if sm.UserDomains == nil {
+			sm.UserDomains = map[uint32]snapUserDomain{}
+		}
+		sm.UserDomains[uid] = sd
 	}
 
 	// Polls.
@@ -3242,6 +3254,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Events:          map[string]map[string]*snapXPCDict{},
 		BootNames:       maps.Clone(p.bootstrapNames),
 		BootDomain:      p.initialDomain,
+		Domain:          domainUID(p.domain),
 		SysSession:      p.systemSession,
 		LoginPrompt:     p.loginPrompt,
 		UserSession:     p.userSession,
@@ -4263,6 +4276,33 @@ func (d *snapDecoder) absTime(relNs int64) time.Time {
 
 func (d *snapDecoder) proc(id uint32) *Process { return d.procs[id] } // 0 is never an id
 
+// userDomain is another user's domain as restored, made empty when first named: by a process of
+// it or by the machine's state, whichever comes first.
+func (d *snapDecoder) userDomain(uid uint32) *userDomain {
+	m := d.m
+	if m.userDomains[uid] == nil {
+		if m.userDomains == nil {
+			m.userDomains = map[uint32]*userDomain{}
+		}
+		m.userDomains[uid] = &userDomain{uid: uid, services: map[string]*service{}, asked: map[string]bool{}}
+	}
+	return m.userDomains[uid]
+}
+
+// snapUserDomain is another user's domain of launchd's (see userDomain).
+type snapUserDomain struct {
+	Audit    uint32
+	Services map[string]snapService
+	Asked    map[string]bool
+}
+
+func domainUID(d *userDomain) uint32 {
+	if d == nil {
+		return 0
+	}
+	return d.uid
+}
+
 // workInterval is a saved work interval as it is saved by whatever holds it.
 func (e *snapEncoder) workInterval(w *workInterval) *snapWorkInterval {
 	if w == nil {
@@ -4695,10 +4735,14 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		return nil, err
 	}
 
-	for i, domain := range []map[string]*service{m.services, m.userServices} {
+	for i, domain := range m.serviceDomains() {
+		var other *userDomain
+		if i > 1 {
+			other = m.userDomains[slices.Sorted(maps.Keys(m.userDomains))[i-2]]
+		}
 		for name, s := range domain {
 			if s.first != "" && s.provider == nil && s.port != nil && !s.port.dead && !s.quiet {
-				m.armFirstMessage(s, name, i == 1, nil)
+				m.armFirstMessage(s, name, i == 1, other, nil)
 			} else if s.provider != nil && s.provider.exited && s.canRestart(name) && s.port != nil && !s.port.dead && s.port.owner == nil {
 				m.watchService(s)
 			}
@@ -5154,6 +5198,13 @@ func (d *snapDecoder) decode() error {
 	}
 	for name, svc := range sm.UserServices {
 		m.userServices[name] = d.service(svc)
+	}
+	for uid, sd := range sm.UserDomains {
+		ud := d.userDomain(uid)
+		ud.audit, ud.asked = sd.Audit, cloneMapOrNew(sd.Asked)
+		for name, svc := range sd.Services {
+			ud.services[name] = d.service(svc)
+		}
 	}
 	for _, c := range sm.Polls {
 		m.polls = append(m.polls, d.decodeCarried(c))
@@ -6375,6 +6426,12 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.initialDomain = ps.BootDomain
 	if p.initialDomain == 0 { // snapshots predating stored bootstrap domains
 		p.initialDomain = initialBootstrap(p.uid, p.plist, p.systemSession)
+	}
+	if p.initialDomain == bootstrapOtherUser {
+		p.domain = d.userDomain(ps.Domain)
+		if p.plist != nil && p.plist.Agent {
+			p.plist.domain = p.domain
+		}
 	}
 	p.loginPrompt = ps.LoginPrompt
 	p.userSession = ps.UserSession

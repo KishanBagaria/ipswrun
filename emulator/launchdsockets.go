@@ -248,7 +248,7 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 
 func (p *Process) isJob(key string) bool {
 	return p.plist != nil && !p.plist.legacy && p.appInstance == "" && p.appClient == nil &&
-		jobKey(p.plist.Label, p.plist.Agent) == key
+		p.plist.key() == key
 }
 
 // lastJob finds a plist job in its own domain, excluding legacy
@@ -303,7 +303,7 @@ func (m *Machine) socketJobEnded(p *Process) {
 	if p.plist == nil || p.plist.legacy || p.appInstance != "" || p.appClient != nil || len(m.socketJobs) == 0 {
 		return
 	}
-	key := jobKey(p.plist.Label, p.plist.Agent)
+	key := p.plist.key()
 	if m.readySocketJob(key) != nil {
 		m.scheduleActivation(key, p.nextJobStart())
 	}
@@ -366,7 +366,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 	if m.jobSockets == nil {
 		m.jobSockets = map[string]map[string][]*socketFD{}
 	}
-	key := jobKey(p.plist.Label, p.plist.Agent)
+	key := p.plist.key()
 	if m.jobSockets[key] == nil {
 		m.jobSockets[key] = map[string][]*socketFD{}
 	}
@@ -630,7 +630,7 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 		return true
 	}
 	m.makeJobSockets(p)
-	files := m.jobSockets[jobKey(p.plist.Label, p.plist.Agent)][name]
+	files := m.jobSockets[p.plist.key()][name]
 	if _, ok := jobSocketsOf(declared); !ok || files == nil {
 		p.unimplemented("launchd could not create the declared socket group "+p.plist.Label+"/"+name, nil)
 		return false
@@ -682,11 +682,15 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 		return nil
 	}
 	session := "System"
-	if job.Agent {
-		if len(job.plist.Sockets) != 0 && !aquaSockets(job.plist, p.cache.Platform.Embedded()) {
-			p.unimplemented("launchd socket check-in outside Aqua for agent "+job.Label, nil)
-			return nil
-		}
+	switch {
+	case job.Agent && len(job.plist.Sockets) != 0 && (p.domain != nil || !aquaSockets(job.plist, p.cache.Platform.Embedded())):
+		p.unimplemented("launchd socket check-in outside Aqua for agent "+job.Label, nil)
+		return nil
+	case p.domain != nil:
+		// Another user's domain is of the Background session, as an agent bootstrapped in user/55
+		// is told of a plist naming Background alone or Aqua and Background (macOS 27.3).
+		session = "Background"
+	case job.Agent:
 		session = "Aqua"
 	}
 	if job.Session != "" && job.Session != session {
@@ -703,7 +707,7 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 	if len(names) > 0 {
 		m.makeJobSockets(p)
 	}
-	files := m.jobSockets[jobKey(job.Label, job.Agent)]
+	files := m.jobSockets[job.key()]
 	for _, name := range names {
 		if files[name] == nil {
 			p.unimplemented("launchd socket check-in for unavailable path group "+job.Label+"/"+name, nil)

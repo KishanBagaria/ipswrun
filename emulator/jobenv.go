@@ -16,6 +16,8 @@ import (
 // the environment of a job that runs as that user.
 type account struct {
 	name, home, shell, uuid string
+	gid                     uint32 // the user's group
+	hasGID                  bool
 }
 
 const dslocalUsers = "/private/var/db/dslocal/nodes/Default/users"
@@ -97,7 +99,11 @@ func (m *Machine) accountOf(uid uint32) (a account, ok bool, err error) {
 			if _, twice := read.byID[uint32(n)]; twice {
 				continue // the first in the directory's order, as before
 			}
-			read.byID[uint32(n)] = accountRecord{account{name: first("name"), home: first("home"), shell: first("shell"), uuid: first("generateduid")}, name, st.ModTime()}
+			a := account{name: first("name"), home: first("home"), shell: first("shell"), uuid: first("generateduid")}
+			if g, err := strconv.ParseInt(first("gid"), 10, 64); err == nil && g >= -1<<31 && g < 1<<32 {
+				a.gid, a.hasGID = uint32(g), true
+			}
+			read.byID[uint32(n)] = accountRecord{a, name, st.ModTime()}
 		}
 		m.accounts = read
 		r, ok := read.byID[uid]

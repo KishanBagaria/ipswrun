@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "uid 0: 207 of user 4321, com.example.nowhere: keys 3 error 1102 port 0\nuid 0: 804 of user 4322, com.example.nowhere: keys 3 error 3 port 0\nuid 0: 207 of user 4321, com.apple.trustd.agent: keys 3 error 0 port 1\nuid 0: 804 of user 4321, com.apple.trustd.agent: keys 3 error 0 port 1\nuid 0: 207 of user 4321, com.apple.cfprefsd.daemon: keys 3 error 0 port 1\nuid 0: 207 of user 4321, com.apple.dock.server: keys 3 error 1102 port 0\nuid 0: 207 of user 4294967295, com.example.nowhere: keys 1 error 1 port 0\n209 of user 4323: error 0 port 1\nthrough it, com.apple.trustd.agent: 0\nthrough it, com.apple.cfprefsd.daemon: 0\nthrough it, com.apple.dock.server: 1102\nthrough it, com.example.nowhere: 1102\nuid 4325: 207 of user 501, com.apple.trustd.agent: keys 3 error 144 port 0\nuid 4325: 804 of user 501, com.apple.trustd.agent: keys 3 error 144 port 0\nuid 501: 207 of user 4321, com.apple.trustd.agent: keys 3 error 144 port 0\nuid 501: 804 of user 4322, com.example.nowhere: keys 3 error 144 port 0\nuid 501: 207 of user 4323, com.example.nowhere: keys 3 error 144 port 0\nuid 501: 207 of user 4324, com.apple.trustd.agent: keys 1 error 1 port 0\nuid 501: 207 of user 0, com.example.nowhere: keys 3 error 144 port 0\n",
+  "version": "27.2.1"
+}

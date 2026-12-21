@@ -327,7 +327,7 @@ func (m *Machine) pathJobEnded(p *Process) {
 		return
 	}
 	for _, j := range m.pathJobs {
-		if j.key() != jobKey(p.plist.Label, p.plist.Agent) || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.conditionsHold(j) {
+		if j.key() != p.plist.key() || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.conditionsHold(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, m.clock.now())
