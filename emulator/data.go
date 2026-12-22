@@ -105,7 +105,19 @@ func (m *Machine) fill(mt *mounted, dir string) {
 		if mt.masked(child) {
 			continue
 		}
-		if _, err := mt.lstat(child); err == nil {
+		if fi, err := mt.lstat(child); err == nil {
+			// A folder made on the host on the way to another mount's (the data volume's
+			// System and System/Library for /System/Library/AssetsV2) is the template's
+			// still, made before the mount was filled.
+			if fi.IsDir() && m.onTheWayToMount(mt, child) {
+				e, err := away(m.clock, func() (TemplateEntry, error) { return mt.template(child) })
+				if err != nil {
+					failed("reading the template of", err)
+				}
+				if e.Dir {
+					m.inherit(mt, child, e.Inode)
+				}
+			}
 			continue
 		}
 		if mt.hasOverlay() {
@@ -239,6 +251,29 @@ type kept struct {
 // worthKeeping says whether the record has anything to say of a file that the host's does not.
 func (k kept) worthKeeping(user Owner) bool {
 	return k.said || k.flags != 0 || k.marked || k.Owner != user
+}
+
+// hostBeneath is where inner's host folder is in outer's, when it is beneath it (a firmlink's
+// folder in the data volume's own), as a path relative to outer's.
+func hostBeneath(outer, inner *mounted) (string, bool) {
+	if outer == inner || outer.upperDir == "" || inner.upperDir == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(outer.upperDir, inner.upperDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// onTheWayToMount says whether rel of mt is a folder above another mount's host folder.
+func (m *Machine) onTheWayToMount(mt *mounted, rel string) bool {
+	for i := range m.mounts {
+		if at, ok := hostBeneath(mt, &m.mounts[i]); ok && strings.HasPrefix(at, rel+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // ownerLine, deferredLine, and materializedLine start record lines for template metadata;

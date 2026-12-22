@@ -144,7 +144,7 @@ type snapHostFileKV[V any] struct {
 type snapMount struct {
 	Guest      string
 	Data       bool
-	SubDir     string // relative under snapshot mountsDir (e.g. "0", "1")
+	SubDir     string // relative under snapshot mountsDir: m<i>, or m<j>/<path> for a mount whose host folder was at <path> in mount j's
 	BaseDev    uint64 // stat(".") dev/ino at snapshot time for fast exact-disk match
 	BaseIno    uint64
 	HasHome    bool   // true when Guest == user.home
@@ -1880,10 +1880,45 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 	filledPath := filepath.Join(e.mountsDir, "filled")
 	var filledLines []string
 
+	// A mount whose host folder is beneath another's (a firmlink's in the data volume's own) is
+	// kept where it is in that one's copy, so that the two share their files once instantiated
+	// as they did here: the outer one's copy leaves the inner one's folder to it.
+	subNames := make([]string, len(m.mounts))
+	beneath := make([]map[string]bool, len(m.mounts))
+	for i := range m.mounts {
+		subNames[i] = fmt.Sprintf("m%d", i)
+	}
+	nestable := func(mt *mounted) bool { return mt.guest != m.user.home }
+	for i := range m.mounts {
+		inner := &m.mounts[i]
+		if !nestable(inner) {
+			continue
+		}
+		outermost, at := -1, ""
+		for j := range m.mounts {
+			outer := &m.mounts[j]
+			if !nestable(outer) {
+				continue
+			}
+			if rel, ok := hostBeneath(outer, inner); ok {
+				if beneath[j] == nil {
+					beneath[j] = map[string]bool{}
+				}
+				beneath[j][rel] = true
+				if outermost < 0 || len(rel) > len(at) {
+					outermost, at = j, rel
+				}
+			}
+		}
+		if outermost >= 0 {
+			subNames[i] = fmt.Sprintf("m%d", outermost) + "/" + at
+		}
+	}
+
 	for i := range m.mounts {
 		mt := &m.mounts[i]
-		subName := fmt.Sprintf("m%d", i)
-		dstDir := filepath.Join(e.mountsDir, subName)
+		subName := subNames[i]
+		dstDir := filepath.Join(e.mountsDir, filepath.FromSlash(subName))
 		if err := os.MkdirAll(dstDir, 0o755); err != nil {
 			return nil, false, err
 		}
@@ -1909,7 +1944,7 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 		}
 
 		var dirModes []dirMode
-		if err := e.flattenSubtree(i, mt, dstRoot, ".", &dirModes); err != nil {
+		if err := e.flattenSubtree(i, mt, dstRoot, ".", beneath[i], &dirModes); err != nil {
 			dstRoot.Close()
 			return nil, false, err
 		}
@@ -1965,7 +2000,7 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 	return out, hasFilled, nil
 }
 
-func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root, rel string, dirModes *[]dirMode) error {
+func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root, rel string, skip map[string]bool, dirModes *[]dirMode) error {
 	names, _, err := mt.readDir(rel, e.m.said)
 	if err != nil {
 		return err
@@ -1975,6 +2010,9 @@ func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root
 		child := name
 		if rel != "." {
 			child = pathpkg.Join(rel, name)
+		}
+		if skip[child] {
+			continue // another mount's, copied by it
 		}
 		var srcSt syscall.Stat_t
 		if err := mt.statRaw(child, false, &srcSt); err != nil {
@@ -1994,7 +2032,7 @@ func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root
 			}
 			e.hostRemap[oldID] = hostFileOf(&dstSt)
 			*dirModes = append(*dirModes, dirMode{child, os.FileMode(srcSt.Mode & 0o7777), mtim})
-			if err := e.flattenSubtree(mountIdx, mt, dstRoot, child, dirModes); err != nil {
+			if err := e.flattenSubtree(mountIdx, mt, dstRoot, child, skip, dirModes); err != nil {
 				return err
 			}
 		case syscall.S_IFLNK:
@@ -4167,6 +4205,9 @@ func (s *Snapshot) Save(dir string) error {
 	remap := map[hostFile]hostFile{}
 	for i := range s.state.Mounts {
 		sm := &s.state.Mounts[i]
+		if slices.ContainsFunc(s.state.Mounts, func(o snapMount) bool { return strings.HasPrefix(sm.SubDir, o.SubDir+"/") }) {
+			continue // in the copy of the mount it is beneath
+		}
 		mRemap, err := cloneMountTree(filepath.Join(s.mountsDir, sm.SubDir), filepath.Join(mountsOut, sm.SubDir))
 		if err != nil {
 			return fmt.Errorf("save snapshot mount %s: %w", sm.Guest, err)
@@ -4657,6 +4698,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	// Patch moved template inodes if snapshot mountsDir moved across disks/dirs.
 	for i := range m.mounts {
 		mt := &m.mounts[i]
+		mt.keptToUpper()
 		if relocated[i] {
 			inoMap := map[uint64]uint64{}
 			for kRel, kv := range mt.kept {
@@ -4836,7 +4878,7 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 	}
 
 	for i, sm := range s.state.Mounts {
-		baseSub := filepath.Join(s.mountsDir, sm.SubDir)
+		baseSub := filepath.Join(s.mountsDir, filepath.FromSlash(sm.SubDir))
 		var st syscall.Stat_t
 		if syscall.Lstat(baseSub, &st) == nil && (uint64(st.Dev) != sm.BaseDev || st.Ino != sm.BaseIno) {
 			relocated[i] = true
@@ -4850,7 +4892,7 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 		} else if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
 			upperHost = em.Host
 		} else {
-			upperHost = filepath.Join(upperDataRoot, "volume", sm.SubDir)
+			upperHost = filepath.Join(upperDataRoot, "volume", filepath.FromSlash(sm.SubDir))
 			if err := os.MkdirAll(upperHost, 0o755); err != nil {
 				return nil, owned, nil, err
 			}

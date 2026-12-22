@@ -725,12 +725,7 @@ func (m *Machine) bootMounts() (err error) {
 	defer guard(&err)
 	for i := range m.mounts {
 		mt := &m.mounts[i]
-		if mt.hasOverlay() && mt.baseRootID != (hostFile{}) && mt.upperRootID != (hostFile{}) {
-			if k, ok := mt.kept["."]; ok && k.ino == mt.baseRootID.ino {
-				k.ino = mt.upperRootID.ino
-				mt.kept["."] = k
-			}
-		}
+		mt.keptToUpper()
 		m.claim(mt)
 		m.boot(mt)
 	}

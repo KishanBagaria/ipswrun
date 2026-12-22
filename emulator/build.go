@@ -1212,6 +1212,13 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 		}
 		mounts = append(mounts, mt)
 	}
+	if !embedded {
+		// The volume's own root, where a Mac has it mounted: what is on it and in none of the
+		// paths above (Spotlight's .Spotlight-V100, .fseventsd), which root may make there. The
+		// paths above are kept in it, so that it lists them as a Mac's does; they are reached
+		// by their own mounts (see mergedPath).
+		mounts = append(mounts, volumeMountWithBase(image, host, base, dataMount, dataTemplate, ""))
+	}
 	return mounts, nil
 }
 
@@ -1225,19 +1232,53 @@ func prebootTemplate(rel string) (TemplateEntry, error) {
 	return TemplateEntry{}, nil
 }
 
+// prebootDir is where Preboot is kept in a data directory: beside the data volume's own folder,
+// not in it, as a Mac's Preboot is a volume of its own and its data volume has nothing of it.
+// oldPrebootDir is where builds before this kept it, in the data volume's folder.
+const prebootDir = "preboot"
+
+var oldPrebootDir = filepath.Join("volume", filepath.FromSlash(strings.TrimPrefix(preboot, "/")))
+
 func prebootMount(host, base string) (Mount, error) {
 	// Keep the backing tree in the set copied by CloneDataDir. Unlike a
 	// firmlink it has its own filesystem identity and no Data template.
-	mt := storedMount(host, base, preboot, strings.TrimPrefix(preboot, "/"))
-	mt.Template, mt.TemplateAt = prebootTemplate, preboot
 	root, err := os.OpenRoot(host)
 	if err != nil {
 		return Mount{}, err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(filepath.Join("volume", preboot), 0o755); err != nil {
+	// A data directory of an earlier build has Preboot in its data volume's folder: it is moved
+	// beside it, keeping its files' numbers (and so what the record says of them), and the
+	// folders made on the way to it go where nothing else is in them.
+	if _, err := root.Lstat(prebootDir); errors.Is(err, os.ErrNotExist) {
+		if fi, err := root.Lstat(oldPrebootDir); err == nil && fi.IsDir() {
+			if err := root.Rename(oldPrebootDir, prebootDir); err != nil {
+				return Mount{}, err
+			}
+			for dir := filepath.Dir(oldPrebootDir); dir != "volume"; dir = filepath.Dir(dir) {
+				if root.Remove(dir) != nil {
+					break
+				}
+			}
+		}
+	}
+	if err := root.MkdirAll(prebootDir, 0o755); err != nil {
 		return Mount{}, err
 	}
+	mt := Mount{Guest: preboot, Host: filepath.Join(host, prebootDir), Record: filepath.Join(host, "filled")}
+	if base != "" {
+		// limit(diverge): a --data-base made by a build that kept Preboot in the data volume's folder still shows it in /System/Volumes/Data/System/Volumes/Preboot, as a base is not changed; Preboot is read from there
+		for _, dir := range []string{prebootDir, oldPrebootDir} {
+			if info, err := os.Stat(filepath.Join(base, dir)); err == nil && info.IsDir() {
+				mt.Base = filepath.Join(base, dir)
+				if _, err := os.Stat(filepath.Join(base, "filled")); err == nil {
+					mt.BaseRecord = filepath.Join(base, "filled")
+				}
+				break
+			}
+		}
+	}
+	mt.Template, mt.TemplateAt = prebootTemplate, preboot
 	return mt, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -128,27 +129,27 @@ func cloneDataDirRemap(src, dst string) (map[hostFile]hostFile, error) {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return nil, err
 	}
-	srcVol := filepath.Join(src, "volume")
-	dstVol := filepath.Join(dst, "volume")
-	hasVol := false
-	if st, err := os.Stat(srcVol); err == nil && st.IsDir() {
-		hasVol = true
-		if err := os.MkdirAll(dstVol, 0o755); err != nil {
+	// A data directory keeps the data volume in volume and Preboot in preboot, and what was
+	// said of their files in filled; anything else is copied as a tree of its own.
+	var parts []string
+	for _, part := range []string{"volume", prebootDir} {
+		if st, err := os.Stat(filepath.Join(src, part)); err == nil && st.IsDir() {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return cloneMountTree(src, dst)
+	}
+	remap := map[hostFile]hostFile{}
+	for _, part := range parts {
+		r, err := cloneMountTree(filepath.Join(src, part), filepath.Join(dst, part))
+		if err != nil {
 			return nil, err
 		}
-	} else {
-		srcVol = src
-		dstVol = dst
+		maps.Copy(remap, r)
 	}
-
-	remap, err := cloneMountTree(srcVol, dstVol)
-	if err != nil {
+	if err := rewriteFilledRecord(filepath.Join(src, "filled"), filepath.Join(dst, "filled"), remap); err != nil {
 		return nil, err
-	}
-	if hasVol {
-		if err := rewriteFilledRecord(filepath.Join(src, "filled"), filepath.Join(dst, "filled"), remap); err != nil {
-			return nil, err
-		}
 	}
 	return remap, nil
 }
@@ -311,6 +312,28 @@ func rewriteFilledRecord(srcPath, dstPath string, remap map[hostFile]hostFile) e
 		return err
 	}
 	return bw.Flush()
+}
+
+// keptToUpper has what the record says of a folder of the base say it of the same folder in the
+// upper, where the upper has one made for it before the run (the mount's own, and those on the
+// way to the mounts beneath it), so that it is not taken for another.
+func (m *mounted) keptToUpper() {
+	if !m.hasOverlay() {
+		return
+	}
+	for rel, k := range m.kept {
+		if m.opaque[cleanRel(rel)] || m.masked(rel) {
+			continue // made anew over the base's: not the folder the record is of
+		}
+		var base, upper syscall.Stat_t
+		if statInRoot(m.base, rel, false, &base) != nil || uint64(base.Ino) != k.ino || base.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			continue
+		}
+		if statInRoot(m.root, rel, false, &upper) == nil && upper.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+			k.ino = uint64(upper.Ino)
+			m.kept[rel] = k
+		}
+	}
 }
 
 func (m *mounted) hasOverlay() bool { return m != nil && m.base != nil }

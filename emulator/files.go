@@ -3764,8 +3764,11 @@ func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) boo
 // mayAdd is why a name that is not there may not be put into the directory it would be in:
 // who asks may not write that directory (EACCES), as measured of a file, a directory, a link, a
 // second name, a named pipe, a socket's name and a file moved in, in directories of the data
-// volume that are root's (tests/kernel/files/dirmay.c). A name that is there is said of first
-// (EEXIST), so nothing is refused here for it.
+// volume that are root's (tests/kernel/files/dirmay.c). A directory that is restricted refuses
+// it first (EPERM), as the system's protection is asked before the directory's permissions:
+// measured of a directory as nobody (tests/kernel/files/datarootroot.c), and of the others from
+// the source (vn_authorize_create, vn_authorize_mkdir, link). A name that is there is said of
+// first (EEXIST), so nothing is refused here for it.
 func (p *Process) mayAdd(t target, path string, directory bool) int64 {
 	defer p.aclParentSearch(t)()
 	if _, err := t.lstat(); err == nil {
@@ -3779,10 +3782,13 @@ func (p *Process) mayAddName(path string, directory bool) int64 {
 	if directory {
 		right = rightAppendData
 	}
+	if errno := p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), false); errno != 0 {
+		return errno
+	}
 	if dir, ok := p.directoryOf(path); ok && !p.permitsRights(dir, 2, right) {
 		return -eACCES
 	}
-	return p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), false)
+	return 0
 }
 
 // mayTake is why a name that is there may not be taken out of its directory, removed or moved:
@@ -5394,8 +5400,8 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 // under it, a file answered here, one that may not be reached) is not found here.
 func (p *Process) inListed(dir *dirCursor, child, name string) (target, bool) {
 	at := dir.at
-	if at.mt == nil || p.refusals[child] != 0 || p.blockedAt(child) {
-		return target{}, false
+	if at.mt == nil || p.refusals[child] != 0 || p.blockedAt(child) || p.mergedPath(child) != child {
+		return target{}, false // the last: a firmlink's place on the data volume, which is its own mount's
 	}
 	switch {
 	case child == GuestExe, child == p.path, child == guestDyld, child == passwdFile, child == masterPasswdFile, strings.HasPrefix(child, GuestHooks):
@@ -6655,7 +6661,7 @@ func (p *Process) mergedPath(path string) string {
 	var target, source string
 	for i := range p.mounts {
 		mt := &p.mounts[i]
-		if under(path, mt.guest) {
+		if under(path, mt.guest) && mt.guest != dataMount {
 			return path // an explicit mount at the physical path
 		}
 		if at := mt.firmlinkTarget(); len(at) > len(target) && under(path, at) {

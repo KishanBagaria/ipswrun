@@ -110,6 +110,8 @@ introspect	tests/kernel/proc	macos,ios
 # datavolume needs a data volume, which only a macOS release says how to make; it is given a new one.
 datavolume	tests/kernel/files	macos	--data "$out/data-{build}"
 dataroot	tests/kernel/files	macos
+# datarootroot makes a directory in the data volume's root as root, as Spotlight does.
+datarootroot	tests/kernel/files	macos	--root
 # coordinated writes under file coordination, which the release's filecoordinationd answers.
 coordinated	tests/kernel/files	macos	--on-demand com.apple.FileCoordination
 # detach asks launchd to leave the console's session, which was measured on a Mac only.

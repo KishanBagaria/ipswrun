@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 913 sites across 151 files |
-| Structured `// limit(...)` annotations | 463 |
-| Source-comment epistemic caveats | 180 (78 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 464 |
+| Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2371,6 +2371,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | /System/Cryptexes/OS and App are seen as the grafts' directories themselves, where a Mac has symbolic links to them. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | Preboot contains only the cryptexes' grafts (OS and App) and files created by the guest. Other boot-generated contents are absent. |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | a --data-base made by a build that kept Preboot in the data volume's folder still shows it in /System/Volumes/Data/System/Volumes/Preboot, as a base is not changed; Preboot is read from there |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a service bundle that asks for its address space to be laid out with high-bit ASLR (WebKit's web content) is laid out as any other, as nothing here is placed at random |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
@@ -2814,7 +2815,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (78)</summary>
+<summary>From XNU source (unmeasured) (79)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2828,6 +2829,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/cputimers.go`](emulator/cputimers.go) | cpuBecomes is what a program the process becomes has: its timers, as measured, and all of the limit again, from the source. |
 | [`emulator/fifos.go`](emulator/fifos.go) | O_DIRECTORY: from the source |
 | [`emulator/fifos.go`](emulator/fifos.go) | what one holds: from the source (PIPSIZ), not measured |
+| [`emulator/files.go`](emulator/files.go) | A directory that is restricted refuses it first (EPERM), as the system's protection is asked before the directory's permissions: measured of a directory as nobody (tests/kernel/files/datarootroot.c), and of the others from the source… |
 | [`emulator/files.go`](emulator/files.go) | A group is the file's if the process is in it at all (from the source). From the source and not measured: root may read and write anything, and run what anyone may run and any directory, whatever a list says. |
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root may read and write anything, and run what anyone may run and any directory. |
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root passes any directory. |

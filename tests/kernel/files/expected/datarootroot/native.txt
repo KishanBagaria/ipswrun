@@ -1,0 +1,19 @@
+Users: listed as stat says; the same as /Users
+Library: listed as stat says; the same as /Library
+private: listed as stat says; the same as /private
+usr: mode 40755, owner 0:0, flags 0x88000
+System: mode 40755, owner 0:0, flags 0x80000
+System/Library: mode 40755, owner 0:0, flags 0x80000
+System holds: Library
+System/Volumes: No such file or directory
+open: done
+mkdirat: done
+  stat: mode 40700, owner 0:0, device the root's
+  listed: as stat says
+  stat as /<name>: No such file or directory
+mkdirat again: File exists
+mkdir as /<name>: Read-only file system
+mkdir as nobody: Permission denied
+mkdir in System as nobody: Operation not permitted
+rmdir: done
+  stat: No such file or directory

@@ -40,6 +40,9 @@ func (p *Process) listedInode(path string, host uint64) uint64 {
 	if path == volumeOf(path).mount {
 		return rootInode
 	}
+	if path == dataMount && !p.cache.Platform.Embedded() {
+		return dataRootInode
+	}
 	if ino := p.inodes[path]; ino != 0 {
 		return ino
 	}

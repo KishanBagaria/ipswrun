@@ -122,11 +122,57 @@ func TestPrebootNestedMount(t *testing.T) {
 
 func TestPrebootBackingPath(t *testing.T) {
 	host, outside := t.TempDir(), t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(host, "volume")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(host, prebootDir)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := prebootMount(host, ""); err == nil {
-		t.Fatal("followed volume symlink outside the data directory")
+		t.Fatal("followed preboot symlink outside the data directory")
+	}
+}
+
+// Preboot is beside the data volume's folder, not in it; a data directory of an earlier build,
+// which kept it in the volume's folder, has it moved there with the same files.
+func TestPrebootBesideDataVolume(t *testing.T) {
+	host := t.TempDir()
+	old := filepath.Join(host, oldPrebootDir)
+	if err := os.MkdirAll(filepath.Join(host, "volume", "System", "Library"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "made"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(filepath.Join(old, "made"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt, err := prebootMount(host, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mt.Host != filepath.Join(host, prebootDir) {
+		t.Errorf("Preboot is kept at %s", mt.Host)
+	}
+	after, err := os.Stat(filepath.Join(mt.Host, "made"))
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("an earlier build's Preboot file was not moved: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(host, "volume", "System", "Volumes")); !os.IsNotExist(err) {
+		t.Errorf("the data volume's folder still has System/Volumes: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(host, "volume", "System", "Library")); err != nil {
+		t.Errorf("the data volume's System/Library went with it: %v", err)
+	}
+	// A base of an earlier build is read where it has Preboot, and not changed.
+	lower := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(lower, oldPrebootDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	over, err := prebootMount(t.TempDir(), lower)
+	if err != nil || over.Base != filepath.Join(lower, oldPrebootDir) {
+		t.Errorf("Preboot of an earlier build's base: %s, %v", over.Base, err)
 	}
 }
 
