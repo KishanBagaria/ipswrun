@@ -5,3 +5,4 @@ ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
 $(BIN)/nfsstatsroot: nfsstats.c
+$(BIN)/volattrs: LIBS = -framework CoreFoundation

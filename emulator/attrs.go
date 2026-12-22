@@ -558,7 +558,7 @@ var (
 		{0x40000, 16, func(c *attrContext) []byte { return []byte(c.volume().uuid) }}, // its own, as each volume of a Mac's has
 		{0x80000, 4, func(c *attrContext) []byte { return le32(c.volume().ext) }},     // extended mount flags
 		{0x10000000, 8, nil}, {0x20000000, 8, nil}, // quota and reserved sizes
-		{0x40000000, 40, func(*attrContext) []byte { return supportedAttrs }},
+		{0x40000000, 40, attrSupported},
 		{0x100000, 0, always(str("apfs"))}, // the type's name
 		// Its subtype, which is statfs's f_fssubtype: 1 on a Mac, and not measured on an iPhone.
 		{0x200000, 4, func(c *attrContext) []byte {
@@ -608,7 +608,12 @@ var (
 		// has the data volume's device everywhere else (measured on macOS 27.2).
 		{0x40, 4, func(c *attrContext) []byte { return le32(c.volume().fsid) }},
 		{0x80, 8, func(c *attrContext) []byte { return le32(c.volume().fsid, fsTypeAPFS) }},
-		{0x100, 8, nil}, {0x200, 8, nil}, {0x400, 8, nil},
+		// The clone id: of a file that is no clone, of a folder and of a link it is its own number
+		// (tests/kernel/files/volattrs.c, macOS 27.3).
+		// limit(diverge): a file made by clonefile says ATTR_CMNEXT_CLONEID is its own number, where a Mac says the number of the file it was cloned from
+		{0x100, 8, func(c *attrContext) []byte { return le64(realInode(c.ino)) }},
+		// limit(diverge): ATTR_CMNEXT_EXT_FLAGS is 0 for every file, which says that it may have extended attributes, is not sparse and shares no blocks; a Mac says of each whether that is so, and ATTR_CMNEXT_CLONE_REFCNT is 0 where a Mac counts 1 for a file with blocks and more for a cloned one
+		{0x200, 8, nil}, {0x400, 8, nil},
 		{0x800, 8, nil}, {0x1000, 4, nil},
 	}
 )
@@ -671,9 +676,25 @@ func volumeName(c *attrContext) []byte {
 	return str(pathpkg.Base(c.path))
 }
 
-// supportedAttrs is the volume saying which attributes are valid, then which are native: all the
-// emulator knows.
-var supportedAttrs []byte
+// attrSupported is a volume saying which attributes are valid, then which are native: of a Mac's
+// APFS volumes (the system's, Data and Preboot say the same) and of /dev as measured on macOS 27.3
+// (tests/kernel/files/volattrs.c). CoreServices asks this of / as it starts and asks files only for
+// the extended common attributes (the last of each five) that are valid: without
+// ATTR_CMNEXT_REALDEVID, it takes a file of the data volume to be on the system's.
+// limit(unmeasured): a Mac's volumes say the same attributes are valid and native on every macOS release, measured on 27.3 only
+func attrSupported(c *attrContext) []byte {
+	switch {
+	case c.p.cache.Platform.Embedded():
+		// limit(unmeasured): which attributes an iPhone's volume says are valid and native (ATTR_VOL_ATTRIBUTES) was not measured: those the emulator knows, and none of the extended common ones
+		return knownAttrs
+	case under(c.path, "/dev"):
+		return le32(0xc63fddbf, 0x701bd9ff, 0x5, 0x362f, 0, 0x02279cbf, 0x4002d93d, 0x4, 0x22b, 0)
+	}
+	return le32(0xffffffff, 0x709fffff, 0x7, 0x362f, 0x1ffc, 0x3efffeff, 0x7086fffd, 0x7, 0x62f, 0x1ffc)
+}
+
+// knownAttrs is every attribute the emulator knows but the extended common ones, twice.
+var knownAttrs []byte
 
 func init() {
 	for _, a := range commonAttrs {
@@ -710,7 +731,7 @@ func init() {
 			set[i] |= a.bit
 		}
 	}
-	supportedAttrs = append(le32(set[:]...), le32(set[:]...)...)
+	knownAttrs = append(le32(set[:]...), le32(set[:]...)...)
 }
 
 // parent is the number of the directory the file is in, which is the number that directory

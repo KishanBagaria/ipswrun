@@ -391,6 +391,7 @@ volumes	tests/kernel/files	macos
 firmlinks	tests/kernel/files	macos
 realids	tests/kernel/files	macos
 nofirmlink	tests/kernel/files	macos,ios
+volattrs	tests/kernel/files	macos
 fileids	tests/kernel/files	macos
 madetime	tests/kernel/files	macos
 workloops	tests/kernel/mach	macos,ios

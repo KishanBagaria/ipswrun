@@ -1,0 +1,32 @@
+/: 0 errno 0 length 44
+  valid: common 0xffffffff volume 0x709fffff directory 0x7 file 0x362f extended 0x1ffc
+  native: common 0x3efffeff volume 0x7086fffd directory 0x7 file 0x62f extended 0x1ffc
+/usr: 0 errno 0 length 44
+  valid: common 0xffffffff volume 0x709fffff directory 0x7 file 0x362f extended 0x1ffc
+  native: common 0x3efffeff volume 0x7086fffd directory 0x7 file 0x62f extended 0x1ffc
+/System/Volumes/Data: 0 errno 0 length 44
+  valid: common 0xffffffff volume 0x709fffff directory 0x7 file 0x362f extended 0x1ffc
+  native: common 0x3efffeff volume 0x7086fffd directory 0x7 file 0x62f extended 0x1ffc
+/Users: 0 errno 0 length 44
+  valid: common 0xffffffff volume 0x709fffff directory 0x7 file 0x362f extended 0x1ffc
+  native: common 0x3efffeff volume 0x7086fffd directory 0x7 file 0x62f extended 0x1ffc
+/System/Volumes/Preboot: 0 errno 0 length 44
+  valid: common 0xffffffff volume 0x709fffff directory 0x7 file 0x362f extended 0x1ffc
+  native: common 0x3efffeff volume 0x7086fffd directory 0x7 file 0x62f extended 0x1ffc
+/dev: 0 errno 0 length 44
+  valid: common 0xc63fddbf volume 0x701bd9ff directory 0x5 file 0x362f extended 0
+  native: common 0x2279cbf volume 0x4002d93d directory 0x4 file 0x22b extended 0
+/: a URL's device is the system volume's
+/usr: a URL's device is the system volume's
+/System/Library: a URL's device is the system volume's
+/System/Volumes/Data: a URL's device is the data volume's
+/Users: a URL's device is the data volume's
+/Library: a URL's device is the data volume's
+/private/var: a URL's device is the data volume's
+/tmp/volattrs.new: clone id 0 errno 0: its number
+/: clone id 0 errno 0: its number
+/usr/bin/true: clone id 0 errno 0: its number
+/System/Volumes/Data: clone id 0 errno 0: 2
+/Users: clone id 0 errno 0: its number
+/Library: clone id 0 errno 0: its number
+/etc: clone id 0 errno 0: its number

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 472 |
+| Structured `// limit(...)` annotations | 476 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2355,6 +2355,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS internal flags report resource forks, Finder info, fast promotion and directory statistics. Other on-disk flags and the history of hard links across statistics roots are not reproduced. |
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | On-demand APFS directory statistics use host block allocation, which may differ from APFS on other filesystems. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | APFS volume timestamps use file timestamps. The restore image's volume times are not yet exposed. |
+| `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | ATTR_CMNEXT_EXT_FLAGS is 0 for every file, which says that it may have extended attributes, is not sparse and shares no blocks; a Mac says of each whether that is so, and ATTR_CMNEXT_CLONE_REFCNT is 0 where a Mac counts 1 for a file with blocks and more for a cloned one |
+| `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | a file made by clonefile says ATTR_CMNEXT_CLONEID is its own number, where a Mac says the number of the file it was cloned from |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | image directory sizes count only entries visible to the guest. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
@@ -2579,8 +2581,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | a regular file with more than one name stops, for the numbers of its links are not kept; a user's own volume (on a Mac, a disk image a user attached) and iOS stop; macOS releases before 27.3 are answered as it is, and were not measured. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | an address of a map with no size, a map over 16 MiB, or a mode with bits above the low three, stops; a user's answers to write a file of another's were measured only on a disk image, which ignores owners; not measured on iOS. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | the container statistics options refused on macOS have not been measured on iOS. |
+| `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | a Mac's volumes say the same attributes are valid and native on every macOS release, measured on 27.3 only |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
+| `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | which attributes an iPhone's volume says are valid and native (ATTR_VOL_ATTRIBUTES) was not measured: those the emulator knows, and none of the extended common ones |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
 | `unmeasured` | [`emulator/avp_net.go`](emulator/avp_net.go) | the offloads Virtualization's network offers depend on what it is attached |
 | `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured. |
