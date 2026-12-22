@@ -1,0 +1,5 @@
+after instance 1: 1 process(es) of the agent
+after instance 2: 2 process(es) of the agent
+after instance 1 again: 2 process(es) of the agent
+after instance 3: 3 process(es) of the agent
+each the user's own: 1

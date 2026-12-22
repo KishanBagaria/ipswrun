@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "after instance 1: 1 process(es) of the agent\nafter instance 2: 2 process(es) of the agent\nafter instance 1 again: 2 process(es) of the agent\nafter instance 3: 3 process(es) of the agent\neach the user's own: 1\n",
+  "version": "27.2.1"
+}

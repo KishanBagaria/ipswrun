@@ -442,6 +442,7 @@ jobenvironment	tests/kernel/system	macos,ios	--root --on-demand com.apple.DumpPa
 jobvalues	tests/kernel/system	macos,ios
 userbootstrap	tests/kernel/system	macos
 otheruser	tests/kernel/system	macos	--root --on-demand com.apple.trustd.agent
+agentinstances	tests/kernel/system	macos	--on-demand com.apple.neagent
 usercontext	tests/kernel/system	macos
 sbunlink	tests/kernel/system	macos
 statusports	tests/kernel/system	macos,ios
