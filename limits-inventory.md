@@ -12,11 +12,11 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 71 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
-| Launchd routines (`emulator/launchd.go`) | 47 implemented |
+| Launchd routines (`emulator/launchd.go`) | 49 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 917 sites across 151 files |
-| Structured `// limit(...)` annotations | 477 |
-| Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 921 sites across 151 files |
+| Structured `// limit(...)` annotations | 480 |
+| Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -58,7 +58,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `710` routineSetBootstrap, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `835` routineUserContext, `839` routineUserSession, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `710` routineSetBootstrap, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `835` routineUserContext, `839` routineUserSession, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1003` routineJobRemove, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown, `1016` routineJobsOfCoalition
 
 ## Hard stop sites by file
 
@@ -133,7 +133,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 57 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 60 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 5 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
@@ -185,7 +185,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
-| [`emulator/resources.go`](emulator/resources.go) | 18 | stopKind |
+| [`emulator/resources.go`](emulator/resources.go) | 19 | stopKind |
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxbulk.go`](emulator/sandboxbulk.go) | 5 | unimplemented |
@@ -1205,7 +1205,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (57)</summary>
+<summary><code>emulator/launchd.go</code> (60)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1223,9 +1223,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of <label>, which runs: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of the driver extension %v: DriverKit programs are not run |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) with %v: only an app's job for the user at the screen, with no monitor, was read |
-| `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which is being removed, has ended or has no plist: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which is being removed or has no plist: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) with no right to send once |
+| `Machine.launchd` | `unimplemented` | launchd 1003 (a job removed) of a job that runs, or is not an app's submitted by the one that asks: not read |
 | `Machine.launchd` | `unimplemented` | launchd 1005 (a job by its label) with %v: only an agent of the user at the screen was read |
 | `Machine.launchd` | `unimplemented` | launchd 1005 of <label>, which is no agent's label: launchd's answer was not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1006 (a job's start) of <label>, which runs: not measured |
@@ -1237,15 +1238,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 1006 of <label> while a start is pending: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1007 (an extension submitted) of <path>: <why> |
 | `Machine.launchd` | `unimplemented` | launchd 1007 (an extension submitted) with %v: only a bundle's service for a process that runs was read |
-| `Machine.launchd` | `unimplemented` | launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1009 (a job's attributes by its handle) of the agent <label>, which --on-demand does not name |
+| `Machine.launchd` | `unimplemented` | launchd 1009 (a job's attributes by its handle) with %v: of an extension that was not started, or with more than a handle: not read |
 | `Machine.launchd` | `unimplemented` | launchd 1009 attrs for the job %s: |
 | `Machine.launchd` | `unimplemented` | launchd 1009 attrs for the job of pid %d: |
+| `Machine.launchd` | `unimplemented` | launchd 1009 of the job of pid %d, which has ended and is no app's: not read |
 | `Machine.launchd` | `unimplemented` | launchd 1010 (an instance of a job) of an instance <Label> has already, which has not ended: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1010 (an instance of a job) with %v, of a handle that is no extension's: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1010 (an instance of a job) with %v: only an instance by its UUID, with the profile and the environment of its job, of an extension that takes… |
 | `Machine.launchd` | `unimplemented` | launchd 1012 (the job of an endpoint) of a service whose job does not run: its handle is not kept |
 | `Machine.launchd` | `unimplemented` | launchd 1012 (the job of an endpoint) with %v |
+| `Machine.launchd` | `unimplemented` | launchd 1016 (the jobs a coalition loaded) of coalition %d, a process of which has service bundles of its own that run, or while there is a job a program… |
 | `Machine.launchd` | `unimplemented` | launchd 400 (xpc_set_event) of an event that is no dictionary, or holds a right |
 | `Machine.launchd` | `unimplemented` | launchd 400 (xpc_set_event) with flags %#x, which were not measured |
 | `Machine.launchd` | `unimplemented` | launchd 401 non-dictionary LaunchEvents entry %q/%q (%T) |
@@ -1260,7 +1263,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 817 of the agent <label>, which --on-demand does not name: launchd would start it |
 | `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
-| `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist: not measured |
 | `Machine.launchd` | `unimplemented` | launchd event stream check-in with unknown domain, handle or empty name |
 | `Machine.launchd` | `unimplemented` | launchd lookup of a non-launching name with flags 512 and others: not measured |
 | `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
@@ -1895,7 +1898,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/resources.go</code> (18)</summary>
+<summary><code>emulator/resources.go</code> (19)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1915,6 +1918,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.startKmod` | `stopKind` | kext host: the kmod_info of %s says not where it is, which the kernel then takes from the prelinked executable |
 | `kextHost.startResourceDriver` | `stopKind` | kext host: starting %s of %s: %v |
 | `kpiGetPlatform` | `stopKind` | kext host: %s asks for the platform expert (IOService::getPlatform), and none has started: IOKit is not brought up as on the device |
+| `kpiGetPlatform` | `stopKind` | kext host: IOService::getPlatform is neither a hint nor a load of the platform expert's global (%#08x) |
 | `kpiIOResourcesGetWorkLoop` | `stopKind` | kext IOResources::getWorkLoop: IOWorkLoop::workLoop not found |
 | `kpiIOResourcesGetWorkLoop` | `stopKind` | kext IOResources::getWorkLoop: IOWorkLoop::workLoop returned NULL |
 
@@ -2703,8 +2707,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to load_launchd_jobs_at_loginwindow_prompt (routine 823) is read from libxpc's use of it, not measured: it takes root on a Mac that is at its login window |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1000 is from the code that reads it and a Mac's log, not from the message; a job submitted with a monitor, for another domain than the user's at the screen, or by a label that runs was not seen and stops the run |
-| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way: of a job that does not run, or a handle launchd has not, it was not found, and stops the run. Only a process with the job-manager entitlement is answered (anyone else, root too, is told 144, as measured on macOS 27.2), which a probe of ours cannot have on a Mac with SIP on, so it cannot be measured there |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way, and from launchd's own. Only a process with the job-manager entitlement is answered (anyone else, root too, is told 144, as measured on macOS 27.2), which a probe of ours cannot have on a Mac with SIP on, so it cannot be measured there |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1012 is from libxpc's code, not measured: 113 of a port that is no service's of a job that runs is what that code expects of a port launchd has no job for |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to routine 1016 is launchd's own code's (/sbin/launchd, macOS 27.3) and its log's account of it, for no probe may hold the entitlement |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routine 1003 are from launchd's own code (/sbin/launchd, macOS 27.3) and a Mac's log, for no probe may hold the entitlement; the removal of a job that runs, or of any but an app its manager submitted, was not read and stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1005, 1013 and 1006 are from the code that reads them and a Mac's log of what it read, not from the messages: no probe may hold the entitlement that manages jobs. What it says of a label that is no agent's, of a handle it does not have, of any domain but the user's at the screen, and of the start of a job that runs or was not found by its label, was not found, and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1007 and 1010, and to 1006 of an extension, are from the code that reads them and a Mac's log and launchctl's account of the jobs, not from the messages: no probe may hold the entitlement that manages jobs. An extension whose process has ended is kept as a job that does not run (launchctl, of the aerials extension killed in a virtual Mac), and its start then is taken to run it again, which was not seen. An instance with a profile, an environment or a constraint of its own, the start of a job that runs or that takes instances, and a host that has ended, were not seen and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | of the null-port registration only an agent's and a program's in the user's domain were measured, of names no plist has and a program's of an agent's name (1100); one of another name a service has is refused (1100) as with a port |
@@ -2713,6 +2719,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the flags of a lookup that say it names an instance were measured of a Mac's launchd, and are taken to be the same on an iPhone's |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the port an agent is given for a name no plist has is taken to have a queue of two, as a program's has |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what 1001 says of a job that has ended is launchd's own code's (/sbin/launchd, macOS 27.3), which fills its answer in as it does what a monitor is told |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd makes of an extension's RunningBoard {Managed: true} is not known; its job is said of as an ExtensionKit one's, as routine 712 says natively of two PlugInKit extensions running (macOS 27.3) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
@@ -2976,7 +2983,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (69)</summary>
+<summary>Other unmeasured (68)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -3013,7 +3020,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | Not measured, and stopping if any of them is watched: a directory renamed over another, a file renamed over one with other names, two exchanged that are directories or in two directories, and a rename told how in any other way. |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | stopIfWatched stops for a change of a kind that was not measured, if it is to a watched file. |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | the call, if what it tells was not measured |
-| [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | root's domain is there on a Mac running, but whether it is by then was not measured |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |

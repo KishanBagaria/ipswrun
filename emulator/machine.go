@@ -47,7 +47,7 @@ type Machine struct {
 	// here until the machine closes (see shareCachePages).
 	cacheFrames    map[cachePage]uint64
 	framer         frameSharer
-	coalitions     uint64                         // how many coalitions launchd has made for what it started (see newCoalitions)
+	coalitions     uint64                         // how many coalitions launchd has made for what it started (see newCoalition)
 	nfsExports     []nfsExport                    // offline default exports in kernel list order
 	bootIdentity   bootIdentity                   // shared by all processes until the next boot
 	necpIDKey      [32]byte                       // per-boot application ID key (necp_client.go)
@@ -912,7 +912,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	}
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
-	p.coalitions = m.newCoalitions()
+	p.coalitions = m.jobCoalitions(p, &g)
 	if regularJob {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}

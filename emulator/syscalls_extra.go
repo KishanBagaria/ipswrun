@@ -207,17 +207,86 @@ func sysCrossarchTrap(p *Process, a []uint64) int64 {
 	return -eINVAL
 }
 
-// newCoalitions are the two coalitions launchd makes for a thing it starts, one of each kind
-// (what it uses, and what is put out of memory with it): the next two numbers the kernel comes
-// to, as every job of a Mac's launchd was measured to have (macOS 27.2). The kernel makes four
+// newCoalition is a coalition launchd makes for a thing it starts, which has one of each kind
+// (what it uses, and what is put out of memory with it): the next number the kernel comes to,
+// two in a row of a job started first, as every job of a Mac's launchd was measured to have
+// (macOS 27.2). The kernel makes four
 // as it starts, as its source has it (osfmk/kern/coalition.c): its own of each kind, 1 and 3,
 // which launchd is in too as measured, and one of each for what is left of processes that
 // crashed, 2 and 4. What a process starts is in its coalitions, as measured of a copy of a
 // process and of a shell's programs. A program run by hand is in the coalitions of the
 // application its terminal is, which is not here: it has a pair of its own.
-func (m *Machine) newCoalitions() [2]uint64 {
-	m.coalitions += 2
-	return [2]uint64{3 + m.coalitions, 4 + m.coalitions}
+func (m *Machine) newCoalition() uint64 {
+	m.coalitions++
+	return 4 + m.coalitions
+}
+
+// jobCoalitions are the coalitions of what launchd starts, as measured of a virtual Mac's jobs
+// (macOS 27.3): a process's own service bundle is in both of its client's; an extension is in one
+// of its own of what it uses, and in its host's of what is put out of memory together; a job
+// started again is in the two it was in; and an app opened again is in the one it was in of what
+// it uses, and in a new one of the other.
+func (m *Machine) jobCoalitions(p *Process, g *Guest) (ids [2]uint64) {
+	ext := g.Job != nil && g.Job.plist != nil && g.Job.plist.ext != nil
+	if g.client != nil && !ext {
+		return g.client.coalitionsOf()
+	}
+	switch {
+	case ext && g.client != nil:
+		ids[1] = g.client.coalitionsOf()[1]
+		for _, q := range slices.Backward(m.procs) {
+			if q != p && q.appClient == g.client && q.appInstance == g.instance && q.plist != nil && q.plist.Label == g.Job.Label {
+				ids[0] = q.coalitions[0]
+				break
+			}
+		}
+	case g.Job != nil && !g.Job.legacy && g.instance == "":
+		if q := m.lastJob(g.Job.key(), p); q != nil {
+			if ids[0] = q.coalitions[0]; g.Job.plist == nil || g.Job.plist.submitted == nil {
+				ids[1] = q.coalitions[1]
+			}
+		}
+	}
+	for kind := range ids { // only those it is not already in are made
+		if ids[kind] == 0 {
+			ids[kind] = m.newCoalition()
+		}
+	}
+	return ids
+}
+
+// coalitionJob is the process launchd last started for the job whose coalition this is, and
+// whether the coalition is gone, as measured of launchd (macOS 27.3): a job's are there while
+// the job is, whether it runs or not. An app's of what it uses outlives the job, and the other
+// is gone once the last process in it is; and an extension's own is gone once its host is. The
+// process is nil if the coalition is no job's.
+func (m *Machine) coalitionJob(cid uint64) (leader *Process, gone bool) {
+	which := 0
+	for _, q := range slices.Backward(m.procs) {
+		if q.plist == nil || q.plist.plist == nil {
+			continue
+		}
+		ext := q.plist.plist.ext != nil
+		if q.appClient != nil && !ext {
+			continue // in its client's
+		}
+		if q.coalitions[0] == cid {
+			leader = q
+			break
+		}
+		if q.coalitions[1] == cid && !ext {
+			leader, which = q, 1
+			break
+		}
+	}
+	switch {
+	case leader == nil || !leader.exited:
+	case leader.plist.plist.ext != nil:
+		gone = leader.appClient == nil || leader.appClient.exited
+	case leader.plist.plist.submitted != nil && which == 1:
+		gone = !slices.ContainsFunc(m.procs, func(q *Process) bool { return !q.exited && q.coalitions[1] == cid })
+	}
+	return leader, gone
 }
 
 // coalitionsOf are the coalitions a process is in: launchd, which nothing here started, in
@@ -251,7 +320,7 @@ func sysCoalitionPolicy(set bool) func(p *Process, a []uint64) int64 {
 		if cid == 0 || cid > 4+m.coalitions {
 			return -eSRCH
 		}
-		if cid == 1 || cid == 2 || cid > 4 && cid%2 == 1 {
+		if cid == 1 || cid == 2 || slices.ContainsFunc(m.procs, func(q *Process) bool { return q.coalitions[0] == cid }) {
 			return -eNOTSUP
 		}
 		if cid == 4 {

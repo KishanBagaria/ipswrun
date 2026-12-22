@@ -333,7 +333,7 @@ func TestMeasuredExtraSyscalls(t *testing.T) {
 		}
 		policy("coalition_policy_get with no entitlement", 557, ePERM, true, 999999, 1)
 		policy("coalition_policy_set with no entitlement", 556, ePERM, true, 3, 1, 0)
-		mine := p.m.newCoalitions()
+		mine := [2]uint64{p.m.newCoalition(), p.m.newCoalition()}
 		before := p.coalitions
 		p.coalitions = mine
 		p.entitlements = "<plist><dict><key>com.apple.private.coalition-policy</key><true/></dict></plist>"

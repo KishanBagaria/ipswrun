@@ -88,6 +88,8 @@ const (
 	routineJobStart          = 1006 // in no source; a job started by its handle (OSLaunchdJob start:)
 	routineJobHandleKnown    = 1013 // in no source; a handle asked back by itself (OSLaunchdJob copyJobWithHandle:)
 	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
+	routineJobRemove         = 1003 // in no source; a job taken away by its handle (OSLaunchdJob remove:)
+	routineJobsOfCoalition   = 1016 // in no source; the handles of the jobs the processes of a coalition loaded (OSLaunchdJob copyJobsLoadedByCoalition:error:)
 	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
 	routineExtensionLive     = 716  // an app extension telling launchd it is up (launch_extension_check_in_live_4UIKit)
 	routineSetBootstrap      = 710  // the dictionary a client gives its connection to a service of its own domain (xpc_connection_set_bootstrap), for the service to read (711)
@@ -962,7 +964,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// that is no job's; and of a job that runs its state (1), its program (the plist's
 		// Program, or the first of its arguments), that it is not being removed, its pid, and
 		// a port to receive from, where launchd says once how the job ended (see jobEnded).
-		// A job that has ended already was not measured.
+		// Of a job that has ended already it says what its monitor would have been told, with a
+		// port that waits for what is next: an app can end before its manager asks (Time Machine
+		// does).
+		// limit(unmeasured): what 1001 says of a job that has ended is launchd's own code's (/sbin/launchd, macOS 27.3), which fills its answer in as it does what a monitor is told
 		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
 			reply.set("error", int64(144))
 			break
@@ -972,19 +977,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(eINVAL))
 			break
 		}
-		var target *Process
-		for job, h := range m.jobHandles {
-			if bytes.Equal(h[:], handle) && (target == nil || target.exited) {
-				target = job // of an agent started again, the one that runs
-			}
-		}
+		target := m.jobByHandle(handle)
 		if target == nil {
 			reply.set("error", int64(3))
 			break
 		}
 		program := jobProgram(target)
-		if target.exited || !target.legacyKillAt.IsZero() || program == "" {
-			p.unimplemented(fmt.Sprintf("launchd 1001 of the job of pid %d, which is being removed, has ended or has no plist: not measured", target.pid), nil)
+		if target.exited && target.plist != nil && target.plist.legacy || !target.legacyKillAt.IsZero() || program == "" {
+			p.unimplemented(fmt.Sprintf("launchd 1001 of the job of pid %d, which is being removed or has no plist: not measured", target.pid), nil)
 			return false
 		}
 		monitor := &port{m: m, limit: 1, sends: 1, onces: 1}
@@ -992,8 +992,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			m.jobMonitors = map[*Process][]*port{}
 		}
 		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
-		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
-			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
+		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)})
+		if target.exited {
+			target.sayEnded(reply)
+			break
+		}
+		reply.set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
 	case routine == routineJobSubmit:
 		// An app a manager of processes has launchd run (OSLaunchdJob submitAndStart:, as
 		// runningboardd does for an app the Dock opens): the job's whole description, for the
@@ -1384,16 +1388,15 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// (see jobEnded).
 		// limit(unmeasured): routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended.
 		handle := request.uuid("job-handle")
-		var target *Process
-		for job, h := range m.jobHandles {
-			if handle != nil && bytes.Equal(h[:], handle) && (target == nil || target.exited) {
-				target = job // of a job started again, the one that runs
-			}
-		}
+		target := m.jobByHandle(handle)
 		_, entitled := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager")
 		once, _ := request.values["client-reply-port"].(xpcPort)
 		again, _ := request.values["client-port"].(xpcPort)
-		if msg.id>>28 != 1 || !entitled || target == nil || once.kind != xpcSendOnce || again.kind != xpcSend {
+		// A job that is there no more, as an app's is once its manager has had it removed, is
+		// said to be so by that right: 113 and nothing else ("job not found, returning
+		// ENOSERVICE to %d with manual pipe reply", in launchd's own code, macOS 27.3).
+		known := target != nil || handle != nil && m.extensionOf(request) == nil && !m.knownLabelHandle(handle)
+		if msg.id>>28 != 1 || !entitled || !known || once.kind != xpcSendOnce || again.kind != xpcSend {
 			p.unimplemented("launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured", nil)
 			return false
 		}
@@ -1406,6 +1409,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		if told.port == nil {
 			p.unimplemented("launchd 1002 (a job's monitor asking again) with no right to send once", nil)
 			return false
+		}
+		if target == nil {
+			body, _ := xpcEncode((&xpcDictionary{}).set("error", int64(113)))
+			enqueue(told.port, moveSendOnce<<8, xpcReply, body, launchdPID)
+			p.note("  to launchd, routine %d: %v, answered that there is no such job", routine, request)
+			return true
 		}
 		if m.jobMonitors == nil {
 			m.jobMonitors = map[*Process][]*port{}
@@ -1449,20 +1458,91 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		reply.set("attrs", attrs)
-	case routine == routineJobAttrs:
-		// What launchd says of a job, by its handle (routine 1009, AppServerSupport's
-		// propertiesForJob:, which reads of the answer what it reads of 712's: see jobAttrs).
-		// limit(unmeasured): launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way: of a job that does not run, or a handle launchd has not, it was not found, and stops the run. Only a process with the job-manager entitlement is answered (anyone else, root too, is told 144, as measured on macOS 27.2), which a probe of ours cannot have on a Mac with SIP on, so it cannot be measured there
+	case routine == routineJobRemove:
+		// A job taken away by its manager, as runningboardd does of an app that has ended
+		// (routine 1003): 144 without the entitlement, 22 with no handle, 3 of a handle that is
+		// no job's, and of an app's job that has ended an answer that says nothing more, the
+		// job gone: launchctl finds it no more, and a Mac's log has "removing job: caller =
+		// runningboardd" and then "Removed job" (macOS 27.3, a virtual Mac). Who waits to be told
+		// of the job is told its state is now 4, with 113.
+		// limit(unmeasured): launchd's answers to routine 1003 are from launchd's own code (/sbin/launchd, macOS 27.3) and a Mac's log, for no probe may hold the entitlement; the removal of a job that runs, or of any but an app its manager submitted, was not read and stops the run
 		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
 			reply.set("error", int64(144))
 			break
 		}
 		handle := request.uuid("job-handle")
-		var target *Process
-		for job, h := range m.jobHandles {
-			if bytes.Equal(h[:], handle) && !job.exited {
-				target = job
+		if handle == nil {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		target := m.jobByHandle(handle)
+		if target == nil && m.extensionOf(request) == nil && !m.knownLabelHandle(handle) {
+			reply.set("error", int64(eSRCH))
+			break
+		}
+		if target == nil || !target.exited || target.plist == nil || target.plist.plist == nil || target.plist.plist.submitted == nil || !jobManager(p) {
+			p.unimplemented("launchd 1003 (a job removed) of a job that runs, or is not an app's submitted by the one that asks: not read", nil)
+			return false
+		}
+		delete(m.jobHandles, target)
+		gone := (&xpcDictionary{}).set("job-state", uint64(4))
+		if more := target.plist.plist.submitted.values["_AdditionalProperties"]; more != nil {
+			gone.set("additional-properties", more)
+		}
+		body, _ := xpcEncode(gone.set("removing", true).set("program", jobProgram(target)).set("error", int64(113)))
+		for _, q := range m.jobMonitors[target] {
+			if !q.dead {
+				enqueue(q, moveSendOnce<<8, xpcReply, body, launchdPID)
 			}
+		}
+		delete(m.jobMonitors, target)
+	case routine == routineJobsOfCoalition:
+		// The jobs loaded by the processes of a coalition (routine 1016), which launchservicesd
+		// and loginwindow ask of an app's as it ends, to know whether it left any: 144 without
+		// the entitlement, and none of a coalition nothing is in, as launchd's log has of each
+		// app that was quit or killed ("Queried 0 attributed services: caller=launchservicesd",
+		// macOS 27.3, a virtual Mac), nor of one in which nothing was loaded: Finder's, which
+		// launchd starts again in the coalition it was in, was asked of once it ran again, and
+		// had none. A process's own service bundles and extensions are such jobs, and go as it
+		// ends: each is there until it has ended itself. The coalition is looked for by the number
+		// as it comes, which is 0 if the message has none: nothing is loaded by a coalition there
+		// is not.
+		// limit(unmeasured): launchd's answer to routine 1016 is launchd's own code's (/sbin/launchd, macOS 27.3) and its log's account of it, for no probe may hold the entitlement
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		cid := request.uint("coalition-id")
+		if len(m.legacyIdle) != 0 || slices.ContainsFunc(m.procs, func(q *Process) bool {
+			own := q.appClient != nil && slices.Contains(q.appClient.coalitions[:], cid)
+			return !q.exited && (own || q.plist != nil && q.plist.legacy)
+		}) {
+			p.unimplemented(fmt.Sprintf("launchd 1016 (the jobs a coalition loaded) of coalition %d, a process of which has service bundles of its own that run, or while there is a job a program submitted: not measured", cid), nil)
+			return false
+		}
+		reply.set("handles", []any{})
+	case routine == routineJobAttrs:
+		// What launchd says of a job, by its handle (routine 1009, AppServerSupport's
+		// propertiesForJob:, which reads of the answer what it reads of 712's: see jobAttrs).
+		// A job that has ended is there until it is removed, and is said of as one that runs is;
+		// of a handle that is no job's it is ESRCH (3), as of 1001, and with none 22: as
+		// launchd's own code has it (/sbin/launchd, macOS 27.3).
+		// limit(unmeasured): launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way, and from launchd's own. Only a process with the job-manager entitlement is answered (anyone else, root too, is told 144, as measured on macOS 27.2), which a probe of ours cannot have on a Mac with SIP on, so it cannot be measured there
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		handle := request.uuid("job-handle")
+		if handle == nil {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		target := m.jobByHandle(handle)
+		if target != nil && target.exited && m.knownLabelHandle(handle) {
+			target = nil // an agent that does not run now, said of by its label below
+		} else if target != nil && target.exited && (target.plist == nil || target.plist.plist == nil || target.plist.plist.submitted == nil) {
+			p.unimplemented(fmt.Sprintf("launchd 1009 of the job of pid %d, which has ended and is no app's: not read", target.pid), nil)
+			return false
 		}
 		var attrs *xpcDictionary
 		var why string
@@ -1491,8 +1571,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				break
 			}
 		}
+		if target == nil && m.extensionOf(request) == nil && !m.knownLabelHandle(handle) {
+			reply.set("error", int64(eSRCH))
+			break
+		}
 		if target == nil || len(request.keys) != 1 {
-			p.unimplemented("launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured", nil)
+			p.unimplemented(fmt.Sprintf("launchd 1009 (a job's attributes by its handle) with %v: of an extension that was not started, or with more than a handle: not read", request), nil)
 			return false
 		}
 		attrs, why = m.jobAttrs(target, p)
@@ -1591,13 +1675,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// macOS 27.2 of a user's program, without a type or without a cid that is a uint64 and
 		// not 0 it is EINVAL (22); asked of a domain other than the system's (type 7, and type 2
 		// with the user) 125; of the kernel's own coalition (1) and of one there is not ESRCH
-		// (3); and of a job's, of either kind, the pid launchd started for it, the coalition, the
-		// job's label and, where the job says a bundle's identifier, that (see jobBundleID:
-		// Finder's plist has one, the Dock's and the notification agent's, apps too, have none
-		// and none is said; a service bundle's process that leads its coalition, as
-		// ViewBridgeAuxiliary's does, says its own, and an app opened from the Dock what its
-		// manager gave of it). An application's own service bundle's process is in its
-		// application's coalition, which that leads. The answer has that and nothing else.
+		// (3); and of a job's, of either kind, the pid launchd started for it, or -1 once that
+		// has ended (macOS 27.3; see coalitionJob for how long the coalition is there), the
+		// coalition, the job's label, with its instance's UUID after a point if it is one, and,
+		// where the job says a bundle's identifier, that (see jobBundleID: Finder's plist has
+		// one, the Dock's and the notification agent's, apps too, have none and none is said; a
+		// service bundle's process that leads its coalition, as ViewBridgeAuxiliary's does, says
+		// its own, and an app opened from the Dock what its manager gave of it). The answer has
+		// that and nothing else.
 		bare = true
 		kind, typed := request.values["type"].(uint64)
 		cid, ok := request.values["cid"].(uint64)
@@ -1612,18 +1697,20 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		case cid == 1 || cid > 4+m.coalitions:
 			reply.set("error", int64(eSRCH))
 		default:
-			var leader *Process
-			for _, q := range m.procs { // the first of the coalition is the one launchd started
-				if q.coalitions[0] == cid || q.coalitions[1] == cid {
-					leader = q
-					break
-				}
+			leader, gone := m.coalitionJob(cid)
+			if gone {
+				reply.set("error", int64(eSRCH))
+				break
 			}
-			if leader == nil || leader.exited || leader.plist == nil || leader.plist.plist == nil || leader.plist.plist.application {
-				p.unimplemented(fmt.Sprintf("launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured", cid), nil)
+			if leader == nil {
+				p.unimplemented(fmt.Sprintf("launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist: not measured", cid), nil)
 				return false
 			}
-			reply.set("leader-pid", int64(leader.pid)).set("cid", cid).set("name", leader.plist.Label)
+			pid := int64(leader.pid)
+			if leader.exited {
+				pid = -1
+			}
+			reply.set("leader-pid", pid).set("cid", cid).set("name", instanceLabel(leader))
 			if id := jobBundleID(leader); id != "" {
 				reply.set("bundle_identifier", id)
 			}
@@ -2676,15 +2763,20 @@ func (m *Machine) jobEnded(p *Process) {
 		if q.dead {
 			continue
 		}
-		namespace := uint64(0)
-		if p.endSignal != 0 {
-			namespace = 2
-		}
-		body, _ := xpcEncode((&xpcDictionary{}).set("os-reason-ns", namespace).set("os-reason-code", uint64(p.endSignal)).
-			set("wait4-status", int64(p.status())).set("program", jobProgram(p)).set("job-state", uint64(3)).
-			set("removing", false).set("os-reason-flags", uint64(0)))
+		body, _ := xpcEncode(p.sayEnded(&xpcDictionary{}))
 		enqueue(q, moveSendOnce<<8, xpcReply, body, launchdPID)
 	}
+}
+
+// sayEnded puts in a message what launchd says of a job whose process this was (see jobEnded).
+func (p *Process) sayEnded(to *xpcDictionary) *xpcDictionary {
+	namespace := uint64(0)
+	if p.endSignal != 0 {
+		namespace = 2
+	}
+	return to.set("os-reason-ns", namespace).set("os-reason-code", uint64(p.endSignal)).
+		set("wait4-status", int64(p.status())).set("program", jobProgram(p)).set("job-state", uint64(3)).
+		set("removing", false).set("os-reason-flags", uint64(0))
 }
 
 // extensionJob is a job a manager of processes gave launchd for an app extension (routine 1007),
@@ -2727,6 +2819,37 @@ func (m *Machine) jobHandle(p *Process) xpcUUIDValue {
 	}
 	m.jobHandles[p] = h
 	return h
+}
+
+// jobByHandle is the process of the job a handle is of: of a job started again, the one that
+// runs, or the last that ran; nil if there is none.
+func (m *Machine) jobByHandle(handle []byte) (target *Process) {
+	for job, h := range m.jobHandles {
+		if bytes.Equal(h[:], handle) && (target == nil || target.exited && (!job.exited || job.pid > target.pid)) {
+			target = job
+		}
+	}
+	return target
+}
+
+// knownLabelHandle is whether a handle was given for an agent's label (see labelHandle).
+func (m *Machine) knownLabelHandle(handle []byte) bool {
+	for _, h := range m.labelHandles {
+		if bytes.Equal(h[:], handle) {
+			return true
+		}
+	}
+	return false
+}
+
+// instanceLabel is the label launchd says a job by: its plist's, and of an instance the
+// instance's UUID after it, as measured of loginwindow and of chronod's widgets (macOS 27.3).
+func instanceLabel(p *Process) string {
+	id, err := hex.DecodeString(strings.TrimPrefix(p.appInstance, " "))
+	if err != nil || len(id) != 16 {
+		return p.plist.Label
+	}
+	return fmt.Sprintf("%s.%X-%X-%X-%X-%X", p.plist.Label, id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }
 
 func newJobHandle() (h xpcUUIDValue) {

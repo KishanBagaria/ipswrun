@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -419,6 +420,15 @@ func TestLaunchdJobMonitorAgain(t *testing.T) {
 	if list := p.m.jobMonitors[p]; len(list) != 1 || list[0] != monitor {
 		t.Fatalf("the job's monitors are %v", list)
 	}
+	// Of a job that is gone it is told so, by the right it gave.
+	monitor.onces++
+	again := p.newPort()
+	p.names[again] = &right{port: monitor, once: true}
+	delete(p.m.jobHandles, p)
+	if !send(0x10000000|routineJobMonitorAgain, (&xpcDictionary{}).set("client-reply-port", xpcPort{xpcSendOnce, again}).
+		set("job-handle", handle).set("client-port", xpcPort{xpcSend, monitor.name})) || len(monitor.queue) != 1 || len(p.m.jobMonitors[p]) != 1 {
+		t.Fatalf("of a job that is gone: %d messages", len(monitor.queue))
+	}
 }
 
 // An app extension a manager of processes submits is a job of its host's domain: the same job
@@ -529,6 +539,138 @@ func TestLaunchdSubmittedApp(t *testing.T) {
 		attrs.values["jp-priority"] != int64(100) || attrs.values["additional-properties"] != more || attrs.uint("service-type") != 4 || attrs.values["path"] != nil {
 		t.Fatalf("the manager is told %v", attrs)
 	}
+}
+
+// A job's coalitions once its process has ended, as measured of a virtual Mac's launchd (macOS
+// 27.3): an agent's are there with no process, and are the ones it is in when it runs again; an
+// app's of what it uses is there, and the other is not; an extension's own is there while its
+// host is; and an app's job is one its manager can still ask of, and take away.
+func TestLaunchdEndedJobs(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		start := func(job *launchdJob, client *Process, instance string) *Process {
+			q := siblingProcess(t, p, 501)
+			q.plist, q.appClient, q.appInstance = &Job{Label: job.Label, Agent: true, plist: job}, client, instance
+			q.coalitions = m.jobCoalitions(q, &Guest{Job: q.plist, client: client, instance: instance})
+			return q
+		}
+		said := func(cid uint64) string {
+			r := askLaunchdDictionary(t, p, routineCoalitionInfo, (&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("cid", cid))
+			return fmt.Sprint(r.values["error"], r.values["leader-pid"], r.values["name"])
+		}
+		check := func(what string, q *Process, first, second string) {
+			t.Helper()
+			if got := said(q.coalitions[0]); got != first {
+				t.Errorf("%s: the first is %s, want %s", what, got, first)
+			}
+			if got := said(q.coalitions[1]); got != second {
+				t.Errorf("%s: the second is %s, want %s", what, got, second)
+			}
+		}
+		runs := func(q *Process, label string) string { return fmt.Sprint(nil, int64(q.pid), label) }
+		ended := func(label string) string { return fmt.Sprint(nil, int64(-1), label) }
+		none := fmt.Sprint(int64(eSRCH), nil, nil)
+
+		agent := &launchdJob{Label: "test.agent", agent: true}
+		a := start(agent, nil, "")
+		check("an agent", a, runs(a, "test.agent"), runs(a, "test.agent"))
+		a.exited = true
+		check("an ended agent", a, ended("test.agent"), ended("test.agent"))
+		again := start(agent, nil, "")
+		if again.coalitions != a.coalitions || m.coalitions != 2 { // and none was made that nothing is in
+			t.Errorf("an agent started again is in %v, was in %v", again.coalitions, a.coalitions)
+		}
+		check("an agent started again", a, runs(again, "test.agent"), runs(again, "test.agent"))
+
+		app := &launchdJob{Label: "application.test", agent: true, submitted: &xpcDictionary{}}
+		b := start(app, nil, "")
+		bundle := start(&launchdJob{Label: "test.bundle", agent: true, xpcService: true, application: true}, b, "")
+		if bundle.coalitions != b.coalitions {
+			t.Errorf("an app's service bundle is in %v, the app in %v", bundle.coalitions, b.coalitions)
+		}
+		ext := start(&launchdJob{Label: "test.ext", agent: true, xpcService: true, ext: &extensionBundle{}}, b, " 0102030405060708090a0b0c0d0e0f10")
+		check("an extension", ext, runs(ext, "test.ext.01020304-0506-0708-090A-0B0C0D0E0F10"), runs(b, "application.test"))
+		ext.exited = true
+		check("an ended extension", ext, ended("test.ext.01020304-0506-0708-090A-0B0C0D0E0F10"), runs(b, "application.test"))
+		b.exited = true
+		check("an ended app, a service of whose runs", b, ended("application.test"), ended("application.test"))
+		bundle.exited = true
+		check("an ended app", b, ended("application.test"), none)
+		check("an ended host's extension", ext, none, none)
+		made := m.coalitions
+		if c := start(app, nil, ""); c.coalitions != [2]uint64{b.coalitions[0], 4 + made + 1} || m.coalitions != made+1 {
+			t.Errorf("an app opened again is in %v, was in %v", c.coalitions, b.coalitions)
+		} else {
+			c.exited = true
+		}
+
+		handle := (&xpcDictionary{}).set("job-handle", m.jobHandle(b))
+		restarted := (&xpcDictionary{}).set("coalition-id", again.coalitions[1])
+		coalition := (&xpcDictionary{}).set("coalition-id", b.coalitions[1])
+		for _, routine := range []uint32{routineJobRemove, routineJobsOfCoalition} {
+			if got := askLaunchdDictionary(t, p, routine, handle).values["error"]; got != int64(144) {
+				t.Errorf("routine %d without the entitlement: %v", routine, got)
+			}
+		}
+		p.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><string>com.apple.runningboard</string></dict></plist>"
+		if got, _ := askLaunchdDictionary(t, p, routineJobsOfCoalition, coalition).values["handles"].([]any); got == nil || len(got) != 0 {
+			t.Errorf("the jobs an ended app left are %v", got)
+		}
+		if got, _ := askLaunchdDictionary(t, p, routineJobsOfCoalition, restarted).values["handles"].([]any); got == nil || len(got) != 0 {
+			t.Errorf("the jobs of an agent started again are %v", got)
+		}
+		if got, _ := askLaunchdDictionary(t, p, routineJobsOfCoalition, &xpcDictionary{}).values["handles"].([]any); got == nil || len(got) != 0 {
+			t.Errorf("the jobs of no coalition are %v", got)
+		}
+		stops := func(what string, routine uint32, request *xpcDictionary) {
+			t.Helper()
+			survey, missing := p.survey, len(p.missing)
+			p.survey = true
+			body, _ := xpcEncode(request)
+			reply := p.newReceive()
+			raw := append(header(0x1513, uint32(24+len(body)), reply.name, 0x40000000|routine), body...)
+			if p.m.launchd(p, message{bits: 0x1513, local: reply.name, id: 0x40000000 | routine}, raw) || len(p.missing) == missing {
+				t.Errorf("%s did not stop", what)
+			}
+			p.survey, p.missing = survey, p.missing[:missing]
+		}
+		bundle.exited = false
+		stops("the jobs of an ended app, one of which runs yet", routineJobsOfCoalition, coalition)
+		bundle.exited = true
+
+		// Of an agent that ran twice and has ended, what is said is of the last time.
+		m.labelHandles = map[string]xpcUUIDValue{"test.agent": newJobHandle()}
+		idle := (&xpcDictionary{}).set("job-handle", m.jobHandle(a))
+		if m.jobHandle(again) != m.jobHandle(a) {
+			t.Error("an agent started again has another handle")
+		}
+		again.exited, a.endSignal = true, sigKill
+		for range 20 {
+			if r := askLaunchdDictionary(t, p, routineJobOfHandle, idle); r.values["wait4-status"] != int64(0) || r.uint("os-reason-ns") != 0 {
+				t.Fatalf("an agent that ran twice is said to have ended as %v", r)
+			}
+		}
+		stops("the attributes of an agent that does not run, asked with more", routineJobAttrs, (&xpcDictionary{}).set("job-handle", m.jobHandle(a)).set("more", uint64(1)))
+		b.plist.Program = "/Applications/Test.app/Contents/MacOS/Test"
+		if r := askLaunchdDictionary(t, p, routineJobOfHandle, handle); r.uint("job-state") != 3 || r.values["wait4-status"] != int64(0) || r.values["pid"] != nil || r.values["monitor"] == nil || len(m.jobMonitors[b]) != 1 {
+			t.Errorf("an ended app's job is %v, with %d monitors", r, len(m.jobMonitors[b]))
+		}
+		if attrs, _ := askLaunchdDictionary(t, p, routineJobAttrs, handle).values["attrs"].(*xpcDictionary); attrs == nil || attrs.string("label") != "application.test" {
+			t.Errorf("an ended app's job is %v", attrs)
+		}
+		if r := askLaunchdDictionary(t, p, routineJobRemove, handle); r.values["error"] != nil {
+			t.Errorf("an ended app's job removed: %v", r)
+		}
+		for _, routine := range []uint32{routineJobRemove, routineJobAttrs} {
+			if got := askLaunchdDictionary(t, p, routine, handle).values["error"]; got != int64(eSRCH) {
+				t.Errorf("routine %d of a job removed: %v", routine, got)
+			}
+			if got := askLaunchdDictionary(t, p, routine, &xpcDictionary{}).values["error"]; got != int64(eINVAL) {
+				t.Errorf("routine %d of no handle: %v", routine, got)
+			}
+		}
+	})
 }
 
 // An extension's telling launchd it is up (routine 716), asked by a process that is none: a

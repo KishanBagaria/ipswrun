@@ -3423,7 +3423,7 @@ func (p *Process) mayInspect(uid uint32, flavor uint64) bool {
 }
 
 // kernelCoalitions is proc_pidinfo's flavour 20 of the kernel and of launchd, which are in the
-// kernel's own two coalitions (see newCoalitions).
+// kernel's own two coalitions (see newCoalition).
 func (p *Process) kernelCoalitions(buf uint64) int64 {
 	p.write(buf, le64(1, 3, 0, 0, 0))
 	return 40
@@ -3463,7 +3463,7 @@ const (
 	pidUniqueInfo      = 17 // PROC_PIDUNIQIDENTIFIERINFO
 	pidBSDInfoUnique   = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
 	pidArchInfo        = 19 // PROC_PIDARCHINFO
-	pidCoalitionInfo   = 20 // PROC_PIDCOALITIONINFO: the coalitions it is in (see newCoalitions)
+	pidCoalitionInfo   = 20 // PROC_PIDCOALITIONINFO: the coalitions it is in (see newCoalition)
 	pidRegionPathInfo2 = 22 // PROC_PIDREGIONPATHINFO2: struct proc_regionwithpathinfo (mapped vnodes only)
 	pidListDynKqueues  = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
 	pidListThreadIDs   = 28 // PROC_PIDLISTTHREADIDS: thread IDs
