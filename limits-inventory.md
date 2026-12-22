@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 913 sites across 151 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 914 sites across 151 files |
 | Structured `// limit(...)` annotations | 464 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -189,7 +189,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxbulk.go`](emulator/sandboxbulk.go) | 5 | unimplemented |
-| [`emulator/sandboxext.go`](emulator/sandboxext.go) | 15 | unimplemented |
+| [`emulator/sandboxext.go`](emulator/sandboxext.go) | 16 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
@@ -1956,7 +1956,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/sandboxext.go</code> (15)</summary>
+<summary><code>emulator/sandboxext.go</code> (16)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1969,6 +1969,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path of the system or Preboot volume with a link in it: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a letter that is not ASCII |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a link in it: <path> |
+| `Process.sandboxIssue` | `unimplemented` | a sandbox extension for an HTML file of the system or Preboot volume, named by a link, or on an iPhone: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for what is in the Trash: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension of class %q for %q with flags %#x for the process %d, version %d |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension of kind %d |

@@ -1,0 +1,20 @@
+page.html: of its folder, there 01, flags 00008000
+page.htm: of its folder, there 01, flags 00008000
+a.b.htm: of its folder, there 01, flags 00008000
+.html: of its folder, there 01, flags 00008000
+PAGE.HTML: of the file, there 01, flags 00000000
+page.xhtml: of the file, there 01, flags 00000000
+page.shtml: of the file, there 01, flags 00000000
+page.txt: of the file, there 01, flags 00000000
+html: of the file, there 01, flags 00000000
+page.html, for the process itself: of its folder, there 01, flags 00038000
+a folder named folder.html: of the file, there 01, flags 00000000
+not-there.html: of its folder, there 00, flags 00000000
+hidden: of the file, there 01, flags 00000000
+nodump: of the file, there 01, flags 00000000
+/Library/WebServer/share/httpd/manual/LICENSE compressed 1
+/Library/WebServer/share/httpd/manual/LICENSE: of the file, there 01, flags 00000000
+/System/Volumes/Data/Library/WebServer/share/httpd/manual/LICENSE compressed 1
+/System/Volumes/Data/Library/WebServer/share/httpd/manual/LICENSE: of the file, there 01, flags 00000000
+/Library/WebServer/share/httpd/manual/index.html compressed 1
+/Library/WebServer/share/httpd/manual/index.html: of its folder, there 01, flags 00008000

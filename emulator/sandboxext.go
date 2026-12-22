@@ -397,12 +397,35 @@ func (p *Process) tokenTarget(pid uint64) (tokenFor, bool) {
 
 // tokenWhom is the token's fields of the process it is for: its flags (with those it says
 // besides), pid and version, or nothing of a token for the caller.
-func tokenWhom(to tokenFor, forOne bool, said uint64) string {
+func tokenWhom(to tokenFor, forOne bool, said, html uint64) string {
 	if forOne {
-		return fmt.Sprintf("%08x;%08x;%08x", toProcess|said, to.pid, to.version)
+		return fmt.Sprintf("%08x;%08x;%08x", toProcess|said|html, to.pid, to.version)
 	}
-	return "00000000;00000000;00000000"
+	return fmt.Sprintf("%08x;00000000;00000000", html)
 }
+
+// htmlFolder is the flag a token says of itself when it is of the folder of an HTML file it was
+// asked for (see htmlName).
+const htmlFolder = 0x8000
+
+// htmlName is whether a path, as it is written, names an HTML file by its last name: one ending
+// in .html or .htm, in small letters. The token for such a file that is there and no folder is
+// that of the folder it is in, with htmlFolder among its flags, for a process or for whoever
+// takes it, by a user or by root: as measured on macOS 27.3 of files of the data volume
+// (index.html of /Library/WebServer and by /System/Volumes/Data, x.htm, a.b.htm, .html, f.html
+// written so of a file named f.HTML, a link named link.html to a file beside it), where a
+// folder named d.html, and f.HTML, G.HTML, f.xhtml, f.shtml, f.mhtml, f.txt, a hard link
+// hard.txt to an HTML file, and a name.html that is not there are of themselves.
+func htmlName(path string) bool {
+	name := pathpkg.Base(path)
+	return strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm")
+}
+
+// tokenFileFlags are the flags of a file (and no folder) of the data volume that change nothing
+// of its token: UF_NODUMP, UF_IMMUTABLE, UF_COMPRESSED and UF_HIDDEN, as measured on macOS 27.3
+// (a user's files with each, and files of the release's that are compressed, as a user and as
+// root).
+const tokenFileFlags = 0x1 | 0x2 | 0x20 | 0x8000
 
 // toPid are the flags of a token asked for a process by its pid alone
 // (sandbox_extension_issue_file_to_process_by_pid).
@@ -549,6 +572,16 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	}
 	t, info, described := p.describePath("stat", of, true)
 	system := t.root == nil && p.volumeAt(whole).fsid == systemFSID
+	html := uint64(0)
+	if there == "01" && described == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && htmlName(path) {
+		if system || under(whole, preboot) || last || p.cache.Platform.Embedded() {
+			p.unimplemented("a sandbox extension for an HTML file of the system or Preboot volume, named by a link, or on an iPhone: "+path, a)
+			return -eNOSYS
+		}
+		of, whole = pathpkg.Dir(p.absolute(of)), pathpkg.Dir(whole)
+		html = htmlFolder
+		t, info, described = p.describePath("stat", of, true)
+	}
 	if described == 0 && (system || under(whole, preboot) && !p.cache.Platform.Embedded()) {
 		// Of the system volume: the volume's own id, which statfs says and stat does not,
 		// the file's number as stat says it (or its directory's, if it is not there), and
@@ -575,7 +608,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if !system {
 			dev = uint32(info.dev)
 		}
-		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, dev, info.ino, number, strings.ToLower(whole)))
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said, html), len(name), name, there, dev, info.ino, number, strings.ToLower(whole)))
 		p.write(buffer, str(token))
 		return 0
 	}
@@ -583,7 +616,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	// flagged with nothing else, is of the class it, or the nearest folder above it, is marked
 	// with (see markedClass).
 	restricted := info.flags == flagRestricted && t.root != nil && t.dataOn != 0
-	flagged := info.flags != 0 && there == "01" && !restricted // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
+	flagged := info.flags != 0 && there == "01" && !restricted && // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
+		(info.mode&syscall.S_IFMT == syscall.S_IFDIR || info.flags&^tokenFileFlags != 0)
 	// The data volume's root is no folder of the guest's, and its token is as the folders' of the
 	// volume with the flag, but for its number: the root's own (2), and not the marked one stat
 	// says (dataRootInode), as measured (macOS 27.2) of the root however it is written and of a
@@ -626,7 +660,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	if buffer == 0 {
 		return -eFAULT
 	}
-	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
+	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", tokenWhom(to, forOne, said, html), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
 	p.write(buffer, str(token))
 	return 0
 }

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "page.html: of its folder, there 01, flags 00008000\npage.htm: of its folder, there 01, flags 00008000\na.b.htm: of its folder, there 01, flags 00008000\n.html: of its folder, there 01, flags 00008000\nPAGE.HTML: of the file, there 01, flags 00000000\npage.xhtml: of the file, there 01, flags 00000000\npage.shtml: of the file, there 01, flags 00000000\npage.txt: of the file, there 01, flags 00000000\nhtml: of the file, there 01, flags 00000000\npage.html, for the process itself: of its folder, there 01, flags 00038000\na folder named folder.html: of the file, there 01, flags 00000000\nnot-there.html: of its folder, there 00, flags 00000000\nhidden: of the file, there 01, flags 00000000\nnodump: of the file, there 01, flags 00000000\n/Library/WebServer/share/httpd/manual/LICENSE compressed 1\n/Library/WebServer/share/httpd/manual/LICENSE: of the file, there 01, flags 00000000\n/System/Volumes/Data/Library/WebServer/share/httpd/manual/LICENSE compressed 1\n/System/Volumes/Data/Library/WebServer/share/httpd/manual/LICENSE: of the file, there 01, flags 00000000\n/Library/WebServer/share/httpd/manual/index.html compressed 1\n/Library/WebServer/share/httpd/manual/index.html: of its folder, there 01, flags 00008000\n",
+  "version": "27.2.1"
+}
