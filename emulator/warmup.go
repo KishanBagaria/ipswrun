@@ -1,9 +1,9 @@
 package emulator
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -44,8 +44,9 @@ type WarmOptions struct {
 // RunUntilIdle runs m in warmup mode until warmTarget (if non-nil) exits and all daemons and
 // timers settle into an idle waiting state (no runnable threads and no pending timers within the
 // short startup window).
-func (m *Machine) RunUntilIdle(timeout time.Duration, warmTarget *Process) error {
-	return m.runThere(timeout, true, warmTarget)
+func (m *Machine) RunUntilIdle(timeout time.Duration, warmTarget *Process) (err error) {
+	m.thread.do(func() { err = m.runThere(timeout, true, warmTarget) })
+	return err
 }
 
 // WarmKexts are the kernel extensions WarmOptions.Kexts may name.
@@ -68,28 +69,42 @@ func (m *Machine) warmService(name string, g *Guest) (err error) {
 
 // WarmBuild boots daemons, services, kernel extensions, and an optional warmup guest on image,
 // waits for the machine to settle cleanly into an idle state, captures a reusable Snapshot, and
-// closes the transient warmup Machine.
-func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyldcache.Cache, error) {
+// closes the transient warmup Machine. With no Timeout it has 30 seconds to settle. run.Stdin is
+// opts.Guest's: with no such guest it is left for the runs the snapshot is for.
+func WarmBuild(ctx context.Context, image *rangefs.Image, run Run, opts WarmOptions) (snap *Snapshot, cache *dyldcache.Cache, err error) {
+	if ctx.Err() != nil {
+		return nil, nil, canceled(ctx, nil)
+	}
+	if opts.Guest == nil {
+		run.Stdin = nil
+	}
+	thread, err := threadFor(run.Backend)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer thread.end()
+	owned, err := run.ownDirs()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer removeAll(owned) // the snapshot has its own copy of what is in them
+	thread.do(func() { snap, cache, err = warmBuild(ctx, image, run, opts) })
+	return snap, cache, err
+}
+
+func warmBuild(ctx context.Context, image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyldcache.Cache, error) {
 	if run.RestoreDisk {
 		return nil, nil, errRestoreDiskSnapshot
 	}
 	if run.Timeout <= 0 {
 		run.Timeout = 30 * time.Second
 	}
-	var ownedHome string
-	if run.Home == "" {
-		d, err := os.MkdirTemp("", "ipswrun-warm-home-*")
-		if err != nil {
-			return nil, nil, err
-		}
-		ownedHome = d
-		run.Home = d
-		defer os.RemoveAll(ownedHome)
-	}
-
 	pb, err := prepareBuild(image, run)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, pb.cache, canceled(ctx, nil)
 	}
 	m, err := pb.newMachine(image, run)
 	if err != nil {
@@ -123,6 +138,9 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 		}
 	}
 
+	if ctx.Err() != nil {
+		return nil, pb.cache, canceled(ctx, nil)
+	}
 	m.warming = true
 	read := map[string][]byte{}
 	startedLabels := map[string]bool{}
@@ -192,7 +210,7 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 		}
 	}
 
-	if err := m.RunUntilIdle(run.Timeout, warmProc); err != nil {
+	if err := m.runUntil(ctx, func() error { return m.RunUntilIdle(run.Timeout, warmProc) }); err != nil {
 		return nil, pb.cache, err
 	}
 
@@ -223,7 +241,24 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 // RunFromSnapshot instantiates a clean Machine from snap (backed by the build in image and an
 // isolated CoW overlay over snap's base mounts/data), spawns run's Main guest (and any additional
 // Daemons), and executes until Main exits. The returned Machine must be closed by the caller.
-func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *dyldcache.Cache, error) {
+//
+// The run ends when ctx is done, as RunBuild's does. An empty Home or Data is the snapshot's own.
+func RunFromSnapshot(ctx context.Context, image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *dyldcache.Cache, error) {
+	if ctx.Err() != nil {
+		return nil, nil, canceled(ctx, nil)
+	}
+	run.SkipSettle = run.SkipSettle || run.ephemeral()
+	var owned []string
+	if run.Identity && run.Data == "" && snap != nil && snap.state.Identity == nil && run.hasDataVolume(snap) {
+		// The identity made for the snapshot is kept in the writable upper of its data volume.
+		if err := newDir(&run.Data, "data", &owned); err != nil {
+			return nil, nil, err
+		}
+	}
+	return onThread(run.Backend, owned, func() (*Machine, *dyldcache.Cache, error) { return runFromSnapshot(ctx, image, run, snap) })
+}
+
+func runFromSnapshot(ctx context.Context, image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *dyldcache.Cache, error) {
 	if run.RestoreDisk {
 		return nil, nil, errRestoreDiskSnapshot
 	}
@@ -266,11 +301,12 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 			return nil, pb.cache, err
 		}
 	}
-	skipSettle := run.SkipSettle || (run.Home == "" && run.Data == "" && len(run.Mounts) == 0 && len(run.Daemons) == 0 && !run.Trace)
 	scfg := SnapshotRunConfig{Config: pb.machineConfig(image, run, run.Mounts), Templates: templates}
 	scfg.Identity = identity
-	scfg.SkipSettle = skipSettle
 
+	if ctx.Err() != nil {
+		return nil, pb.cache, canceled(ctx, nil)
+	}
 	m, err := snap.Instantiate(scfg)
 	if err != nil {
 		return nil, pb.cache, err
@@ -311,5 +347,5 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 		}
 	}
 
-	return m, pb.cache, m.Run(run.Timeout)
+	return m, pb.cache, m.runUntil(ctx, func() error { return m.Run(run.limit()) })
 }

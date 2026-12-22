@@ -3,6 +3,7 @@
 package emulator
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -19,7 +20,8 @@ func newVMEngine(hooks) (engine, error) {
 	return nil, vmSetup()
 }
 
-func vmDo(fn func()) { fn() }
+func vmDo(fn func())                             { fn() }
+func vmDoRun(_ context.Context, fn func()) error { fn(); return nil }
 
 func vmReport() {}
 

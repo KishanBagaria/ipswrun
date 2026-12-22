@@ -33,6 +33,8 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go build -o ipswrun ./cmd/ipswrun
+      - name: Build a program that imports ipswrun
+        run: tests/importer.sh
       - name: Sign binary for Hypervisor.framework
         if: runner.os == 'macOS'
         run: codesign --force --sign - --entitlements hypervisor.entitlements ipswrun

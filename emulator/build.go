@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -81,9 +82,10 @@ type Run struct {
 	Backend    Backend  // CPU backend (default BackendAuto: Hypervisor.framework / KVM when available, else Unicorn)
 	CPUs       int      // number of virtual CPUs (0 or 1 = single core; >1 = parallel vCPUs on Hypervisor/KVM)
 	Unicorn    string   // path of the verified libunicorn (see EnsureUnicorn), used when Backend resolves to BackendUnicorn
-	Home       string   // host directory behind the guest's home (see HomeOf)
+	Home       string   // host directory behind the guest's home (see HomeOf); a temporary one if empty
 	Mounts     []Mount  // more host directories the guests may change (see CheckMounts)
-	Data       string   // host directory that is the machine's data volume, if it has one (see data.go)
+	Data       string   // host directory that is the machine's data volume (see data.go); a new one for the run if empty
+	NoData     bool     // the machine has no data volume, which no device is without: what needs one may wait for good
 	DataBase   string   // optional read-only base data volume layered beneath Data as a copy-on-write overlay
 	Services   []string // the Mach services the guest provides: the names it may check in with launchd
 	Executable string   // host path of the guest Mach-O (arm64, linked against the cache), or with SystemPrefix its path in the build
@@ -97,7 +99,7 @@ type Run struct {
 	Hooks       []Hook        // libraries dyld loads into programs of a name (see Hook)
 	Env         []string      // for every guest: KEY=VALUE is added to BaseEnv, and KEY alone is taken out of it
 	System      []string      // system-volume files and directory prefixes (ending in "/") the guest may read; all of it if empty
-	Timeout     time.Duration // for the whole run
+	Timeout     time.Duration // of the guests' time, for the whole run; none if zero, and the context's alone
 	Trace       bool          // print every system call to stderr
 	TraceFilter TraceConfig   // optional scoped or ring-buffered tracing (see trace.go)
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
@@ -132,11 +134,18 @@ type Run struct {
 	Window bool
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
-	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
-	Terminal       *HostTerminal  // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
-	SkipSettle     bool           // exit as soon as Main exits without sending SIGTERM to background daemons (safe for ephemeral runs)
-	FastClock      bool           // warp virtual clock to next timer deadline whenever all threads are idle
-	Stop           StopConditions // early event-driven stop conditions (see stopcond.go)
+	// Stdin is the guest's standard input, as os/exec has it: nothing to read if nil, a *os.File
+	// (os.Stdin, to share the program's own) as it is, and any other reader through a pipe. A pipe
+	// or terminal is one machine's at a time: of two that wait for it, one would take what the
+	// other was told of. A reader is read ahead of the guest, its error is the run's, and a Read
+	// of it that does not return is left behind when the machine is closed: closing it is the
+	// caller's part.
+	Stdin      io.Reader
+	Notes      io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
+	Terminal   *HostTerminal  // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
+	SkipSettle bool           // exit as soon as Main exits without sending SIGTERM to background daemons (safe for ephemeral runs)
+	FastClock  bool           // warp virtual clock to next timer deadline whenever all threads are idle
+	Stop       StopConditions // early event-driven stop conditions (see stopcond.go)
 }
 
 var leadingDigits = regexp.MustCompile(`^\d+`)
@@ -888,6 +897,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		KernelCache:     image.KernelCache,
 		KernelReading:   image.KernelReading,
 		TrustCaches:     image.TrustCaches,
+		Stdin:           run.Stdin,
 		Stdout:          run.Stdout,
 		Stderr:          run.Stderr,
 		System:          pb.system,
@@ -1053,7 +1063,25 @@ func sourceVersion(s string) (string, bool) {
 	return strings.Join(parts, "."), true
 }
 
-func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
+// RunBuild runs a guest against the build of image until it exits, and gives back the machine it
+// ran on, to be asked what became of it and then closed: also with an error, unless it is nil.
+// Machines may run at the same time, each called from one goroutine at a time.
+//
+// The run ends with a StopError of StopCanceled when ctx is done; what is being fetched for the
+// guests at that moment is waited for.
+func RunBuild(ctx context.Context, image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
+	if ctx.Err() != nil {
+		return nil, nil, canceled(ctx, nil)
+	}
+	run.SkipSettle = run.SkipSettle || run.ephemeral()
+	owned, err := run.ownDirs()
+	if err != nil {
+		return nil, nil, err
+	}
+	return onThread(run.Backend, owned, func() (*Machine, *dyldcache.Cache, error) { return runBuild(ctx, image, run) })
+}
+
+func runBuild(ctx context.Context, image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
 	pb, err := prepareBuild(image, run)
 	if err != nil {
 		var cache *dyldcache.Cache
@@ -1061,6 +1089,9 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 			cache = pb.cache
 		}
 		return nil, cache, err
+	}
+	if ctx.Err() != nil {
+		return nil, pb.cache, canceled(ctx, nil)
 	}
 	m, err := pb.newMachine(image, run)
 	if err != nil {
@@ -1096,7 +1127,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 			return m, pb.cache, fmt.Errorf("the user's login: %w", err)
 		}
 	}
-	return m, pb.cache, m.Run(run.Timeout)
+	return m, pb.cache, m.runUntil(ctx, func() error { return m.Run(run.limit()) })
 }
 
 // The data volume, as a release has it: the list of the paths that are that volume's, each

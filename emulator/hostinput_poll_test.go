@@ -42,6 +42,7 @@ func TestHostStdinHangup(t *testing.T) {
 	w := os.NewFile(3, "writer")
 	defer w.Close()
 	p := newProcess(t)
+	giveStdin(t, p)
 	onMain(func() {
 		m := p.m
 		defer m.hostClose()

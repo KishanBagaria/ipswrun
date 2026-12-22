@@ -225,6 +225,19 @@ A guest or daemon that crashes is shown with what its libraries had left for the
 - **Go unit & integration tests ([`tests/test-hypervisor.sh`](tests/test-hypervisor.sh)):** Exercises `rangefs`, `dyldcache`, `emulator` (syscalls, Mach/MIG, multi-core, AMX, networking/ICMP, real kext execution), and `cmd/limitsgen` (inventory freshness and doc link/count checks).
 - **tvOS, visionOS and watchOS:** One release each is run with `guest` and `foundation` (`AppleTV5,3` 18.6, `RealityDevice14,1` 27.2.1, `Watch7,1` `--stream-compressed` 26.0, a 4.4 GB download / 18 GB unpacked). Nothing else holds them to a device's output: the kernel answers what it answers on iOS.
 
+## From another Go program
+
+```sh
+go get github.com/KishanBagaria/ipswrun@main
+```
+
+`releases.Select` finds a restore image, `rangefs.Open` opens it and `emulator.RunBuild` runs a guest on it: [`emulator/example_test.go`](emulator/example_test.go) is a whole program.
+
+- `RunBuild` ends when its context is done, takes the guest's standard input from any `io.Reader` (`Run.Stdin`, nothing to read if nil), and gives back a `Machine` to be asked for the output, the exit status and the processes, and then closed.
+- With no `Run.Home` or `Run.Data` the device is new, and what it kept is removed as the machine is closed.
+- Runs may go on at the same time in one process. On Hypervisor.framework and KVM they share the process's one VM and its memory, and a run waits when others have all the virtual CPUs the host allows.
+- The program needs cgo, and on macOS to be signed with [`hypervisor.entitlements`](hypervisor.entitlements) for native execution. Without that it needs `Run.Unicorn`, which `emulator.EnsureUnicorn` downloads.
+
 ## How it works
 
 Four packages, one per layer:

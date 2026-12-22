@@ -19,6 +19,8 @@ func (k StopKind) String() string {
 		return "no_cache"
 	case StopIdle:
 		return "idle"
+	case StopCanceled:
+		return "canceled"
 	default:
 		return "other"
 	}

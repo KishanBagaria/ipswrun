@@ -17,6 +17,7 @@ package emulator
 // bytes per vCPU, supporting up to 64 vCPUs).
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -158,16 +159,11 @@ type vmSharedChunk struct {
 	refs int
 }
 
-type vmWorkItem struct {
-	fn   func()
-	done chan any // nil on normal return, or recovered panic value
-}
-
 // vmVCPU owns one hardware vCPU and its dedicated pinned OS thread.
 type vmVCPU struct {
 	index int
 	be    vmVCPUBackend
-	work  chan vmWorkItem
+	work  chan vmWork
 	tid   atomic.Uint64
 
 	simdVA   uint64
@@ -184,6 +180,7 @@ type vmVCPU struct {
 	deadlineMicros uint64
 
 	// Concurrency / shootdown / kick coordination:
+	leased      bool                     // somebody's to use (see vmLease; under vm.leaseMu)
 	inWorker    atomic.Bool              // true while executing inside multi-core vcpuWorker (not servicing c.work)
 	inGuest     atomic.Bool              // true while entering/inside/exiting be.run(true)
 	kicked      atomic.Bool              // set by kick() to guard HVF's pre-entry window
@@ -196,16 +193,12 @@ func (c *vmVCPU) do(fn func()) {
 		fn()
 		return
 	}
-	done := make(chan any, 1)
-	c.work <- vmWorkItem{fn: fn, done: done}
-	if r := <-done; r != nil {
-		panic(r)
-	}
+	doOn(c.work, fn)
 }
 
 func (c *vmVCPU) startAsync(fn func()) chan any {
 	done := make(chan any, 1)
-	c.work <- vmWorkItem{fn: fn, done: done}
+	c.work <- vmWork{fn: fn, done: done}
 	return done
 }
 
@@ -262,6 +255,8 @@ var vm struct {
 	vcpuMu    sync.Mutex
 	vcpus     [vmMaxVCPUs]*vmVCPU
 	vcpuCount atomic.Int32
+	leaseMu   sync.Mutex
+	leaseCond sync.Cond // a virtual CPU was given back; its L is leaseMu
 
 	memMu   sync.Mutex
 	ram     []byte
@@ -303,28 +298,101 @@ func vmCurrentVCPU() *vmVCPU {
 	return nil
 }
 
+// vmDo does something short on a virtual CPU's thread: the caller's, or that of one nobody uses.
+// A thread that is no virtual CPU's may be the multi-core coordinator, as it brings the kexts an
+// interrupt of the host's: those that run guests would never take its work.
 func vmDo(fn func()) {
-	if c := vmCurrentVCPU(); c != nil {
-		fn()
-		return
+	if err := vmDoOn(context.Background(), 0, fn); err != nil {
+		stopf("%v", err)
 	}
-	// A thread that is no virtual CPU's (the multi-core coordinator, as it brings the kexts
-	// an interrupt of the host's) has its work done by one that is not running guests: every
-	// worker's is, and would never take it.
-	for i := range int(vm.vcpuCount.Load()) {
-		if c := vm.vcpus[i]; !c.inWorker.Load() {
-			c.do(fn)
-			return
-		}
-	}
-	vm.vcpus[0].do(fn)
 }
 
+// vmDoRun is vmDo for a machine's whole run, which leaves one virtual CPU for what is short, and
+// waits for its own until ctx is done.
+func vmDoRun(ctx context.Context, fn func()) error { return vmDoOn(ctx, 1, fn) }
+
+func vmDoOn(ctx context.Context, leave int, fn func()) error {
+	if vmCurrentVCPU() != nil {
+		fn()
+		return nil
+	}
+	cs, err := vmLease(ctx, 1, leave)
+	if err != nil {
+		return err
+	}
+	defer vmGiveBack(cs)
+	c := cs[0]
+	c.do(func() {
+		defer c.detachLoaded() // the next to use what it has loaded may do so on another
+		fn()
+	})
+	return nil
+}
+
+// vmLease takes n virtual CPUs that nobody uses, making them if need be, for the caller to give
+// back (vmGiveBack). The process has one VM, whose virtual CPUs its machines share: each run has
+// its own of them, and waits for one when they are all at work, until ctx is done. Of all the host allows, leave are
+// left alone, unless there are too few.
+func vmLease(ctx context.Context, n, leave int) ([]*vmVCPU, error) {
+	if err := vmSetup(); err != nil {
+		return nil, err
+	}
+	most := vm.host.maxVCPUs()
+	if n > most {
+		return nil, fmt.Errorf("requested %d CPUs, exceeding host hypervisor limit of %d", n, most)
+	}
+	most = max(n, most-leave)
+	defer context.AfterFunc(ctx, func() {
+		vm.leaseMu.Lock() // who looked at ctx before it was done waits by now
+		defer vm.leaseMu.Unlock()
+		vm.leaseCond.Broadcast()
+	})()
+	vm.leaseMu.Lock()
+	defer vm.leaseMu.Unlock()
+	for {
+		made := int(vm.vcpuCount.Load())
+		var free []*vmVCPU
+		for _, c := range vm.vcpus[:made] {
+			if !c.leased {
+				free = append(free, c)
+			}
+		}
+		if want := made - len(free) + n; want <= most {
+			if want > made {
+				all, err := vmEnsureVCPUs(want)
+				if err != nil {
+					return nil, err
+				}
+				free = append(free, all[made:]...)
+			}
+			for _, c := range free[:n] {
+				c.leased = true
+			}
+			return free[:n], nil
+		}
+		if ctx.Err() != nil {
+			return nil, canceled(ctx, nil)
+		}
+		vm.leaseCond.Wait()
+	}
+}
+
+func vmGiveBack(cs []*vmVCPU) {
+	vm.leaseMu.Lock()
+	for _, c := range cs {
+		c.leased = false
+	}
+	vm.leaseMu.Unlock()
+	vm.leaseCond.Broadcast()
+}
+
+// vmMaxHostVCPUs is how many CPUs a machine may have: of the virtual CPUs the host allows, one is
+// for what the machine's coordinator has to run on one while the others are its guests' (vmDo).
 func vmMaxHostVCPUs() int {
 	if err := vmSetup(); err != nil {
 		return 1
 	}
-	return vm.host.maxVCPUs()
+	return max(1, vm.host.maxVCPUs()-1)
 }
 
 func vmSpawnVCPU(index int) (*vmVCPU, error) {
@@ -332,7 +400,7 @@ func vmSpawnVCPU(index int) (*vmVCPU, error) {
 	offInPage := (index % (vmPartSize / vmSIMDSlotSize)) * vmSIMDSlotSize
 	c := &vmVCPU{
 		index:         index,
-		work:          make(chan vmWorkItem),
+		work:          make(chan vmWork),
 		simdVA:        vmKernelData + uint64(index)*vmSIMDSlotSize,
 		seenTLBGen:    map[uint64]uint64{},
 		seenICacheGen: map[uint64]uint64{},
@@ -355,11 +423,8 @@ func vmSpawnVCPU(index int) (*vmVCPU, error) {
 			c.configureEL1(vm.tcr, vm.kernelRoot)
 		}
 		initCh <- nil
-		for item := range c.work {
-			func() {
-				defer func() { item.done <- recover() }()
-				item.fn()
-			}()
+		for w := range c.work {
+			w.run()
 		}
 	}()
 	if err := <-initCh; err != nil {
@@ -429,6 +494,7 @@ func vmQuiesceSpace(space *vmEngine, self *vmVCPU, syncRegs bool) {
 
 func vmSetup() error {
 	vm.once.Do(func() {
+		vm.leaseCond.L = &vm.leaseMu
 		host, err := newVMHost()
 		if err != nil {
 			vm.initErr = err

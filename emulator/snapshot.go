@@ -1768,7 +1768,12 @@ func (e *snapEncoder) locOf(id hostFile) (snapHostFile, hostFileLoc) {
 
 // Snapshot captures the complete quiescent state of m into a reusable Snapshot that can instantiate
 // new runnable Machine instances in memory or be saved to disk.
-func (m *Machine) Snapshot() (*Snapshot, error) {
+func (m *Machine) Snapshot() (s *Snapshot, err error) {
+	m.thread.do(func() { s, err = m.snapshot() })
+	return s, err
+}
+
+func (m *Machine) snapshot() (*Snapshot, error) {
 	if m.cfg.RestoreDisk != nil {
 		return nil, errRestoreDiskSnapshot
 	}
@@ -2946,7 +2951,9 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 		}
 	case *stdioFile:
 		sfd.FDType = "stdio"
-		sfd.StdioHost = v.host
+		if !v.stdin { // 0 is the standard input, whichever descriptor of the host's that is
+			sfd.StdioHost = v.host
+		}
 	case *dirFile:
 		sfd.FDType = "dir"
 		sfd.Names = slices.Clone(v.names)
@@ -4314,6 +4321,15 @@ type snapDecoder struct {
 	hostFDOpen []func() error
 }
 
+// stdinFD is what a wait for standard input is for in this process: the host's descriptor for it
+// was another where the snapshot was saved. -1 is a wait for none.
+func (d *snapDecoder) stdinFD(saved int) int {
+	if saved < 0 {
+		return saved
+	}
+	return d.m.stdinFile().host
+}
+
 func (d *snapDecoder) absTime(relNs int64) time.Time {
 	if relNs == noSnapTime {
 		return time.Time{}
@@ -4448,9 +4464,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	cleanupOwned := true
 	defer func() {
 		if cleanupOwned {
-			for _, dir := range ownedDirs {
-				_ = os.RemoveAll(dir)
-			}
+			removeAll(ownedDirs)
 		}
 	}()
 
@@ -4635,6 +4649,15 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		skipSettle:           cfg.SkipSettle,
 		ownedDirs:            ownedDirs,
 	}
+	if err := m.openStdin(mCfg.Stdin); err != nil {
+		return nil, err
+	}
+	made := m
+	defer func() {
+		if cleanupOwned {
+			made.closeStdin()
+		}
+	}()
 	if m.necpIDKey == [32]byte{} { // snapshots predating signed NECP IDs
 		m.initNecpIDKey()
 	}
@@ -5092,7 +5115,11 @@ func (d *snapDecoder) decode() error {
 		case "hostFile":
 			d.fds[fdS.ID] = &hostFileFD{host: -1}
 		case "stdio":
-			d.fds[fdS.ID] = &stdioFile{host: fdS.StdioHost}
+			if fdS.StdioHost == 0 {
+				d.fds[fdS.ID] = d.m.stdinFile()
+			} else {
+				d.fds[fdS.ID] = &stdioFile{host: fdS.StdioHost}
+			}
 		case "dir":
 			d.fds[fdS.ID] = &dirFile{}
 		case "data":
@@ -6308,7 +6335,6 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 			v.host = -1
 		}
 	case *stdioFile:
-		v.host = fdS.StdioHost
 	case *dirFile:
 		v.names = slices.Clone(fdS.Names)
 		v.entries = maps.Clone(fdS.DirInfo)
@@ -6893,7 +6919,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.waiting4 = fromSnapWaiting4(ts.Waiting4)
 		if ts.Selecting != nil {
-			sel := &selecting{sets: ts.Selecting.Sets, stdinFD: ts.Selecting.StdinFD}
+			sel := &selecting{sets: ts.Selecting.Sets, stdinFD: d.stdinFD(ts.Selecting.StdinFD)}
 			for i := range sel.asked {
 				sel.asked[i] = slices.Clone(ts.Selecting.Asked[i])
 			}
@@ -6903,7 +6929,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			if ts.Polling.Count > maxFD || ts.Polling.Count*8 != uint64(len(ts.Polling.Entries)) {
 				return fmt.Errorf("snapshot lacks the private descriptor array for a pending poll")
 			}
-			pl := &polling{fds: ts.Polling.FDs, entries: slices.Clone(ts.Polling.Entries), stdinFD: ts.Polling.StdinFD, stdinHangupSpent: ts.Polling.StdinHangupSpent, hasKQ: ts.Polling.HasKQ}
+			pl := &polling{fds: ts.Polling.FDs, entries: slices.Clone(ts.Polling.Entries), stdinFD: d.stdinFD(ts.Polling.StdinFD), stdinHangupSpent: ts.Polling.StdinHangupSpent, hasKQ: ts.Polling.HasKQ}
 			for _, qid := range ts.Polling.KQIDs {
 				pl.kqs = append(pl.kqs, d.kqs[qid])
 			}

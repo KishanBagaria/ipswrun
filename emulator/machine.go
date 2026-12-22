@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -305,6 +306,12 @@ type Machine struct {
 	warmTarget   *Process // temporary warmup guest being waited on during RunUntilIdle
 	warmIdleAt   time.Time
 	ownedDirs    []string
+	ctx          context.Context // what the run is until (see runUntil), nil if nothing ends it
+	thread       *hostThread     // the one its engine is used on, where it is not the caller's to keep to one
+	stdin        *os.File        // the guests' standard input (openStdin)
+	ownsStdin    bool
+	stdinPipe    *os.File              // the end of it that is written to, where a reader fills it
+	stdinErr     atomic.Pointer[error] // what that reader failed with
 	// jobStarts is how often a job was started from its plist, by domain and label.
 	jobStarts       map[string]int
 	userSessions    map[uint32]bool // the users whose domains a process had launchd make (routine 839)
@@ -650,7 +657,9 @@ func machineBackend(cfg Config) (Backend, int, error) {
 	return backend, cpus, nil
 }
 
-// NewMachine makes a machine with no process yet.
+// NewMachine makes a machine with no process yet. RunBuild and RunFromSnapshot keep the machine they
+// make on a thread of its own; who makes one here or with Instantiate, and has it on Unicorn, locks the
+// goroutine that uses it to one (runtime.LockOSThread; see hostThread).
 func NewMachine(cfg Config) (*Machine, error) {
 	backend, cpus, err := machineBackend(cfg)
 	if err != nil {
@@ -700,10 +709,6 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err := CheckMounts(cfg.Mounts, u.home); err != nil {
 		return nil, err
 	}
-	mounts, err := openMounts(append([]Mount{{Guest: u.home, Host: cfg.Home, Data: true}}, cfg.Mounts...))
-	if err != nil {
-		return nil, err
-	}
 	if err := CheckTraceConfig(cfg.TraceFilter); err != nil {
 		return nil, err
 	}
@@ -711,9 +716,17 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
+	mounts, err := openMounts(append([]Mount{{Guest: u.home, Host: cfg.Home, Data: true}}, cfg.Mounts...))
+	if err != nil {
+		return nil, err
+	}
 	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, traceState: newTraceState(cfg.Trace, cfg.TraceFilter), stopWatch: sw, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	m.bootIdentity = newBootIdentity()
 	m.initNecpIDKey()
+	if err := m.openStdin(cfg.Stdin); err != nil {
+		m.Close()
+		return nil, err
+	}
 	if err := m.bootMounts(); err != nil {
 		m.Close()
 		return nil, err
@@ -750,6 +763,11 @@ func (m *Machine) warmIdlePast(now time.Time) bool {
 // provide the same service. A stop raised as the process is made, launchd starting the jobs it
 // starts as it loads them among it, is the error.
 func (m *Machine) Spawn(g Guest) (p *Process, err error) {
+	m.thread.do(func() { p, err = m.spawn(g) })
+	return p, err
+}
+
+func (m *Machine) spawn(g Guest) (p *Process, err error) {
 	defer guard(&err)
 	for _, name := range g.Services {
 		if s := m.services[name]; s != nil && s.provider == nil && s.demanded {
@@ -980,8 +998,15 @@ func (m *Machine) Main() *Process {
 // Processes are every guest that was started, the main one first.
 func (m *Machine) Processes() []*Process { return m.procs }
 
-// Close releases every process, the memory they shared, and the mount roots.
+// Close releases every process, the memory they shared, and the mount roots, and removes the
+// directories the run was not given and made itself.
 func (m *Machine) Close() {
+	m.thread.do(m.close)
+	m.thread.end()
+	m.thread = nil
+}
+
+func (m *Machine) close() {
 	vmReport()
 	m.closeMapped()
 	m.hostClose()
@@ -993,6 +1018,10 @@ func (m *Machine) Close() {
 		m.kext.close()
 		m.kext = nil
 	}
+	if m.utilStore != nil && m.utilStore.file != nil {
+		m.utilStore.file.Close()
+	}
+	m.utilStore = nil
 	for _, s := range m.shared {
 		s.free()
 	}
@@ -1002,12 +1031,11 @@ func (m *Machine) Close() {
 		m.framer.releaseFrame(ipa)
 	}
 	m.cacheFrames = nil
+	m.closeStdin()
 	m.keepUnmounted()
 	closeMounts(m.mounts)
 	m.mounts = nil
-	for _, dir := range m.ownedDirs {
-		_ = os.RemoveAll(dir)
-	}
+	removeAll(m.ownedDirs)
 	m.ownedDirs = nil
 }
 
@@ -1016,6 +1044,11 @@ func (m *Machine) Close() {
 // timeout is time the guests had: what the host spends fetching for them is not counted (see
 // clock).
 func (m *Machine) Run(timeout time.Duration) (err error) {
+	m.thread.do(func() { err = m.runGuests(timeout) })
+	return err
+}
+
+func (m *Machine) runGuests(timeout time.Duration) error {
 	defer m.watchDumps()()
 	m.profile()
 	m.lockProfile()
@@ -1032,7 +1065,9 @@ func (m *Machine) runThere(timeout time.Duration, warm bool, warmTarget *Process
 	if m.backend == BackendUnicorn || vm.host == nil || vm.vcpuCount.Load() == 0 {
 		return m.run(timeout, warm, warmTarget)
 	}
-	vmDo(func() { err = m.run(timeout, warm, warmTarget) })
+	if leased := vmDoRun(m.context(), func() { err = m.run(timeout, warm, warmTarget) }); leased != nil {
+		return leased
+	}
 	return err
 }
 
@@ -1290,8 +1325,9 @@ func (m *Machine) schedule() bool {
 		// What a guest sent beyond the machine and the host has not taken yet is waited for, for
 		// as long as the daemons are (or, for a run that does not wait for them, as long as the
 		// run may go on), as a kernel goes on sending what a program that exited had sent.
-		owed := !m.warming && main.exited && (m.skipSettle || now.Before(m.settling)) && m.hostOwes()
-		if !m.warming && main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
+		inTime := now.Before(m.runLimit())
+		owed := !m.warming && main.exited && inTime && m.hostOwes()
+		if !m.warming && main.exited && (!live || m.skipSettle || !inTime) && !owed {
 			return false
 		}
 		if p, t := m.next(); t != nil {
@@ -1315,10 +1351,7 @@ func (m *Machine) schedule() bool {
 			continue
 		}
 		if owed || (mainAlive || m.warming) && m.hostLive() {
-			limit := earlier(until, m.deadline)
-			if !m.warming && main.exited {
-				limit = earlier(limit, m.settling)
-			}
+			limit := earlier(until, m.runLimit())
 			if m.cfg.FastClock && !m.warming && !owed && !m.hostLiveExternal() && !until.IsZero() && until.Sub(m.clock.now()) > 100*time.Millisecond {
 				// Only paravirtualized graphics is live and a real guest timer is pending:
 				// wait briefly for in-flight GPU completion, then warp to the guest timer (never
@@ -1469,11 +1502,20 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	return until, live, stuck
 }
 
+// runLimit is when the run ends whatever its guests do: its deadline, or the end of settling once
+// the main guest has exited, if that comes first.
+func (m *Machine) runLimit() time.Time {
+	if !m.warming && len(m.procs) > 0 && m.procs[0].exited && !m.skipSettle {
+		return earlier(m.settling, m.deadline)
+	}
+	return m.deadline
+}
+
 // idle is a run with no thread to run and nothing from the host to wait for. True is its end;
 // a run nothing can go on with stops; false is a wait until until.
 func (m *Machine) idle(until time.Time, stuck bool) bool {
 	switch {
-	case !m.warming && len(m.procs) > 0 && m.procs[0].exited && (until.IsZero() || until.After(m.settling)):
+	case !m.warming && len(m.procs) > 0 && m.procs[0].exited && (until.IsZero() || until.After(m.runLimit())):
 		return true
 	case until.IsZero() && m.anyStopped():
 		stopf("nothing left to run: what could run is stopped by a signal, and nothing will set it going")
@@ -1489,11 +1531,16 @@ func (m *Machine) idle(until time.Time, stuck bool) bool {
 
 // Diagnostics describes a run that stopped: what the process that had the turn was doing, and
 // where the threads of the others are.
-func (m *Machine) Diagnostics() string {
+func (m *Machine) Diagnostics() (s string) {
+	m.thread.do(func() { s = m.diagnostics() })
+	return s
+}
+
+func (m *Machine) diagnostics() string {
 	if m.running == nil {
 		return ""
 	}
-	out := []string{m.running.Diagnostics()}
+	out := []string{m.running.diagnostics()}
 	if waiting := m.running.unreceived(); waiting != "" {
 		out = append(out, waiting)
 	}

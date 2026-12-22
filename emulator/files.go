@@ -388,7 +388,7 @@ func (f *hostFileFD) identity() (hostFile, int64) {
 
 func (f *hostFileFD) accessMode() uint64 { return hostAccessMode(f.host) }
 func (f *hostFileFD) watchable() bool    { return f.isRegularFile() }
-func (f *hostFileFD) input() hostInput   { return hostInputOf(f.host, false) }
+func (f *hostFileFD) input() hostInput   { return hostInputOf(f.host, false, false) }
 func (f *hostFileFD) selectCheck(writing bool) (bool, bool) {
 	if f.isRegularFile() {
 		return true, true
@@ -652,11 +652,12 @@ func (f *hostFileFD) polled(p *Process, events uint16) (uint16, bool) {
 // stdioFile represents guest stdin (0), stdout (1) or stderr (2), even when duplicated.
 type stdioFile struct {
 	fdBase
-	host int
+	host  int  // the host's descriptor: 1 and 2 are the guest's output, which the run is given or keeps
+	stdin bool // host is what the run was given to read
 }
 
 func (f *stdioFile) accessMode() uint64 { return hostAccessMode(f.host) }
-func (f *stdioFile) input() hostInput   { return hostInputOf(f.host, true) }
+func (f *stdioFile) input() hostInput   { return hostInputOf(f.host, true, f.stdin) }
 func (f *stdioFile) pread(*Process, uint64, uint64) ([]byte, int64) {
 	return nil, -eSPIPE
 }
@@ -672,7 +673,7 @@ func (f *stdioFile) selectCheck(writing bool) (bool, bool) {
 	return false, false
 }
 func (f *stdioFile) read(p *Process, a []uint64) int64 {
-	if f.host != 0 {
+	if !f.stdin {
 		return -eBADF
 	}
 	if f.isWaitableHostStdin() {
@@ -690,14 +691,14 @@ func (f *stdioFile) read(p *Process, a []uint64) int64 {
 	return int64(len(data))
 }
 func (f *stdioFile) readv(p *Process, into []stretch) (int64, bool) {
-	if f.host != 0 || !f.isWaitableHostStdin() {
+	if !f.stdin || !f.isWaitableHostStdin() {
 		return 0, false
 	}
 	return p.hostStdinRead(f, into), true
 }
 func (f *stdioFile) tryOp(p *Process, op *pipeOp) (int64, bool) { return p.tryHostStdinRead(op) }
 func (f *stdioFile) write(p *Process, a []uint64) int64 {
-	if f.host != 1 && f.host != 2 {
+	if f.stdin || f.host != 1 && f.host != 2 {
 		return -eBADF
 	}
 	data := p.read(a[1], a[2])
@@ -5443,7 +5444,7 @@ func duplicateFD(f fd) (fd, error) {
 		return d, nil
 	case *stdioFile:
 		ff.retain()
-		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host}, nil
+		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host, stdin: ff.stdin}, nil
 	}
 	f.retain()
 	return f, nil

@@ -14,8 +14,8 @@ import (
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
-// Unicorn needs the main thread's stack (see cmd/ipswrun), and tests run on other goroutines:
-// TestMain keeps the main thread and runs on it whatever onMain is given.
+// Unicorn needs a machine to be used on one thread (see hostThread), and tests run on goroutines
+// that move between them: TestMain keeps the main thread and runs on it whatever onMain is given.
 var mainThread = make(chan func())
 
 func init() { runtime.LockOSThread() }

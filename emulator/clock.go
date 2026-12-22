@@ -41,6 +41,7 @@ type clock struct {
 	alarmWake chan struct{}
 	watching  bool      // a goroutine watches them
 	watched   time.Time // the soonest it knows of; zero if it knows of none that is not due
+	allDue    bool      // every alarm is due, whatever its time (see ringAll)
 }
 
 func newClock() *clock {
@@ -216,10 +217,7 @@ func (c *clock) alarm(t time.Time, ring func()) (off func() bool) {
 		go c.watch()
 	} else if (c.watched.IsZero() || t.Before(c.watched)) && t.Sub(c.now()) < alarmLook {
 		// Sooner than the watcher will next look: it looks again.
-		select {
-		case c.alarmWake <- struct{}{}:
-		default:
-		}
+		c.wakeWatcher()
 	}
 	c.alarmMu.Unlock()
 	return func() bool {
@@ -234,6 +232,22 @@ func (c *clock) alarm(t time.Time, ring func()) (off func() bool) {
 	}
 }
 
+// wakeWatcher has the watcher look again, if there is one. Caller holds c.alarmMu.
+func (c *clock) wakeWatcher() {
+	select {
+	case c.alarmWake <- struct{}{}:
+	default:
+	}
+}
+
+// ringAll rings every alarm that is set, and those set from now on: the run is to end.
+func (c *clock) ringAll() {
+	c.alarmMu.Lock()
+	defer c.alarmMu.Unlock()
+	c.allDue = true
+	c.wakeWatcher()
+}
+
 // alarmLook is how long the watcher goes without looking at the alarms that are set.
 const alarmLook = 20 * time.Millisecond
 
@@ -246,7 +260,7 @@ func (c *clock) watch() {
 		var soonest time.Time
 		c.alarmMu.Lock()
 		for a := range c.alarms {
-			if !a.t.After(now) {
+			if c.allDue || !a.t.After(now) {
 				due = append(due, a)
 			} else if soonest.IsZero() || a.t.Before(soonest) {
 				soonest = a.t

@@ -39,6 +39,7 @@ func TestHostStdinRead(t *testing.T) {
 	}
 	w := os.NewFile(3, "writer")
 	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	giveStdin(t, p)
 	const second = dataAddr + 64
 	first := p.current
 	if r := sysRead(p, []uint64{0, dataAddr, 4}); r != 0 || first.state != waiting || first.pipeOp == nil {
@@ -84,6 +85,7 @@ func TestHostStdinRead(t *testing.T) {
 	cfg := SnapshotRunConfig{Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn), Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: t.TempDir()}
 	cfg.Mounts = []Mount{{Guest: "/var/mobile/test", Host: cfg.Data, Data: true}}
 	var restored *Machine
+	cfg.Stdin = os.Stdin
 	onMain(func() { restored, err = snap.Instantiate(cfg) })
 	if err != nil {
 		t.Fatal(err)

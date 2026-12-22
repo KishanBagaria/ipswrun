@@ -46,7 +46,12 @@ func loginArgs(hostHome string, platform dyldcache.Platform) []string {
 
 // LogIn starts the login, g, and holds the run's first program, which has not yet run, until it
 // is done.
-func (m *Machine) LogIn(g Guest) error {
+func (m *Machine) LogIn(g Guest) (err error) {
+	m.thread.do(func() { err = m.logIn(g) })
+	return err
+}
+
+func (m *Machine) logIn(g Guest) error {
 	main := m.procs[0]
 	p, err := m.start(g)
 	if err != nil {

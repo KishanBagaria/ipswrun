@@ -402,7 +402,7 @@ func hostFDInput(host int, in hostInput) hostFDIO {
 }
 
 // hostInputOf says what kind of thing a host or stdio descriptor is connected to.
-func hostInputOf(host int, isStdio bool) hostInput {
+func hostInputOf(host int, isStdio, stdin bool) hostInput {
 	var st syscall.Stat_t
 	if syscall.Fstat(host, &st) != nil {
 		if isStdio && (host == 1 || host == 2) {
@@ -424,7 +424,7 @@ func hostInputOf(host int, isStdio bool) hostInput {
 		}
 	case syscall.S_IFIFO, syscall.S_IFSOCK:
 		if isStdio {
-			if host == 0 {
+			if stdin {
 				if st.Mode&syscall.S_IFMT == syscall.S_IFIFO {
 					return inputPipe
 				}

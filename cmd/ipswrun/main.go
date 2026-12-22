@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -67,7 +68,7 @@ func versionString() string {
 	return "dev"
 }
 
-// Unicorn needs the main thread's stack.
+// The program's first thread is kept for main, which gives it to AppKit for a run's window.
 func init() { runtime.LockOSThread() }
 
 type list []string
@@ -633,6 +634,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Home:        home,
 		Data:        data,
 		DataBase:    dataBase,
+		NoData:      o.NoData,
 		Mounts:      mounts,
 		Hooks:       o.Hooks,
 		Services:    o.Services,
@@ -655,6 +657,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Live:        o.Live,
 		Window:      o.Window,
 		Notes:       status,
+		Stdin:       os.Stdin,
 		Stdout:      live(status, o.liveStdout),
 		Stderr:      live(status, o.liveStderr),
 		Terminal:    hostTerm,
@@ -672,7 +675,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 				runCfg.OnDemand = append(runCfg.OnDemand, svc)
 			}
 		}
-		snap, _, werr := emulator.WarmBuild(image, runCfg, emulator.WarmOptions{
+		snap, _, werr := emulator.WarmBuild(context.Background(), image, runCfg, emulator.WarmOptions{
 			Kexts:    o.WarmKexts,
 			Services: o.WarmServices,
 			Guest:    warmGuest,
@@ -697,11 +700,11 @@ func (o *options) runOne(r release, label string) (out outcome) {
 			return o.failed(out, serr)
 		}
 		defer snap.Close()
-		machine, dyldCache, err := emulator.RunFromSnapshot(image, runCfg, snap)
+		machine, dyldCache, err := emulator.RunFromSnapshot(context.Background(), image, runCfg, snap)
 		status.stop()
 		return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err)
 	}
-	machine, dyldCache, err := emulator.RunBuild(image, runCfg)
+	machine, dyldCache, err := emulator.RunBuild(context.Background(), image, runCfg)
 	status.stop()
 	return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err)
 }
@@ -1124,7 +1127,7 @@ func pickMid(lo, hi int, tried []bool) int {
 }
 
 // workerEnv switches the executable into single-release worker mode for --jobs > 1, giving each
-// concurrent Unicorn instance its own process and main OS thread.
+// concurrent Unicorn instance its own process.
 const workerEnv = "IPSWRUN_WORKER"
 
 type workerJob struct {

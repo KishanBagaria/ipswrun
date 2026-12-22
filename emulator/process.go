@@ -258,6 +258,7 @@ const (
 	StopTimeout                // the run's deadline passed while the guest was still executing
 	StopNoCache                // the restore image gave no dyld shared cache; Cause says why
 	StopIdle                   // every thread waits for a Mach message nothing in the process will send
+	StopCanceled               // the run's context was done; Cause says why
 )
 
 // StopError reports why a guest could not run to completion.
@@ -328,6 +329,8 @@ type Config struct {
 	// and error as it writes it, and none of it is kept (Process.Stdout). What the other guests
 	// write is always kept.
 	Stdout, Stderr io.Writer
+	// Stdin is what the guests have at standard input (see Run.Stdin).
+	Stdin io.Reader
 	// Launch, if not nil, finds the build's own provider of a Mach service that is looked up and
 	// that no guest provides, for launchd to start: nil if the build has none. system says the
 	// one who asks is root, and sees only the daemons.
@@ -852,7 +855,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 		system: cfg.System, os: cfg.OS, trace: cfg.Trace, survey: cfg.Survey,
 		mapped: map[uint64]pageSource{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
-		fds:      map[uint64]fd{0: &stdioFile{host: 0}, 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
+		fds:      map[uint64]fd{0: m.stdinFile(), 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
 	p.usage.wakes.Last = m.clock.ticks()
 	p.ppid, p.stdio, p.cloexec, p.clofork = launchdPID, p, map[uint64]bool{}, map[uint64]bool{}
@@ -907,7 +910,9 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 }
 
 // Close releases the engine and any host files the guest left open.
-func (p *Process) Close() {
+func (p *Process) Close() { p.m.thread.do(p.close) }
+
+func (p *Process) close() {
 	if p.uc == nil {
 		return
 	}
@@ -1851,7 +1856,12 @@ func (p *Process) where(addr uint64) string {
 }
 
 // Diagnostics describes a failed run: recent system calls, guest output and a backtrace.
-func (p *Process) Diagnostics() string {
+func (p *Process) Diagnostics() (s string) {
+	p.m.thread.do(func() { s = p.diagnostics() })
+	return s
+}
+
+func (p *Process) diagnostics() string {
 	const lines = 20
 	var out []string
 	for _, l := range p.log.last(lines) {
@@ -2077,10 +2087,7 @@ func (p *Process) step() bool {
 	// the host's: so the clock's alarm stops the engine instead, as Unicorn's timer would.
 	p.resume = false
 	p.quiet = false // it has the turn: what it waits for after is not what it waited for before
-	limit, settling := p.m.deadline, !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
-	if settling && p.m.settling.Before(limit) {
-		limit = p.m.settling
-	}
+	limit, settling := p.m.runLimit(), !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
 	p.m.stepping = true

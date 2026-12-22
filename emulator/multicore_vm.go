@@ -151,16 +151,14 @@ func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage
 // runMultiCore runs the guests in parallel across m.cpus hardware vCPUs until the main guest exits
 // (and any settle period finishes) or a fatal stop/timeout occurs.
 func (m *Machine) runMultiCore(timeout time.Duration) (err error) {
-	// One more than the machine has, where the host allows it: the workers run guests and
-	// nothing else, and what the coordinator has to run on a virtual CPU (the kexts, for an
-	// interrupt the host raised) is run on the spare (see vmDo).
-	vcpus, err := vmEnsureVCPUs(m.cpus + 1)
+	// One is left, where the host allows it: the workers run guests and nothing else, and what
+	// the coordinator has to run on a virtual CPU (the kexts, for an interrupt the host raised)
+	// is run on another (see vmDo).
+	vcpus, err := vmLease(m.context(), m.cpus, 1)
 	if err != nil {
-		if vcpus, err = vmEnsureVCPUs(m.cpus); err != nil {
-			return err
-		}
+		return err
 	}
-	vcpus = vcpus[:m.cpus]
+	defer vmGiveBack(vcpus)
 	m.ensureEvents()
 	if m.hostTTY != nil {
 		if err := m.hostTTY.start(); err != nil {
@@ -300,7 +298,7 @@ func (m *Machine) mcCoordinator() {
 			return
 		}
 		now := m.clock.now()
-		limit := m.mcRunLimitLocked()
+		limit := m.runLimit()
 		wake := earlier(m.mcNextWake, limit)
 		m.mu.Unlock()
 
@@ -354,7 +352,7 @@ func (m *Machine) mcCoordinator() {
 			if !m.mcDone {
 				m.mcNextWake = time.Time{}
 				now := m.clock.now()
-				limit := m.mcRunLimitLocked()
+				limit := m.runLimit()
 				if !now.Before(limit) {
 					m.mcTimedOut.Store(true)
 					m.mcKickAllLocked(nil)
@@ -384,15 +382,6 @@ func (m *Machine) mcRunGuardedLocked(fn func()) {
 		}
 	}()
 	fn()
-}
-
-// mcRunLimitLocked is when the run ends: its deadline, or the end of settling once the main
-// guest has exited, if that comes first.
-func (m *Machine) mcRunLimitLocked() time.Time {
-	if m.procs[0].exited && !m.skipSettle && !m.settling.IsZero() && m.settling.Before(m.deadline) {
-		return m.settling
-	}
-	return m.deadline
 }
 
 // mcMaintenanceLocked processes host events, deferred callbacks, kext timers, process timers/kqueues,
@@ -516,8 +505,9 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		}
 		main := m.procs[0]
 		now := m.clock.now()
-		owed := main.exited && (m.skipSettle || now.Before(m.settling)) && m.hostOwes() // as in run
-		if main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
+		inTime := now.Before(m.runLimit())
+		owed := main.exited && inTime && m.hostOwes() // as in schedule
+		if main.exited && (!live || m.skipSettle || !inTime) && !owed {
 			m.mcFinishLocked(c)
 			return
 		}
@@ -539,14 +529,10 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 				continue
 			}
 			if owed || !main.exited && m.hostLive() {
-				limit := earlier(until, m.deadline)
-				if main.exited {
-					limit = earlier(limit, m.settling)
-				}
 				if !main.exited && !m.clock.now().Before(m.deadline) {
 					stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
 				}
-				m.mcUpdateWakeLocked(limit)
+				m.mcUpdateWakeLocked(earlier(until, m.runLimit()))
 				m.schedCond.Wait()
 				continue
 			}
@@ -646,7 +632,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 			}
 		}
 		now := m.clock.now()
-		limit, settling := m.mcRunLimitLocked(), m.procs[0].exited
+		limit, settling := m.runLimit(), m.procs[0].exited
 		if !now.Before(limit) || m.mcTimedOut.Load() {
 			if settling {
 				m.mcFinishLocked(c)
