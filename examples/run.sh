@@ -21,6 +21,8 @@
 #   idslookup    whether phone numbers or emails are on iMessage and FaceTime:
 #                examples/run.sh idslookup +15555550123 someone@example.com
 #   imessage     registers this machine for iMessage and sends one message typed at the terminal
+#                (or "listen": prints the messages that come, and sends each line typed as a reply to the last,
+#                for as long as TIMEOUT)
 #   icloudmessages  signs this machine in to iCloud, agreeing to its terms, and prints the account's Messages in
 #                iCloud: "all", by conversation, "new", what came since the last all or new, or how many raw
 #                records of each kind. "trust", which comes first, has one of the account's devices let this

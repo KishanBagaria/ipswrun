@@ -23,8 +23,9 @@ $(BIN)/anisette $(BIN)/findmy: authkit.h private.h authkit.entitlements
 $(BIN)/anisette $(BIN)/findmy: ENTITLEMENTS = authkit.entitlements
 $(BIN)/findmy: appleid.h
 # imessage also registers with identityservicesd and sends through it, as Messages is entitled to.
-$(BIN)/imessage: authkit.h private.h appleid.h imessage.entitlements
+$(BIN)/imessage: authkit.h private.h appleid.h gzip.h imessage.entitlements
 $(BIN)/imessage: ENTITLEMENTS = imessage.entitlements
+$(BIN)/imessage: LIBS = -lz
 # icloudmessages reads Messages in iCloud from CloudKit, entitled to its container and its keys' service as
 # Messages' daemon is, and to sign in to iCloud as System Settings is.
 $(BIN)/icloudmessages: authkit.h private.h appleid.h icloud.h gzip.h icloudmessages.entitlements
