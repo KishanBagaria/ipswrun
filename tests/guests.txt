@@ -87,6 +87,7 @@ execbyid	tests/kernel/files	macos,ios
 unicodename	tests/kernel/files	macos,ios
 dirbyid	tests/kernel/files	macos,ios
 coldbyid	tests/kernel/files	macos,ios	-- @first-output
+keptbyid	tests/kernel/files	macos,ios	--data "$out/data-{build}" -- @first-output
 lockcut	tests/kernel/files	macos,ios
 diracl	tests/kernel/files	macos,ios
 diraclops	tests/kernel/files	macos,ios

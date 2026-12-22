@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "/sub/deep by fsgetpath: /sub/deep\n/sub by fsgetpath: /sub\n/link by fsgetpath: /link\n/file by fsgetpath: /file\n by fsgetpath: \nmoved: /moved/deep\nremoved: No such file or directory\n",
+  "version": "27.2.1"
+}

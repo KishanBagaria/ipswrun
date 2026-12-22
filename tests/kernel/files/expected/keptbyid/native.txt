@@ -1,0 +1,12 @@
+/sub/deep by fsgetpath: /sub/deep
+/sub/deep by /.vol: found
+/sub by fsgetpath: /sub
+/sub by /.vol: found
+/link by fsgetpath: /link
+/link by /.vol: found
+/file by fsgetpath: /file
+/file by /.vol: found
+ by fsgetpath: 
+ by /.vol: found
+moved: /moved/deep
+removed: No such file or directory

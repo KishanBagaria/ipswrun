@@ -37,14 +37,19 @@ func (i fileInfo) linkCount() uint32 {
 // Directory entries and stat must agree, including for hard links. Guest
 // inode overrides take precedence over the host's low 32 bits.
 func (p *Process) listedInode(path string, host uint64) uint64 {
+	if ino := p.inodes[path]; ino != 0 {
+		return ino
+	}
+	return p.sharedInode(path, host)
+}
+
+// sharedInode is listedInode without the numbers the calling process alone has (its executable's).
+func (p *Process) sharedInode(path string, host uint64) uint64 {
 	if path == volumeOf(path).mount {
 		return rootInode
 	}
 	if path == dataMount && !p.cache.Platform.Embedded() {
 		return dataRootInode
-	}
-	if ino := p.inodes[path]; ino != 0 {
-		return ino
 	}
 	if ino := host & 0xffffffff; ino != 0 {
 		return ino

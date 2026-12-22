@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 470 |
+| Structured `// limit(...)` annotations | 472 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2354,7 +2354,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS internal flags report resource forks, Finder info, fast promotion and directory statistics. Other on-disk flags and the history of hard links across statistics roots are not reproduced. |
 | `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | On-demand APFS directory statistics use host block allocation, which may differ from APFS on other filesystems. |
-| `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | a file is found by its number only once this machine has seen it (as /.vol and openbyid find it); one not yet seen is said to be none. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | APFS volume timestamps use file timestamps. The restore image's volume times are not yet exposed. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | image directory sizes count only entries visible to the guest. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
@@ -2383,8 +2382,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | a file of a directory a run is given (--mount) is found by its number only once it was looked at; one not yet looked at is said to be none. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | what the run's own input and output are is of the host, with no path of the guest's: F_GETPATH says /dev/fd of a file or a device there. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Guest purgeable objects are charged per materialized view. XNU can charge a different owner for a shared object. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Page grabs count guest faults, tables and cached writes, excluding kernel heap, device page lists and external file-cache activity. |
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
@@ -2626,6 +2627,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/devtimes.go`](emulator/devtimes.go) | an iPhone's devfs is taken to keep these nodes' times as a Mac's does, and to number their devices as macOS 27.2.1 does (darwinCharRdev) |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | A kept file of several names is found by the first in the host's order until one of them is looked at. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |

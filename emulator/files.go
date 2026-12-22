@@ -6427,6 +6427,9 @@ func sysPathconf(p *Process, a []uint64) int64 {
 // is the machine's to know and so any process's to ask, as a Mac's kernel finds a file by its
 // number for whoever asks (tests/kernel/proc/spawngroup.c). Startup IDs also have a process-local mapping (objectByID).
 func (m *Machine) saw(id fileID, path string) {
+	if id.ino == exeInode {
+		return // a number each process has for its own executable, which is no other's to find
+	}
 	at := m.seenNames()
 	if was, ok := at[path]; ok && was != id {
 		m.unsaw(path, false)
@@ -6633,10 +6636,12 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 					return name, 0
 				}
 			}
-			if v.mount == "/" && p.m.cfg.systemPath != nil {
-				return p.systemObject(number)
+			if path, ok = p.keptObject(fileID{v.dev, number}); !ok {
+				if v.mount == "/" && p.m.cfg.systemPath != nil {
+					return p.systemObject(number)
+				}
+				return "", -eNOENT
 			}
-			return "", -eNOENT
 		}
 		if path == dataMount && id != dataFiles.fsid {
 			return "", -eNOENT
@@ -6644,6 +6649,72 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 		return path, 0
 	}
 	return "", -eNOTSUP
+}
+
+// keptObject is the path of a file of the data volume or Preboot that an earlier run left and nothing has
+// looked at in this one, as a program that kept its number asks for it (keptbyid.c). A number
+// can only be of such a file or of one seen since, so they are walked once, when a number
+// is first not known; what it holds is then followed as what a guest has looked at is.
+// limit(unmeasured): A kept file of several names is found by the first in the host's order until one of them is looked at.
+// limit(diverge): a file of a directory a run is given (--mount) is found by its number only once it was looked at; one not yet looked at is said to be none.
+func (p *Process) keptObject(id fileID) (string, bool) {
+	if !p.m.keptSeen {
+		p.m.keptSeen = true
+		away(p.m.clock, func() (struct{}, error) { p.seeKept(); return struct{}{}, nil })
+	}
+	path, ok := p.m.seen[id]
+	return path, ok
+}
+
+// seeKept notes every file the host directories of the data volume and of Preboot hold that was
+// not yet seen.
+func (p *Process) seeKept() {
+	names := p.m.seenNames()
+	// note says whether what is there is a directory.
+	note := func(mt *mounted, path, rel string) bool {
+		var st syscall.Stat_t
+		if mt.statRaw(rel, false, &st) != nil {
+			return false
+		}
+		if _, ok := names[path]; !ok {
+			id := fileID{volumeOf(path).dev, p.sharedInode(path, st.Ino)}
+			if _, ok := p.m.seen[id]; ok {
+				p.m.seeName(path, id) // another name of a file already seen
+			} else {
+				p.m.saw(id, path)
+			}
+		}
+		return st.Mode&syscall.S_IFMT == syscall.S_IFDIR
+	}
+	for i := range p.m.mounts {
+		mt := &p.m.mounts[i]
+		if mt.dataOn == 0 && !mt.isPreboot() {
+			continue
+		}
+		note(mt, mt.guest, ".")
+		dirs := []string{"."}
+		for len(dirs) > 0 {
+			dir := dirs[len(dirs)-1]
+			dirs = dirs[:len(dirs)-1]
+			listed, _, err := mt.readDir(dir, p.m.said)
+			if err != nil {
+				continue // gone, or not the host user's to read
+			}
+			for _, name := range listed {
+				rel := pathpkg.Join(dir, name)
+				path := pathpkg.Join(mt.guest, rel)
+				if p.mergedPath(path) != path || slices.ContainsFunc(p.m.mounts, func(m mounted) bool { return m.guest == path }) {
+					continue // another mount's, by its firmlink or as what is mounted over it
+				}
+				if mt.isPreboot() && path == preboot+"/Cryptexes" {
+					continue // the image's (see lookupThrough)
+				}
+				if note(mt, path, rel) {
+					dirs = append(dirs, rel)
+				}
+			}
+		}
+	}
 }
 
 // A stored APFS name may be covered by a guest mount, excluded from

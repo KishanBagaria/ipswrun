@@ -241,6 +241,7 @@ type Machine struct {
 	seenAt              map[string]fileID            // the names those files were seen under (see seenNames)
 	seenKids            map[string]map[string]bool   // each directory of those names, and of their directories, with what is in it of them (see seeName)
 	seen                map[fileID]string            // where each file a guest has looked at is, by its number (see saw)
+	keptSeen            bool                         // whether that has the files the data volume was started with (see keptObject)
 	ranges              map[hostFile][]rangeLock     // the locks open files hold on parts of files (see rangelocks.go)
 	lockNames           map[string]uint64            // the files of the system volume that were locked whole, by name
 	imageDirCounts      map[string]int               // entry counts from the immutable system volume

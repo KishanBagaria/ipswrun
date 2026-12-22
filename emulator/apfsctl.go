@@ -434,7 +434,6 @@ func (p *Process) apfsBulkAccess(kind ctlKind, name string, byPath bool, data, o
 // apfsObject is the path of the file a number names on the volume a path is on: not its root
 // (2) nor number 3, which 'J' 13 says are none of every volume (measured), nor a file of another
 // volume of its group. ENOENT if there is none.
-// limit(diverge): a file is found by its number only once this machine has seen it (as /.vol and openbyid find it); one not yet seen is said to be none.
 func (p *Process) apfsObject(name string, number uint64) (string, int64) {
 	v := p.volumeAt(name)
 	if number <= 3 {
