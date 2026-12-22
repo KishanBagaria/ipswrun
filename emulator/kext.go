@@ -916,26 +916,50 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 	return k, nil
 }
 
-// loadAdditionalKext maps and symbol/structurally indexes another fileset entry from the retained kernelcache.
-func (k *kextHost) loadAdditionalKext(bundleID string) (*macho.File, error) {
-	if k.kcFile == nil || len(k.kc) == 0 {
-		if len(k.kc) == 0 && k.m != nil {
-			kc, err := k.m.readKernelCache()
-			if err != nil {
-				return nil, fmt.Errorf("read kernelcache for %s: %w", bundleID, err)
-			}
-			k.kc = kc
+// retainKernelCache has the kernelcache at hand (kc, kcFile), which a host restored from a
+// snapshot reads again when it first needs it.
+func (k *kextHost) retainKernelCache() error {
+	if len(k.kc) == 0 && k.m != nil {
+		kc, err := k.m.readKernelCache()
+		if err != nil {
+			return fmt.Errorf("read kernelcache: %w", err)
 		}
-		if len(k.kc) > 0 {
-			f, err := macho.NewFile(bytes.NewReader(k.kc))
-			if err != nil {
-				return nil, fmt.Errorf("parse kernelcache for %s: %w", bundleID, err)
-			}
-			k.kcFile = f
+		k.kc, k.kcFile = kc, nil
+	}
+	if len(k.kc) == 0 {
+		return errors.New("no retained kernelcache")
+	}
+	if k.kcFile == nil {
+		f, err := macho.NewFile(bytes.NewReader(k.kc))
+		if err != nil {
+			return fmt.Errorf("parse kernelcache: %w", err)
+		}
+		k.kcFile = f
+	}
+	return nil
+}
+
+// bundleAt is the loaded bundle, or the kernel, whose code has addr, or "".
+func (k *kextHost) bundleAt(addr uint64) string {
+	if k.retainKernelCache() != nil {
+		return ""
+	}
+	for _, id := range k.loadedOrder {
+		sub, err := k.kcFile.GetFileSetFileByName(id)
+		if err != nil {
+			continue
+		}
+		if text := sub.Section("__TEXT_EXEC", "__text"); text != nil && addr-k.toEL0(text.Addr) < text.Size {
+			return id
 		}
 	}
-	if k.kcFile == nil || len(k.kc) == 0 {
-		return nil, fmt.Errorf("no retained kernelcache for loading %s", bundleID)
+	return ""
+}
+
+// loadAdditionalKext maps and symbol/structurally indexes another fileset entry from the retained kernelcache.
+func (k *kextHost) loadAdditionalKext(bundleID string) (*macho.File, error) {
+	if err := k.retainKernelCache(); err != nil {
+		return nil, fmt.Errorf("load %s: %w", bundleID, err)
 	}
 	sub, err := k.kcFile.GetFileSetFileByName(bundleID)
 	if err != nil {

@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -787,6 +788,31 @@ func kpiGetPMRootDomain(k *kextHost) {
 		k.rootDomain = k.makePMRootDomain()
 	}
 	k.setX(0, k.rootDomain)
+}
+
+// kpiGetPlatform is IOService::getPlatform where no platform expert has started (!bootsIOKit).
+// A real kernel always has one, so a kext uses what it is given without looking: AppleKeyStore's
+// secureRoot, which opening its user client goes through, asks it callPlatformFunction("SecureRoot"),
+// whether the system's root is secure. The kernel's own power management only keeps the answer.
+func kpiGetPlatform(k *kextHost) {
+	id := k.bundleAt(k.lr())
+	if id == "com.apple.kernel" {
+		// The kernel gets what its own global holds: the function runs on where it starts with a
+		// hint, and where it starts with the load itself (adrp; ldr x0; ret) the host does the load.
+		fn := k.symByName["__ZN9IOService11getPlatformEv"]
+		w := k.origWord(fn)
+		if w&0xFFFFF01F == 0xD503201F {
+			k.passThrough = true
+			return
+		}
+		rd, page, adrp := decodeADRP(fn, w)
+		if ldr := k.origWord(fn + 4); adrp && ldr&0xFFC003FF == 0xF9400000|rd<<5 && k.origWord(fn+8) == 0xD65F03C0 {
+			k.setX(0, k.u64(page+uint64(ldr>>10&0xFFF)*8))
+			return
+		}
+		stopKind(StopUnimplemented, "kext host: IOService::getPlatform is neither a hint nor a load of the platform expert's global (%#08x)", w)
+	}
+	stopKind(StopUnimplemented, "kext host: %s asks for the platform expert (IOService::getPlatform), and none has started: IOKit is not brought up as on the device", cmp.Or(id, "a kext"))
 }
 
 func (k *kextHost) makePMRootDomain() uint64 {

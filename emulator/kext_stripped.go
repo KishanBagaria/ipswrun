@@ -158,6 +158,7 @@ func (s *strippedIdx) resolveBundle(id string, sub *macho.File) error {
 	s.resolveMetaFactoryCallers(b)
 	s.resolveProcCalls(b)
 	s.resolveProcCredential(b)
+	s.resolveGetPlatform(b)
 
 	// Stage 4: Family/kext-specific structural anchors when those classes exist.
 	if s.classes["IOSurfaceRoot"] != nil && s.classes["IOSurfaceRoot"].bundle == b {
@@ -5087,6 +5088,34 @@ func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 		}
 		s.tellThreadCallAllocators()
 		s.eventSourceMethods()
+	}
+}
+
+// resolveGetPlatform finds IOService::getPlatform, which a kext calls to ask the platform expert
+// for its "SecureRoot": of what the function that names it calls, the one that is only a load of
+// a global (adrp x, page; ldr x0, [x, #off]; ret).
+func (s *strippedIdx) resolveGetPlatform(b *strippedBundle) {
+	if s.k.symByName["__ZN9IOService11getPlatformEv"] != 0 {
+		return
+	}
+	var found []uint64
+	for _, pc := range b.strXrefs["SecureRoot"] {
+		for _, call := range s.scanFuncBLs(s.funcEntryOf(pc), 64) {
+			if !s.inKernelText(call.dst) {
+				continue
+			}
+			at := s.k.afterBTI(call.dst)
+			if !s.mapped4(at) || !s.mapped4(at+8) {
+				continue
+			}
+			rd, _, adrp := decodeADRP(at, s.u32(at))
+			if adrp && s.u32(at+4)&0xFFC003FF == 0xF9400000|rd<<5 && s.u32(at+8) == 0xD65F03C0 && !slices.Contains(found, call.dst) {
+				found = append(found, call.dst)
+			}
+		}
+	}
+	if len(found) == 1 {
+		s.k.registerSymbol("__ZN9IOService11getPlatformEv", found[0])
 	}
 }
 

@@ -171,6 +171,61 @@ func TestStrippedAMFIBundle(t *testing.T) {
 	}
 }
 
+// getPlatform is the one call of the function that names "SecureRoot" that only loads a global,
+// with or without a bti c first. Two of them are not told apart.
+func TestStrippedGetPlatform(t *testing.T) {
+	for _, bti := range []uint64{0, 4} {
+		for _, two := range []bool{false, true} {
+			k := newTestKextHost(t, newProcess(t))
+			onMain(func() {
+				const (
+					page   = kextImageBase + 0x80000
+					secure = page + 0x100
+					symbol = page + 0x200
+					get    = page + 0x300
+					other  = page + 0x400
+				)
+				k.mapZero(page, pageSize, protAll)
+				// pacibsp; adr x0, "SecureRoot"; bl OSSymbol::withCString; bl getPlatform; bl other; ret
+				k.write(secure, le32(0xD503237F, 0x10000000, blTo(secure+8, symbol), blTo(secure+12, get), blTo(secure+16, other), 0xD65F03C0))
+				k.write(symbol, le32(0xD503237F, 0xD65F03C0))
+				k.write(other, le32(0xD65F03C0))
+				load := le32(0xB0000008, 0xF9419D00, 0xD65F03C0) // adrp x8; ldr x0, [x8, #0x338]; ret
+				for _, fn := range []uint64{get, other} {
+					if fn == other && !two {
+						continue
+					}
+					if bti != 0 {
+						k.write(fn, le32(0xD503245F))
+					}
+					k.write(fn+bti, load)
+				}
+				s := strippedTestIdx(k, page, secure, symbol, get, other)
+				s.kernB.strXrefs = map[string][]uint64{"SecureRoot": {secure + 4}}
+				s.resolveGetPlatform(s.kernB)
+				want := uint64(get)
+				if two {
+					want = 0
+				}
+				checkSymbols(t, k, map[string]uint64{"__ZN9IOService11getPlatformEv": want})
+			})
+		}
+	}
+}
+
+// A kext that asks for the platform expert where none has started stops the run.
+func TestGetPlatformUnstarted(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	var caught any
+	onMain(func() {
+		defer func() { caught = recover() }()
+		kpiGetPlatform(k)
+	})
+	if st, ok := caught.(stop); !ok || st.kind != StopUnimplemented {
+		t.Errorf("got %v, want a stop", caught)
+	}
+}
+
 func TestStrippedSMRHashInit(t *testing.T) {
 	// pacibsp; nop; subs x8, x1, #1; clz x8, x8; ret, after a function that counts another's bits
 	code := le32(0xD503237F, 0xF1000448, 0xDAC01108, 0xD65F03C0, 0xD503237F, 0xD503201F, 0xF1000428, 0xDAC01108, 0xD65F03C0)

@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 917 sites across 151 files |
 | Structured `// limit(...)` annotations | 477 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -185,7 +185,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
-| [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
+| [`emulator/resources.go`](emulator/resources.go) | 18 | stopKind |
 | [`emulator/routedump.go`](emulator/routedump.go) | 1 | unimplemented |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxbulk.go`](emulator/sandboxbulk.go) | 5 | unimplemented |
@@ -1895,7 +1895,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/resources.go</code> (17)</summary>
+<summary><code>emulator/resources.go</code> (18)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1914,6 +1914,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.resourcePersonalities` | `stopKind` | kext host: the kernelcache carries no information of its bundles (__PRELINK_INFO) |
 | `kextHost.startKmod` | `stopKind` | kext host: the kmod_info of %s says not where it is, which the kernel then takes from the prelinked executable |
 | `kextHost.startResourceDriver` | `stopKind` | kext host: starting %s of %s: %v |
+| `kpiGetPlatform` | `stopKind` | kext host: %s asks for the platform expert (IOService::getPlatform), and none has started: IOKit is not brought up as on the device |
 | `kpiIOResourcesGetWorkLoop` | `stopKind` | kext IOResources::getWorkLoop: IOWorkLoop::workLoop not found |
 | `kpiIOResourcesGetWorkLoop` | `stopKind` | kext IOResources::getWorkLoop: IOWorkLoop::workLoop returned NULL |
 
@@ -2403,7 +2404,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | Direct registry property reads omit IOUserServiceProperties and task-specific compatibility fallbacks and do not apply MAC property filters. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
-| `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread. |
+| `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run a source's check in the calling thread. No iOS kernel tried has the sources' methods found either: a source is never run, and a command gate is not told its work loop, so its actions answer kIOReturnNotReady. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
 | `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a search of every service (IOProviderClass IOService, as WindowServer's for HIDServiceSupport) starts no device's driver and finds only the drivers started so far, where a real Mac has started every device's driver at boot |
 | `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | the drivers of a real device's hardware (its interrupt controller, power manager and Secure Enclave among them) do not start, and a kext that waits for one waits as if it were still to come. |

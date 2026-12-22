@@ -332,6 +332,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	// resources.go
 	"kpiIOResourcesGetWorkLoop":   kpiIOResourcesGetWorkLoop,
 	"kpiGetPMRootDomain":          kpiGetPMRootDomain,
+	"kpiGetPlatform":              kpiGetPlatform,
 	"kpiResourceMatchingOSString": kpiResourceMatchingOSString,
 	"kpiResourceMatchingCString":  kpiResourceMatchingCString,
 	// kext_mbuf.go, kext_ifnet.go

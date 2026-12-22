@@ -560,7 +560,7 @@ func (k *kextHost) installKPITraps() error {
 		k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
 	}
 	// A kernel with names runs its own work loops, event sources and command gates, on threads
-	// of the host's. limit(diverge): in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run an action or a source's check in the calling thread.
+	// of the host's. limit(diverge): in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run a source's check in the calling thread. No iOS kernel tried has the sources' methods found either: a source is never run, and a command gate is not told its work loop, so its actions answer kIOReturnNotReady.
 	if k.isIOS {
 		k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
 		k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
@@ -575,6 +575,7 @@ func (k *kextHost) installKPITraps() error {
 			k.patchAddr(fn, "__ZNK11IOResources11getWorkLoopEv", kpiIOResourcesGetWorkLoop)
 		}
 		k.patchSymbol("__ZN9IOService15getPMRootDomainEv", kpiGetPMRootDomain)
+		k.patchSymbol("__ZN9IOService11getPlatformEv", kpiGetPlatform)
 		k.patchSymbol("_registerSleepWakeInterest", kpiRegisterSleepWakeInterest)
 		k.patchSymbol("_registerPrioritySleepWakeInterest", kpiRegisterPrioritySleepWakeInterest)
 	}
