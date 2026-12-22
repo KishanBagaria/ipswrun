@@ -28,6 +28,7 @@ import (
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"github.com/KishanBagaria/ipswrun/emulator"
 	"github.com/KishanBagaria/ipswrun/rangefs"
+	"github.com/KishanBagaria/ipswrun/releases"
 )
 
 const issues = "https://github.com/KishanBagaria/ipswrun/issues"
@@ -90,12 +91,15 @@ func formatUUID(u [16]byte) string {
 	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16]))
 }
 
+// release is short for the package's, whose name many functions here give to their own releases.
+type release = releases.Release
+
 const usage = `ipswrun [flags] <release> <guest executable or source> [guest arguments...]
        ipswrun [flags] --save-snapshot <dir> <release> [<warmup executable> [arguments...]]`
 
 // checkArgs says what is wrong with the positional arguments, before anything is fetched for
 // them, or returns the releases the first one names.
-func checkArgs(known, betas []release, args []string, needGuest bool, current, index func() ([]release, error)) (selected []release, note error, err error) {
+func checkArgs(lookup releases.Lookup, args []string, needGuest bool) (selected []release, note error, err error) {
 	if needGuest && len(args) < 2 {
 		return nil, nil, fmt.Errorf("expected a release and a guest executable, got %d argument(s)", len(args))
 	}
@@ -108,7 +112,7 @@ func checkArgs(known, betas []release, args []string, needGuest bool, current, i
 			return nil, nil, fmt.Errorf("guest executable: %w", err)
 		}
 	}
-	return selectReleases(known, betas, args[0], current, index)
+	return lookup.Select(args[0])
 }
 
 // checkExecutable says what is wrong with the path of an executable on the host, or of a source
@@ -132,9 +136,9 @@ func checkExecutable(path string) error {
 	return nil
 }
 
-// compiler is the command xcrun runs to build an executable for system (see osOf) from a single
-// source file, or nil for a path that is not one. The flags are those of tests/guests.mk, and
-// are to be kept the same as its. An iOS guest is built against the iOS SDK, which comes with
+// compiler is the command xcrun runs to build an executable for system (see releases.OSOf) from a
+// single source file, or nil for a path that is not one. The flags are those of tests/guests.mk,
+// and are to be kept the same as its. An iOS guest is built against the iOS SDK, which comes with
 // Xcode and not with the command line tools alone.
 func compiler(path, system string) []string {
 	if strings.HasPrefix(path, emulator.SystemPrefix) {
@@ -142,13 +146,13 @@ func compiler(path, system string) []string {
 	}
 	sdk, clangTarget, target := []string{}, []string{"-mmacosx-version-min=11.0"}, "arm64-apple-macos11.0"
 	switch system {
-	case iOS:
+	case releases.IOS:
 		sdk, clangTarget, target = []string{"--sdk", "iphoneos"}, []string{"-mios-version-min=14.0"}, "arm64-apple-ios14.0"
-	case tvOS:
+	case releases.TVOS:
 		sdk, clangTarget, target = []string{"--sdk", "appletvos"}, []string{"-mtvos-version-min=14.0"}, "arm64-apple-tvos14.0"
-	case watchOS:
+	case releases.WatchOS:
 		sdk, clangTarget, target = []string{"--sdk", "watchos"}, []string{"-mwatchos-version-min=26.0"}, "arm64-apple-watchos26.0"
-	case visionOS:
+	case releases.VisionOS:
 		sdk, clangTarget, target = []string{"--sdk", "xros"}, []string{"-target", "arm64-apple-xros1.0"}, "arm64-apple-xros1.0"
 	}
 	clang := append(append(slices.Clone(sdk), "clang", "-arch", "arm64"), append(clangTarget, "-Wl,-no_fixup_chains")...)
@@ -544,7 +548,7 @@ type outcome struct {
 
 // runOne runs the guest against one release. label starts the status line.
 func (o *options) runOne(r release, label string) (out outcome) {
-	out.name = r.name()
+	out.name = r.Name()
 	status := newProgress(os.Stderr, o.showStatus)
 	defer status.stop()
 	started := time.Now()
@@ -564,7 +568,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	if o.Stream {
 		image.AllowStreaming()
 	}
-	out.name = release{Version: image.Version(), Build: image.Build(), OS: r.OS}.name()
+	out.name = release{Version: image.Version(), Build: image.Build(), OS: r.OS}.Name()
 	perRelease := strings.NewReplacer("{build}", image.Build(), "{version}", image.Version())
 	home := perRelease.Replace(o.Home)
 	if home == "" {
@@ -592,7 +596,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	var stats, stream func() (int64, int64)
-	if !r.local() {
+	if !r.Local() {
 		stats, stream = image.Stats, image.StreamProgress
 	}
 	status.set(label+out.name, stats, stream)
@@ -903,10 +907,10 @@ func (o *options) runAll(releases []release) (int, error) {
 	var skipped []string
 	if !o.Stream {
 		releases = slices.DeleteFunc(slices.Clone(releases), func(r release) bool {
-			if r.compressed() {
-				skipped = append(skipped, r.name())
+			if r.Compressed() {
+				skipped = append(skipped, r.Name())
 			}
-			return r.compressed()
+			return r.Compressed()
 		})
 	}
 	if len(skipped) > 0 {
@@ -1145,7 +1149,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 	}
 	payload, err := json.Marshal(workerJob{Options: o.runOptions, Release: r})
 	if err != nil {
-		return outcome{name: r.name(), err: err}
+		return outcome{name: r.Name(), err: err}
 	}
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), workerEnv+"=1")
@@ -1154,7 +1158,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
 	cmd.ExtraFiles = []*os.File{os.Stderr} // at workerDumpFD
 	if err := cmd.Start(); err != nil {
-		return outcome{name: r.name(), err: fmt.Errorf("worker start: %w", err)}
+		return outcome{name: r.Name(), err: fmt.Errorf("worker start: %w", err)}
 	}
 	trackWorker(cmd)
 	err = cmd.Wait()
@@ -1162,13 +1166,13 @@ func (o *options) runWorkerProcess(r release) outcome {
 	if err != nil {
 		msg := strings.TrimSpace(errBuf.String())
 		if msg != "" {
-			return outcome{name: r.name(), err: fmt.Errorf("worker failed: %v: %s", err, msg)}
+			return outcome{name: r.Name(), err: fmt.Errorf("worker failed: %v: %s", err, msg)}
 		}
-		return outcome{name: r.name(), err: fmt.Errorf("worker failed: %w", err)}
+		return outcome{name: r.Name(), err: fmt.Errorf("worker failed: %w", err)}
 	}
 	var res workerResult
 	if err := json.Unmarshal(outBuf.Bytes(), &res); err != nil {
-		return outcome{name: r.name(), err: fmt.Errorf("worker reply: %w", err)}
+		return outcome{name: r.Name(), err: fmt.Errorf("worker reply: %w", err)}
 	}
 	out := outcome{name: res.Name, stdout: res.Stdout, stderr: res.Stderr, missing: res.Missing, code: res.Code, runDetails: res.Details}
 	if res.Err != "" {
@@ -1400,55 +1404,21 @@ watchOS 26+.`)
 		*cache = defaultCacheDir()
 	}
 
-	known := parseMacOS(macosText)
-	current := func() ([]release, error) { return fetchCurrent(*device) }
-	index := func() ([]release, error) { return fetchIndex(*device) }
-	guestOS := osOf(*device)
-	if guestOS != "" {
-		if err := checkDevice(*device); err != nil {
-			return usageErr(err.Error())
-		}
-		switch guestOS {
-		case iOS:
-			known = parseByDevice(iosText, *device)
-			index = func() ([]release, error) {
-				every, err := fetchIndex(*device)
-				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
-			}
-		case tvOS:
-			known = parseByDevice(tvosText, *device)
-			index = func() ([]release, error) {
-				every, err := fetchIndex(*device)
-				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
-			}
-		case visionOS:
-			known = parseByDevice(visionosText, *device)
-		case watchOS:
-			known = parseByDevice(watchosText, *device)
-		}
+	if err := releases.CheckDevice(*device); err != nil {
+		return usageErr("--device " + err.Error())
 	}
-	if *offline {
-		current = func() ([]release, error) {
-			return nil, fmt.Errorf("%w: skipped Apple's release feed", rangefs.ErrOfflineMiss)
-		}
-		index = func() ([]release, error) {
-			return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
-		}
-	}
+	guestOS := releases.OSOf(*device)
+	lookup := releases.Lookup{Device: *device, Offline: *offline}
 	if *listReleases {
-		base := known
-		if len(base) == 0 {
-			if every, err := index(); err == nil && offApple(every) == nil {
-				base = every
-			}
+		list, note, err := lookup.List()
+		if err != nil {
+			return 0, err
 		}
-		offered, err := current()
-		feedNote(err)
-		list := withCurrent(sampled(base), offered)
+		feedNote(note)
 		if *jsonOut {
 			entries := make([]jsonReleaseEntry, 0, len(list))
 			for _, r := range list {
-				entries = append(entries, jsonReleaseEntry{Version: r.Version, Build: r.Build, URL: r.URL, Compressed: r.compressed()})
+				entries = append(entries, jsonReleaseEntry{Version: r.Version, Build: r.Build, URL: r.URL, Compressed: r.Compressed()})
 			}
 			writeJSON(os.Stdout, entries)
 			return 0, nil
@@ -1489,7 +1459,7 @@ watchOS 26+.`)
 		flag.Usage()
 		return 2, nil
 	}
-	var releases []release
+	var selected []release
 	var mounts []emulator.Mount
 	var hooks []emulator.Hook
 	var daemons []emulator.Guest
@@ -1517,25 +1487,25 @@ watchOS 26+.`)
 		err = emulator.CheckStopConditions(stopConds)
 	}
 	if err == nil {
-		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), *saveSnapshotPath == "" && !*planOnly, current, index)
+		selected, note, err = checkArgs(lookup, flag.Args(), *saveSnapshotPath == "" && !*planOnly)
 	}
 	if err == nil {
 		feedNote(note)
-		if *bisect && len(releases) < 2 {
-			err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(releases))
+		if *bisect && len(selected) < 2 {
+			err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(selected))
 		}
 		if err == nil {
 			err = cmp.Or(
-				checkPerRelease(len(releases), "home", *home),
-				checkPerRelease(len(releases), "data", dataDir),
-				checkPerRelease(len(releases), "data-base", *dataBase),
-				checkPerRelease(len(releases), "snapshot", *snapshotPath),
-				checkPerRelease(len(releases), "save-snapshot", *saveSnapshotPath),
-				checkPerRelease(len(releases), "report", *reportPath),
+				checkPerRelease(len(selected), "home", *home),
+				checkPerRelease(len(selected), "data", dataDir),
+				checkPerRelease(len(selected), "data-base", *dataBase),
+				checkPerRelease(len(selected), "snapshot", *snapshotPath),
+				checkPerRelease(len(selected), "save-snapshot", *saveSnapshotPath),
+				checkPerRelease(len(selected), "report", *reportPath),
 			)
 		}
 		if err == nil {
-			mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
+			mounts, err = parseMounts(len(selected), mountValues, emulator.HomeOf(releases.PlatformOf(guestOS)))
 		}
 		if err == nil {
 			hooks, err = parseHooks(hookValues)
@@ -1549,7 +1519,7 @@ watchOS 26+.`)
 			daemons = append(daemons, more...)
 		}
 	}
-	if errors.Is(err, errSource) {
+	if errors.Is(err, releases.ErrSource) {
 		return 0, err
 	}
 	if err != nil {
@@ -1559,15 +1529,12 @@ watchOS 26+.`)
 		fmt.Fprintf(os.Stderr, "ipswrun: %v\nusage: %s (--help lists the flags)\n", err, usage)
 		return 2, nil
 	}
-	for i := range releases {
-		releases[i].OS = guestOS
-	}
 	if *planOnly {
 		resolvedBackend, berr := emulator.ResolveBackend(backend)
 		if berr == nil {
 			backend = resolvedBackend
 		}
-		plan := buildPlan(*device, backend, *cpus, *cache, *snapshotPath, *offline, *stream, releases)
+		plan := buildPlan(*device, backend, *cpus, *cache, *snapshotPath, *offline, *stream, selected)
 		printPlan(os.Stdout, plan, *jsonOut)
 		return 0, nil
 	}
@@ -1622,7 +1589,7 @@ watchOS 26+.`)
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Dir: *dir, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, RestoreDisk: *restoreDisk, Input: *input, Live: liveAt, Window: *window, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
-	code, runErr := o.runAll(releases)
+	code, runErr := o.runAll(selected)
 	return code, runErr
 }
 

@@ -183,9 +183,9 @@ func buildPlan(device string, backend emulator.Backend, cpus int, cacheDir, snap
 		Releases: make([]jsonReleasePlan, 0, len(releases)),
 	}
 	for _, r := range releases {
-		comp := r.compressed()
+		comp := r.Compressed()
 		rp := jsonReleasePlan{
-			Name:       r.name(),
+			Name:       r.Name(),
 			Version:    r.Version,
 			Build:      r.Build,
 			URL:        r.URL,

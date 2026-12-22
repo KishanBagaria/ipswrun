@@ -89,7 +89,7 @@ The first argument chooses the releases, of macOS or iOS as the `--device` runs:
 | `/path/to/UniversalMac_Restore.ipsw` | a local restore image on disk |
 | `11,15.2,27.2.1` | several of the above |
 
-Releases are built in for macOS ([`macos.tsv`](cmd/ipswrun/macos.tsv)), iOS ([`ios.tsv`](cmd/ipswrun/ios.tsv)), tvOS ([`tvos.tsv`](cmd/ipswrun/tvos.tsv)), visionOS ([`visionos.tsv`](cmd/ipswrun/visionos.tsv)) and watchOS ([`watchos.tsv`](cmd/ipswrun/watchos.tsv)), resolving with nothing looked up. Newer or older releases come from Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)) or [ipsw.me](https://ipsw.me) (followed only to https URLs on Apple's hosts, and verified against the build). A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14, iOS/tvOS 16 and 17, and OTAs are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
+Releases are built in for macOS ([`macos.tsv`](releases/macos.tsv)), iOS ([`ios.tsv`](releases/ios.tsv)), tvOS ([`tvos.tsv`](releases/tvos.tsv)), visionOS ([`visionos.tsv`](releases/visionos.tsv)) and watchOS ([`watchos.tsv`](releases/watchos.tsv)), resolving with nothing looked up. Newer or older releases come from Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)) or [ipsw.me](https://ipsw.me) (followed only to https URLs on Apple's hosts, and verified against the build). A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14, iOS/tvOS 16 and 17, and OTAs are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
 
 ## Usage
 
@@ -227,8 +227,9 @@ A guest or daemon that crashes is shown with what its libraries had left for the
 
 ## How it works
 
-Three packages, one per layer:
+Four packages, one per layer:
 
+- [`releases`](releases) turns a version, a build or `latest` into the URL of a device's restore image.
 - [`rangefs`](rangefs) opens the restore image over HTTP ranges or from disk: ZIP directory → disk image (AEA-encrypted or UDIF) → GPT → APFS → file. A read fetches exactly the bytes it needs, and any response that is not exactly the requested range is refused.
 - [`dyldcache`](dyldcache) parses the shared cache and produces pages rebased the way the kernel's shared-region pager would (slide info v2, v3, v5). It also reads which platform the cache was built for.
 - [`emulator`](emulator) is a user-mode Darwin kernel that runs guest arm64 code natively via Apple's Hypervisor.framework (Apple silicon macOS) or Linux `/dev/kvm` (arm64 Linux), or on [Unicorn](https://www.unicorn-engine.org) as a portable fallback, with an address space per guest and multi-core vCPU support. It starts the release's `/usr/lib/dyld` the way XNU does, lets it map its own shared cache, pages contents in on first touch, and adapts memory layout and platform identity to the cache's platform. Beyond BSD syscalls, Mach traps, MIG routines, launchd, networking, interactive PTYs, and AMX emulation, it loads and executes real kexts directly from the release's kernelcache (`IOSurface`, `IOCryptoAcceleratorFamily`, `FairPlayIOKit`, and `AppleKeyStore` on `VirtualMac2,1`). Warmed machine states (`Machine.Snapshot` / `--save-snapshot`) can be reused both in-memory across batch runs and from `mmap`-backed disk snapshots layered over copy-on-write data and home overlays. Run Go tests under Hypervisor.framework with [`tests/test-hypervisor.sh`](tests/test-hypervisor.sh).

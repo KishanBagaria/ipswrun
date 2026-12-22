@@ -1,4 +1,8 @@
-package main
+// Package releases turns the name of a macOS, iOS, tvOS, visionOS or watchOS release ("27.2.1",
+// "26B131", "latest", "15.0..15.6.1") into the URL of the restore image Apple published for a device.
+// Most releases are built in; the rest are looked up in Apple's feed of current releases and
+// api.ipsw.me's index of every one.
+package releases
 
 import (
 	"cmp"
@@ -53,18 +57,21 @@ var visionosText string
 //go:embed watchos.tsv
 var watchosText string
 
-// release is a restore image to run against. One given as a bare URL or local file path has no
+// Release is a restore image to run against. One given as a bare URL or local file path has no
 // version or build until its image has been opened.
-type release struct {
+type Release struct {
 	Version, Build, URL string
-	OS                  string `json:",omitempty"` // "iOS", or empty for macOS
+	OS                  string `json:",omitempty"` // IOS, TVOS, WatchOS or VisionOS, or empty for macOS
 }
 
-func (r release) local() bool {
+// Local reports whether the image is a file on this computer.
+func (r Release) Local() bool {
 	return r.URL != "" && !rangefs.IsRemote(r.URL)
 }
 
-func (r release) name() string {
+// Name is how the release is written for people: "macOS 15.6.1 (24G90)", or the URL of one that has
+// no build yet.
+func (r Release) Name() string {
 	if r.Build == "" {
 		return r.URL
 	}
@@ -76,45 +83,45 @@ func isOTAURL(u string) bool {
 	return strings.HasSuffix(u, ".aea") || strings.Contains(u, "/com_apple_MobileAsset_SoftwareUpdate/")
 }
 
-// compressed reports whether the release keeps its shared cache in a compressed member or OTA
+// Compressed reports whether the release keeps its shared cache in a compressed member or OTA
 // payload, which only --stream-compressed can read: macOS 13 and 14, iOS/tvOS 16 and 17, and
 // MobileAsset OTAs.
-func (r release) compressed() bool {
+func (r Release) Compressed() bool {
 	if isOTAURL(r.URL) {
 		return true
 	}
 	switch r.OS {
-	case iOS, tvOS:
+	case IOS, TVOS:
 		return strings.HasPrefix(r.Version, "16.") || strings.HasPrefix(r.Version, "17.")
-	case watchOS, visionOS:
+	case WatchOS, VisionOS:
 		return false
 	}
 	return strings.HasPrefix(r.Version, "13.") || strings.HasPrefix(r.Version, "14.")
 }
 
-// iOS, tvOS, watchOS and visionOS are the non-macOS systems ipswrun runs.
+// IOS, TVOS, WatchOS and VisionOS are the non-macOS systems ipswrun runs, as Release.OS has them.
 const (
-	iOS      = "iOS"
-	tvOS     = "tvOS"
-	watchOS  = "watchOS"
-	visionOS = "visionOS"
+	IOS      = "iOS"
+	TVOS     = "tvOS"
+	WatchOS  = "watchOS"
+	VisionOS = "visionOS"
 )
 
-// osOf is the OS of the releases for a --device: iOS for an iPhone, iPad or iPod touch, tvOS for
+// OSOf is the OS of the releases for a --device: iOS for an iPhone, iPad or iPod touch, tvOS for
 // an AppleTV, watchOS for a Watch, visionOS for a RealityDevice, and otherwise macOS (empty).
-func osOf(device string) string {
+func OSOf(device string) string {
 	for _, prefix := range []string{"iPhone", "iPad", "iPod"} {
 		if strings.HasPrefix(device, prefix) {
-			return iOS
+			return IOS
 		}
 	}
 	switch {
 	case strings.HasPrefix(device, "AppleTV"), strings.HasPrefix(device, "AudioAccessory"), strings.HasPrefix(device, "HomeAccessory"):
-		return tvOS
+		return TVOS
 	case strings.HasPrefix(device, "Watch"):
-		return watchOS
+		return WatchOS
 	case strings.HasPrefix(device, "RealityDevice"):
-		return visionOS
+		return VisionOS
 	}
 	return ""
 }
@@ -129,6 +136,94 @@ func supportedIOS(version string) bool {
 	first, _, _ := strings.Cut(version, ".")
 	major, err := strconv.Atoi(first)
 	return err != nil || major >= oldestIOS
+}
+
+// builtIn is the releases built in for a device, oldest first, without their OS. Those of macOS are
+// Macmini9,1's, used for every Mac.
+func builtIn(device string) []Release {
+	switch OSOf(device) {
+	case IOS:
+		return parseByDevice(iosText, device)
+	case TVOS:
+		return parseByDevice(tvosText, device)
+	case VisionOS:
+		return parseByDevice(visionosText, device)
+	case WatchOS:
+		return parseByDevice(watchosText, device)
+	}
+	return parseMacOS(macosText)
+}
+
+// withOS fills in the OS of a device's releases, in place.
+func withOS(rs []Release, device string) []Release {
+	for i := range rs {
+		rs[i].OS = OSOf(device)
+	}
+	return rs
+}
+
+// Lookup finds the releases of a device.
+type Lookup struct {
+	Device  string // a BuildManifest product, such as "Macmini9,1" or "iPhone15,2"
+	Offline bool   // ask neither Apple's feed nor the index: only what is built in is found
+}
+
+// Select returns the releases a selector names for a device: see Lookup.Select.
+func Select(device, selector string) (found []Release, note error, err error) {
+	return Lookup{Device: device}.Select(selector)
+}
+
+// Select returns the releases a selector names, in the order named and each once. A selector is a
+// comma-separated list of versions ("15.2"), builds ("24C101", a beta's included), "latest", major
+// versions ("15" for the first and last release of it, "15.*" for every one), ranges
+// ("15.0..15.6.1"), "all" (the first and last release of each major version and the current one),
+// https URLs of restore images and paths of local ones.
+//
+// Only a name that the releases built in do not settle is looked up on the network. note is not
+// nil when a lookup failed that the names could do without: the releases found may lack the
+// newest. An err that is ErrSource is of a lookup they could not do without.
+func (l Lookup) Select(selector string) (found []Release, note error, err error) {
+	if err := CheckDevice(l.Device); err != nil {
+		return nil, nil, err
+	}
+	found, note, err = selectReleases(builtIn(l.Device), parseByDevice(macosBetasText, l.Device), selector, l.current, l.index)
+	return withOS(found, l.Device), note, err
+}
+
+// List returns the first and last release of each major version and the one Apple currently
+// offers. note is not nil when Apple's feed could not be read, and the list goes without it.
+func (l Lookup) List() (list []Release, note error, err error) {
+	if err := CheckDevice(l.Device); err != nil {
+		return nil, nil, err
+	}
+	base := builtIn(l.Device)
+	if len(base) == 0 {
+		if every, err := l.index(); err == nil && offApple(every) == nil {
+			base = every
+		}
+	}
+	offered, note := l.current()
+	return withOS(withCurrent(sampled(base), offered), l.Device), note, nil
+}
+
+// current is what Apple's feed offers the device.
+func (l Lookup) current() ([]Release, error) {
+	if l.Offline {
+		return nil, fmt.Errorf("%w: skipped Apple's release feed", rangefs.ErrOfflineMiss)
+	}
+	return fetchCurrent(l.Device)
+}
+
+// index is every release of the device that the index has and ipswrun runs.
+func (l Lookup) index() ([]Release, error) {
+	if l.Offline {
+		return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
+	}
+	every, err := fetchIndex(l.Device)
+	if system := OSOf(l.Device); system == IOS || system == TVOS {
+		every = filter(every, func(r Release) bool { return supportedIOS(r.Version) })
+	}
+	return every, err
 }
 
 func hasImageExt(s string) bool {
@@ -157,11 +252,11 @@ func splitSelector(selector string) []string {
 }
 
 // parseMacOS reads macos.tsv: a line of column names, then one release a line.
-func parseMacOS(text string) []release {
-	var out []release
+func parseMacOS(text string) []Release {
+	var out []Release
 	for _, line := range strings.Split(text, "\n")[1:] {
 		if fields := strings.Split(line, "\t"); len(fields) == 3 {
-			out = append(out, release{Version: fields[0], Build: fields[1], URL: fields[2]})
+			out = append(out, Release{Version: fields[0], Build: fields[1], URL: fields[2]})
 		}
 	}
 	return out
@@ -169,7 +264,7 @@ func parseMacOS(text string) []release {
 
 // sampled returns the first and last release of each major version: with the current one, what
 // "all" runs.
-func sampled(known []release) []release {
+func sampled(known []Release) []Release {
 	major := func(i int) string {
 		if i < 0 || i >= len(known) {
 			return ""
@@ -177,7 +272,7 @@ func sampled(known []release) []release {
 		major, _, _ := strings.Cut(known[i].Version, ".")
 		return major
 	}
-	var out []release
+	var out []Release
 	for i, r := range known {
 		if major(i) != major(i-1) || major(i) != major(i+1) {
 			out = append(out, r)
@@ -200,12 +295,12 @@ const iosFeedURL = "https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple
 // list itself.
 const indexURL = "https://api.ipsw.me/v4/device/%s?type=ipsw"
 
-// errSource is in the error of a name only the feed or the index could have resolved: a failed
+// ErrSource is in the error of a name only the feed or the index could have resolved: a failed
 // run, not a bad command line.
-var errSource = errors.New("could not be read")
+var ErrSource = errors.New("could not be read")
 
 // parseFeed returns the releases the feed offers device: one, unless Apple is offering several.
-func parseFeed(data []byte, device string) ([]release, error) {
+func parseFeed(data []byte, device string) ([]Release, error) {
 	// Walked as generic dictionaries: the library does not fill maps whose values are structs.
 	var feed map[string]any
 	if _, err := plist.Unmarshal(data, &feed); err != nil {
@@ -216,14 +311,14 @@ func parseFeed(data []byte, device string) ([]release, error) {
 		next, _ := d[key].(map[string]any)
 		return next
 	}
-	var out []release
+	var out []Release
 	seen := map[string]bool{}
 	for _, version := range dict(feed, "MobileDeviceSoftwareVersionsByVersion") {
 		for _, build := range dict(dict(version, "MobileDeviceSoftwareVersions"), device) {
 			// Absent under "Unknown" and from a "SameAs", which repeat the builds. The iOS feed
 			// also lists the image once under each build it restores over.
 			restore := dict(build, "Restore")
-			r := release{}
+			r := Release{}
 			r.Version, _ = restore["ProductVersion"].(string)
 			r.Build, _ = restore["BuildVersion"].(string)
 			r.URL, _ = restore["FirmwareURL"].(string)
@@ -236,12 +331,12 @@ func parseFeed(data []byte, device string) ([]release, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("it offers %s no restore image", device)
 	}
-	slices.SortFunc(out, func(a, b release) int { return strings.Compare(a.Build, b.Build) })
+	slices.SortFunc(out, func(a, b Release) int { return strings.Compare(a.Build, b.Build) })
 	return out, nil
 }
 
 // parseIndex returns every release the index has for a device, oldest first.
-func parseIndex(data []byte) ([]release, error) {
+func parseIndex(data []byte) ([]Release, error) {
 	var reply struct {
 		Firmwares []struct {
 			Version string `json:"version"`
@@ -252,16 +347,16 @@ func parseIndex(data []byte) ([]release, error) {
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return nil, err
 	}
-	var out []release
+	var out []Release
 	for _, f := range reply.Firmwares {
 		if f.Version != "" && f.Build != "" && f.URL != "" {
-			out = append(out, release{Version: f.Version, Build: f.Build, URL: f.URL})
+			out = append(out, Release{Version: f.Version, Build: f.Build, URL: f.URL})
 		}
 	}
 	if len(out) == 0 {
 		return nil, errors.New("it lists no restore image")
 	}
-	slices.SortFunc(out, func(a, b release) int {
+	slices.SortFunc(out, func(a, b Release) int {
 		return cmp.Or(slices.Compare(versionNumbers(a.Version), versionNumbers(b.Version)), strings.Compare(a.Build, b.Build))
 	})
 	return out, nil
@@ -302,9 +397,9 @@ func get(from string) ([]byte, error) {
 }
 
 // fetchCurrent asks Apple which release device is currently offered.
-func fetchCurrent(device string) ([]release, error) {
+func fetchCurrent(device string) ([]Release, error) {
 	from := feedURL
-	if osOf(device) != "" {
+	if OSOf(device) != "" {
 		from = iosFeedURL
 	}
 	data, err := get(from)
@@ -315,7 +410,7 @@ func fetchCurrent(device string) ([]release, error) {
 }
 
 // fetchIndex asks the index for every release of device.
-func fetchIndex(device string) ([]release, error) {
+func fetchIndex(device string) ([]Release, error) {
 	data, err := get(fmt.Sprintf(indexURL, url.PathEscape(device)))
 	if err != nil {
 		return nil, err
@@ -330,21 +425,21 @@ func fetchIndex(device string) ([]release, error) {
 var macosBetasText string
 
 // parseByDevice reads macos-betas.tsv or ios.tsv, keeping the releases there are for device.
-func parseByDevice(text, device string) []release {
-	var out []release
+func parseByDevice(text, device string) []Release {
+	var out []Release
 	for _, line := range strings.Split(text, "\n")[1:] {
 		if fields := strings.Split(line, "\t"); len(fields) == 4 && slices.Contains(strings.Fields(fields[3]), device) {
-			out = append(out, release{Version: fields[0], Build: fields[1], URL: fields[2]})
+			out = append(out, Release{Version: fields[0], Build: fields[1], URL: fields[2]})
 		}
 	}
 	return out
 }
 
 // withCurrent adds the releases Apple currently offers to those of known that lack them.
-func withCurrent(known, current []release) []release {
+func withCurrent(known, current []Release) []Release {
 	out := slices.Clone(known)
 	for _, r := range current {
-		if !slices.ContainsFunc(known, func(k release) bool { return k.Build == r.Build }) {
+		if !slices.ContainsFunc(known, func(k Release) bool { return k.Build == r.Build }) {
 			out = append(out, r)
 		}
 	}
@@ -358,8 +453,8 @@ var (
 	betaBuildName = regexp.MustCompile(`(?i)^\d+[a-z]\d+[a-z]$`)
 )
 
-func filter(pool []release, keep func(release) bool) []release {
-	return slices.DeleteFunc(slices.Clone(pool), func(r release) bool { return !keep(r) })
+func filter(pool []Release, keep func(Release) bool) []Release {
+	return slices.DeleteFunc(slices.Clone(pool), func(r Release) bool { return !keep(r) })
 }
 
 // selectReleases turns the first argument into the releases it names, in the order named and
@@ -375,15 +470,15 @@ func filter(pool []release, keep func(release) bool) []release {
 // Apple offers now, and a version or build that this does not settle either asks index, at most
 // once, for every release there has been. When current fails and the names can do without it, the
 // failure comes back as note.
-func selectReleases(known, betas []release, selector string, current, index func() ([]release, error)) (out []release, note error, err error) {
+func selectReleases(known, betas []Release, selector string, current, index func() ([]Release, error)) (out []Release, note error, err error) {
 	current, index = sync.OnceValues(current), sync.OnceValues(index)
 	seen := map[string]bool{}
 	for _, part := range splitSelector(selector) {
 		exactly := named(part)
-		under := func(r release) bool { return strings.HasPrefix(r.Version, part+".") }
+		under := func(r Release) bool { return strings.HasPrefix(r.Version, part+".") }
 		var feedErr error
-		offered := func() []release {
-			var offered []release
+		offered := func() []Release {
+			var offered []Release
 			offered, feedErr = current()
 			return offered
 		}
@@ -394,10 +489,10 @@ func selectReleases(known, betas []release, selector string, current, index func
 			}
 			return err
 		}
-		var matched []release
+		var matched []Release
 		switch {
 		case strings.HasPrefix(part, "https://"):
-			matched = []release{{URL: part}}
+			matched = []Release{{URL: part}}
 		case strings.HasPrefix(part, "http://"):
 			return nil, nil, fmt.Errorf("a restore image URL must be an https:// URL, not %q (plain http is not read)", part)
 		case strings.HasPrefix(part, "file://") || strings.Contains(part, "/") || hasImageExt(part):
@@ -413,7 +508,7 @@ func selectReleases(known, betas []release, selector string, current, index func
 			if absErr != nil {
 				return nil, nil, fmt.Errorf("restore image: %w", absErr)
 			}
-			matched = []release{{URL: abs}}
+			matched = []Release{{URL: abs}}
 		case strings.Contains(part, ".."):
 			from, to, _ := strings.Cut(part, "..")
 			if from == "" || to == "" || strings.Contains(to, "..") {
@@ -437,10 +532,10 @@ func selectReleases(known, betas []release, selector string, current, index func
 				note = cmp.Or(note, indexErr)
 			}
 			pool := withCurrent(base, offered())
-			matched = filter(pool, func(r release) bool { return strings.HasPrefix(r.Version, prefix) })
+			matched = filter(pool, func(r Release) bool { return strings.HasPrefix(r.Version, prefix) })
 			note = cmp.Or(note, feedErr)
 			if len(matched) == 0 {
-				return nil, nil, noRelease("the releases known for this --device")
+				return nil, nil, noRelease("the releases known for this device")
 			}
 			if fromIndex {
 				if err := offApple(matched); err != nil {
@@ -455,20 +550,20 @@ func selectReleases(known, betas []release, selector string, current, index func
 			matched = filter(known, exactly)
 		case betaBuildName.MatchString(part):
 			if matched = filter(betas, exactly); len(matched) == 0 {
-				return nil, nil, noRelease("the betas built in for this --device")
+				return nil, nil, noRelease("the betas built in for this device")
 			}
 		case slices.ContainsFunc(offered(), exactly):
 			matched = filter(offered(), exactly)
 		case versionName.MatchString(part) || buildName.MatchString(part):
 			every, indexErr := index()
 			if indexErr != nil {
-				return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w\nfix: pass the https URL of its restore image instead", part, errSource, indexErr)
+				return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w\nfix: pass the https URL of its restore image instead", part, ErrSource, indexErr)
 			}
 			if matched = filter(every, exactly); len(matched) == 0 {
 				matched = filter(every, under)
 			}
 			if len(matched) == 0 {
-				return nil, nil, noRelease("the releases api.ipsw.me lists for this --device")
+				return nil, nil, noRelease("the releases api.ipsw.me lists for this device")
 			}
 			if err := offApple(matched); err != nil {
 				return nil, nil, err
@@ -494,7 +589,7 @@ func selectReleases(known, betas []release, selector string, current, index func
 			note = cmp.Or(note, feedErr)
 		}
 		if len(matched) == 0 {
-			return nil, nil, noRelease("the first and last of each major version, which ipswrun --releases prints")
+			return nil, nil, noRelease("the first and last of each major version")
 		}
 		for _, r := range matched {
 			if !seen[r.URL] {
@@ -507,12 +602,12 @@ func selectReleases(known, betas []release, selector string, current, index func
 }
 
 // named matches a release by its version or build.
-func named(name string) func(release) bool {
-	return func(r release) bool { return name == r.Version || strings.EqualFold(name, r.Build) }
+func named(name string) func(Release) bool {
+	return func(r Release) bool { return name == r.Version || strings.EqualFold(name, r.Build) }
 }
 
 // lastIndex is the index of the last release that matches, or -1.
-func lastIndex(rs []release, match func(release) bool) int {
+func lastIndex(rs []Release, match func(Release) bool) int {
 	for k := len(rs) - 1; k >= 0; k-- {
 		if match(rs[k]) {
 			return k
@@ -522,28 +617,28 @@ func lastIndex(rs []release, match func(release) bool) int {
 }
 
 func latestErr(feedErr error) error {
-	return fmt.Errorf("latest is what Apple's feed says it is, and the feed %w: %w", errSource, feedErr)
+	return fmt.Errorf("latest is what Apple's feed says it is, and the feed %w: %w", ErrSource, feedErr)
 }
 
 // offApple refuses the first release api.ipsw.me says is somewhere other than Apple's hosts.
-func offApple(rs []release) error {
+func offApple(rs []Release) error {
 	for _, r := range rs {
 		if !onApple(r.URL) {
-			return fmt.Errorf("api.ipsw.me has %s at %s, which is not an https URL on a host of Apple's; pass that URL yourself if you trust it", r.name(), r.URL)
+			return fmt.Errorf("api.ipsw.me has %s at %s, which is not an https URL on a host of Apple's; pass that URL yourself if you trust it", r.Name(), r.URL)
 		}
 	}
 	return nil
 }
 
 // selectRange returns every release from from through to inclusive, in chronological order.
-func selectRange(known, betas []release, from, to string, current, index func() ([]release, error)) ([]release, error, error) {
+func selectRange(known, betas []Release, from, to string, current, index func() ([]Release, error)) ([]Release, error, error) {
 	missing := func(i int) string {
 		if i < 0 {
 			return from
 		}
 		return to
 	}
-	span := func(pool []release, i, j int, note error) ([]release, error, error) {
+	span := func(pool []Release, i, j int, note error) ([]Release, error, error) {
 		if i > j {
 			return nil, nil, fmt.Errorf("release range %s..%s: %s is after %s", from, to, from, to)
 		}
@@ -552,12 +647,12 @@ func selectRange(known, betas []release, from, to string, current, index func() 
 	if betaBuildName.MatchString(from) || betaBuildName.MatchString(to) {
 		i, j := slices.IndexFunc(betas, named(from)), lastIndex(betas, named(to))
 		if i < 0 || j < 0 {
-			return nil, nil, fmt.Errorf("no beta release %q among the betas built in for this --device", missing(i))
+			return nil, nil, fmt.Errorf("no beta release %q among the betas built in for this device", missing(i))
 		}
 		return span(betas, i, j, nil)
 	}
-	bounds := func(pool, latest []release) (int, int) {
-		at := func(name string, find func([]release, func(release) bool) int) int {
+	bounds := func(pool, latest []Release) (int, int) {
+		at := func(name string, find func([]Release, func(Release) bool) int) int {
 			if name != "latest" {
 				return find(pool, named(name))
 			}
@@ -565,12 +660,12 @@ func selectRange(known, betas []release, from, to string, current, index func() 
 				return -1
 			}
 			build := latest[len(latest)-1].Build
-			return slices.IndexFunc(pool, func(r release) bool { return r.Build == build })
+			return slices.IndexFunc(pool, func(r Release) bool { return r.Build == build })
 		}
-		return at(from, slices.IndexFunc[[]release]), at(to, lastIndex)
+		return at(from, slices.IndexFunc[[]Release]), at(to, lastIndex)
 	}
 	pool := known
-	var latest []release
+	var latest []Release
 	var feedErr error
 	i, j := bounds(pool, nil)
 	if from == "latest" || to == "latest" || i < 0 || j < 0 {
@@ -584,7 +679,7 @@ func selectRange(known, betas []release, from, to string, current, index func() 
 	if i < 0 || j < 0 {
 		every, indexErr := index()
 		if indexErr != nil {
-			return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w", missing(i), errSource, indexErr)
+			return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w", missing(i), ErrSource, indexErr)
 		}
 		pool = withCurrent(every, latest)
 		i, j = bounds(pool, latest)

@@ -1,4 +1,4 @@
-package main
+package releases
 
 import "testing"
 
@@ -10,8 +10,8 @@ func TestCheckDevice(t *testing.T) {
 		"RealityDevice14,1": true, "RealityDevice17,1": true, "Watch7,1": true,
 		"iPhone7,2": false, "iPad4,1": false, "iPod7,1": false, "AppleTV3,2": false, "Watch4,1": false, "Watch6,1": false,
 	} {
-		if err := checkDevice(device); (err == nil) != ok {
-			t.Errorf("checkDevice(%s) = %v", device, err)
+		if err := CheckDevice(device); (err == nil) != ok {
+			t.Errorf("CheckDevice(%s) = %v", device, err)
 		}
 	}
 }

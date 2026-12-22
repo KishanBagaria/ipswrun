@@ -87,9 +87,9 @@ func TestBisectReleasesJSON(t *testing.T) {
 	var buf bytes.Buffer
 	status := bisectReleasesJSON(rels, nil, func(r release, _ string) outcome {
 		if r.Build < "24C101" {
-			return outcome{name: r.name(), stdout: "old\n", code: 0}
+			return outcome{name: r.Name(), stdout: "old\n", code: 0}
 		}
-		return outcome{name: r.name(), stdout: "new\n", code: 0}
+		return outcome{name: r.Name(), stdout: "new\n", code: 0}
 	}, &buf)
 	if status != 0 {
 		t.Fatalf("bisect status = %d, want 0", status)
@@ -105,7 +105,7 @@ func TestBisectReleasesJSON(t *testing.T) {
 	// Error case.
 	buf.Reset()
 	status = bisectReleasesJSON(rels[:2], nil, func(r release, _ string) outcome {
-		return outcome{name: r.name(), err: errors.New("boom"), runDetails: runDetails{Stop: &jsonStopError{Kind: "error", Message: "boom"}}}
+		return outcome{name: r.Name(), err: errors.New("boom"), runDetails: runDetails{Stop: &jsonStopError{Kind: "error", Message: "boom"}}}
 	}, &buf)
 	if status != 70 {
 		t.Fatalf("error bisect status = %d, want 70", status)
