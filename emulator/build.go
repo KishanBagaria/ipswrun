@@ -1701,7 +1701,7 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJo
 // that connects is given a process of the service of its own, as its own user, an app by its
 // kind (launchctl's spawn type 1) and with the environment of a System bundle's (see launcher).
 // When the process ends, launchd ends it with SIGKILL.
-func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob, apps map[string]map[string]*launchdJob) {
+func serviceBundles(tree map[string]any, env plistEnv, daemons, agents map[string]*launchdJob, apps map[string]map[string]*launchdJob) {
 	seen, twice := map[string]*launchdJob{}, map[string]bool{}
 	for _, at := range slices.Sorted(maps.Keys(tree)) {
 		of, _ := tree[at].(map[string]any)
@@ -1775,6 +1775,22 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					join, ok := v.(bool)
 					known = known && ok && kind != "System"
 					job.joins = join && application
+				case "_JoinGUISession":
+					// Of a user's: its process is in the audit session of the user's login at the
+					// screen, with its access to the graphics, the console and the terminal, where
+					// another of the user's bundles is in the session of its domain (user/<uid>):
+					// as launchctl procinfo says of com.apple.iCloudHelper and com.apple.geod
+					// (macOS 27.3, a virtual Mac at its desktop; launchctl print says "joins gui
+					// session"). That login's session is the one a process of the user's is in here
+					// (see userAuditSession).
+					known = known && v == true && kind == "User"
+				case "_RoleAccount":
+					// The account the service runs as, which TrustedPeersHelper has only where a
+					// feature flag is on: with it off it runs as the user, as ps says of it (macOS
+					// 27.3, whose flags do not have it). One that has an account is left out.
+					// limit(unmeasured): the XPCService dictionary launchd tells such a service of (routine 718) has the condition as it is written; what launchd makes of it there was not seen
+					account, err := resolvePlist(v, env)
+					known = known && err == nil && account == nil
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}
@@ -2263,7 +2279,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 			return nil, nil, false, err
 		}
 		if tree, ok := root["SystemLibraryTreeState"].(map[string]any); ok {
-			serviceBundles(tree, d, a, apps)
+			serviceBundles(tree, penv, d, a, apps)
 		}
 		for _, jobs := range []map[string]*launchdJob{d, a} {
 			for name, job := range jobs {
@@ -2629,7 +2645,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 			}
 			list = append(list, map[string]any{"_executablePath": dir + "/" + name + "/Contents/MacOS/" + program, "_infoPlist": info})
 		}
-		serviceBundles(map[string]any{at: map[string]any{"_serviceBundles": list}}, map[string]*launchdJob{}, map[string]*launchdJob{}, apps)
+		serviceBundles(map[string]any{at: map[string]any{"_serviceBundles": list}}, penv, map[string]*launchdJob{}, map[string]*launchdJob{}, apps)
 		for _, job := range apps[at] {
 			job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 		}

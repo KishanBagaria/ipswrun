@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 467 |
+| Structured `// limit(...)` annotations | 468 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2606,6 +2606,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an application's own service bundle whose EnvironmentVariables name a variable its jetsam properties set has its own value, as an installed job has; no bundle that does was seen |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | the XPCService dictionary launchd tells such a service of (routine 718) has the condition as it is written; what launchd makes of it there was not seen |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | which endpoints' ports launchd gives the manager of an extension whose service names none it manages is not known (no probe may manage jobs); all are given |

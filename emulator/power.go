@@ -405,6 +405,16 @@ func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply,
 			// This machine is always fully awake, graphics included (System Capabilities).
 			// limit(divergence): kPMSetDisplayPowerOn changes nothing: the machine has no display wrangler (IODisplayWrangler, which a Mac has) whose power state it would set
 			return ioConnectReply(nil, scalarRoom), true
+		case 17: // kPMRequestIdleSleepRevert -> [0] = whether an idle sleep can be given up (an administrator's: measured on macOS 27.3, tests/kernel/mach/idlesleeprevert.c)
+			if len(scalars) != 0 || scalarRoom != 1 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if p.uid != 0 {
+				return migCode(ioReturnNotPrivileged), true
+			}
+			// It can on a machine that has not slept, as this one never does
+			// (IOPMrootDomain::checkSystemCanAbortIdleSleep), and there is no sleep to give up.
+			return ioConnectReply([]uint64{1}, scalarRoom), true
 		}
 		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
 		return migReply{refused: sendInvalidDest}, false

@@ -278,6 +278,8 @@ shmstate	tests/kernel/memory	macos,ios
 power	tests/kernel/mach	macos
 # displaypower asks the power root to have the display on, as root and then as a user.
 displaypower	tests/kernel/mach	macos	--root
+# idlesleeprevert asks it whether an idle sleep can be given up, as root and then as a user.
+idlesleeprevert	tests/kernel/mach	macos	--root
 powerset	tests/kernel/mach	macos,ios
 procargs	tests/kernel/proc	macos,ios
 rlimitctl	tests/kernel/proc	macos,ios
