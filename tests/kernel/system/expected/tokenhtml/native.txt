@@ -18,3 +18,12 @@ nodump: of the file, there 01, flags 00000000
 /System/Volumes/Data/Library/WebServer/share/httpd/manual/LICENSE: of the file, there 01, flags 00000000
 /Library/WebServer/share/httpd/manual/index.html compressed 1
 /Library/WebServer/share/httpd/manual/index.html: of its folder, there 01, flags 00008000
+took that of page.html: held as 1
+took that of the folder: held as 1
+took that of page.htm: held as 1
+took that of page.txt: held as 2
+let go of that of page.html: 0
+let go of that of the folder: 0
+let go of that of page.htm: 0
+let go of that of page.txt: 0
+let go of that of page.html: 22

@@ -1971,7 +1971,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path of the system or Preboot volume with a link in it: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a letter that is not ASCII |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for a path with a link in it: <path> |
-| `Process.sandboxIssue` | `unimplemented` | a sandbox extension for an HTML file of the system or Preboot volume, named by a link, or on an iPhone: <path> |
+| `Process.sandboxIssue` | `unimplemented` | a sandbox extension for an HTML file that is not of the data volume, is named by a link, or is on an iPhone: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension for what is in the Trash: <path> |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension of class %q for %q with flags %#x for the process %d, version %d |
 | `Process.sandboxIssue` | `unimplemented` | a sandbox extension of kind %d |

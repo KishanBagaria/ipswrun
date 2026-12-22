@@ -4,7 +4,9 @@
 // not to be dumped, and compressed (the release's own files of
 // /Library/WebServer, named by /Library and by the data volume's mount). It prints, of each,
 // whether the token is of the file or of its folder, whether the file is there, and the
-// token's flags; the same on a Mac as under ipswrun.
+// token's flags. Then the process confines itself, and takes the tokens of two HTML files of a
+// folder, of the folder and of a text file in it: the first three are held as one, until each
+// is let go of, and then it holds that no more. The same on a Mac as under ipswrun.
 #include <bsm/libbsm.h>
 #include <errno.h>
 #include <limits.h>
@@ -17,6 +19,10 @@
 
 char *sandbox_extension_issue_file(const char *class, const char *path, unsigned flags);
 char *sandbox_extension_issue_file_to_process(const char *class, const char *path, unsigned flags, audit_token_t);
+
+int64_t sandbox_extension_consume(const char *token);
+int sandbox_extension_release(int64_t handle);
+int sandbox_init(const char *profile, uint64_t flags, char **errorbuf);
 
 static const char *field(const char *token, int n, char *out, size_t size) {
 	const char *at = token;
@@ -68,6 +74,30 @@ static void make(const char *path, unsigned flags) {
 		printf("cannot flag %s: %s\n", path, strerror(errno));
 }
 
+// held puts a profile on the process, which then takes and lets go of the tokens of four paths,
+// and lets go of the first once more.
+static void held(const char *dir) {
+	const char *names[] = {"page.html", "", "page.htm", "page.txt"};
+	char *tokens[4], paths[4][PATH_MAX], *why = NULL;
+	int64_t handles[4];
+	for (int i = 0; i < 4; i++) {
+		snprintf(paths[i], sizeof paths[i], "%s%s%s", dir, *names[i] ? "/" : "", names[i]);
+		tokens[i] = sandbox_extension_issue_file("com.apple.app-sandbox.read", paths[i], 0);
+	}
+	if (sandbox_init("(version 1)(allow default)", 0, &why)) {
+		printf("cannot be confined: %s\n", why);
+		return;
+	}
+	for (int i = 0; i < 4; i++) {
+		handles[i] = tokens[i] ? sandbox_extension_consume(tokens[i]) : -1;
+		printf("took that of %s: held as %lld\n", *names[i] ? names[i] : "the folder", handles[i]);
+	}
+	for (int i = 0; i < 5; i++) {
+		int e = sandbox_extension_release(handles[i % 4]) ? errno : 0;
+		printf("let go of that of %s: %d\n", *names[i % 4] ? names[i % 4] : "the folder", e);
+	}
+}
+
 int main(void) {
 	char base[PATH_MAX], dir[PATH_MAX], p[PATH_MAX];
 	if (!confstr(_CS_DARWIN_USER_TEMP_DIR, base, sizeof base) || !realpath(base, dir)) {
@@ -109,5 +139,6 @@ int main(void) {
 		printf("%s compressed %d\n", release[i], (st.st_flags & UF_COMPRESSED) != 0);
 		say(release[i], release[i], 0);
 	}
+	held(dir);
 	return 0;
 }

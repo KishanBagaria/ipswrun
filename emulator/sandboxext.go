@@ -574,8 +574,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	system := t.root == nil && p.volumeAt(whole).fsid == systemFSID
 	html := uint64(0)
 	if there == "01" && described == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && htmlName(path) {
-		if system || under(whole, preboot) || last || p.cache.Platform.Embedded() {
-			p.unimplemented("a sandbox extension for an HTML file of the system or Preboot volume, named by a link, or on an iPhone: "+path, a)
+		if system || t.dataOn == 0 || under(whole, preboot) || last || p.cache.Platform.Embedded() {
+			p.unimplemented("a sandbox extension for an HTML file that is not of the data volume, is named by a link, or is on an iPhone: "+path, a)
 			return -eNOSYS
 		}
 		of, whole = pathpkg.Dir(p.absolute(of)), pathpkg.Dir(whole)
@@ -616,8 +616,9 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	// flagged with nothing else, is of the class it, or the nearest folder above it, is marked
 	// with (see markedClass).
 	restricted := info.flags == flagRestricted && t.root != nil && t.dataOn != 0
+	unmeasured := t.dataOn == 0 || p.cache.Platform.Embedded()
 	flagged := info.flags != 0 && there == "01" && !restricted && // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
-		(info.mode&syscall.S_IFMT == syscall.S_IFDIR || info.flags&^tokenFileFlags != 0)
+		(info.mode&syscall.S_IFMT == syscall.S_IFDIR || info.flags&^tokenFileFlags != 0 || unmeasured)
 	// The data volume's root is no folder of the guest's, and its token is as the folders' of the
 	// volume with the flag, but for its number: the root's own (2), and not the marked one stat
 	// says (dataRootInode), as measured (macOS 27.2) of the root however it is written and of a
@@ -853,9 +854,11 @@ const prefixMatch = 4
 
 // heldAs is what a confined process holds a token as: tokens that differ only in whom they are
 // for, and of a file in its storage class, are held as one, under one number, as measured
-// (macOS 27.3): of a Mach service's token for whoever takes it and for the process, and of a
-// file's with and without the flag 0x40. Its class, its name, its file (and whether that is
-// there), its kind, and of a Mach service's the flag 4, are each a token of its own.
+// (macOS 27.3): of a Mach service's token for whoever takes it and for the process, of a
+// file's with and without the flag 0x40, and of a folder's own and those of the HTML files in
+// it, which are of the folder and say so (htmlFolder). Its class, its name, its file (and
+// whether that is there), its kind, and of a Mach service's the flag 4, are each a token of its
+// own.
 func heldAs(token string) tokenFields {
 	t, ok := parseToken(token)
 	if !ok {
