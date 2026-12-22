@@ -689,9 +689,11 @@ func init() {
 // fsctlTellsNothing are the fsctl requests that only ask, of which a watch of the file is told
 // nothing: as measured of a user's file and directory on macOS 27.3 with every note asked for,
 // each request that succeeded there (FSIOC_FD_ONLY_OPEN_ONCE, which XNU answers itself, by the
-// source changing nothing, vfs_syscalls.c:13369; the rest APFS's).
+// source changing nothing, vfs_syscalls.c:13369; the rest APFS's). The bulk access check and
+// the hot file state, which Spotlight asks of what it watches, tell nothing of a user's or of
+// root's (macOS 27.3, tests/kernel/files/fsctlnotes.c).
 var fsctlTellsNothing = map[uint64]bool{
-	fsctlOnlyOpenOnce: true, fsctlVolumeUUID: true, fsctlInternalFlags: true,
+	fsctlOnlyOpenOnce: true, fsctlVolumeUUID: true, fsctlInternalFlags: true, fsctlBulkAccess: true, fsctlHotfileState: true,
 	fsctlGetDirSize: true, fsctlGetDirSizeExt: true, fsctlDirStats: true,
 	fsctlGetVeryLowDisk: true, fsctlGetLowDisk: true, fsctlGetNearLowDisk: true, fsctlGetDesiredDisk: true, fsctlVolumeStatus: true,
 }

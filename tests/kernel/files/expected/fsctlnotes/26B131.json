@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "directory, bulk access of the file: done; told 0\ndirectory, hot file state never: done; told 0\ndirectory, fchmod: done; told 0x8\nfile, bulk access of the file: done; told 0\nfile, hot file state never: done; told 0\nfile, fchmod: done; told 0x8\n",
+  "version": "27.2.1"
+}

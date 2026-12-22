@@ -785,7 +785,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		switch cmd {
 		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts, fsctlMountTime, fsctlUnmountTime, fsctlBulkAccess, fsctlPrevLink:
 			return nil // volume queries and the package table change no files
-		case fsctlMarkPurgeable, 0xc004682f: // HFSIOC_SET_HOTFILE_STATE
+		case fsctlMarkPurgeable, fsctlHotfileState:
 			return nil // no events observed on macOS
 		case fsctlFastPromote, fsctlDirStats, fsctlSetVeryLowDisk, fsctlSetLowDisk, fsctlSetNearLowDisk, fsctlSetDesiredDisk,
 			fsctlGetVeryLowDisk, fsctlGetLowDisk, fsctlGetNearLowDisk, fsctlGetDesiredDisk:

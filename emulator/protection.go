@@ -34,6 +34,7 @@ const (
 	fsctlMountTime      = 0x40046812 // SPOTLIGHT_IOC_GET_MOUNT_TIME (_IOR('h', 18, uint32_t))
 	fsctlUnmountTime    = 0x40046813 // SPOTLIGHT_IOC_GET_LAST_MTIME (_IOR('h', 19, uint32_t))
 	fsctlUnknownX2      = 0x80305802 // _IOW('X', 2, 48 bytes), in no source
+	fsctlHotfileState   = 0xc004682f // HFSIOC_SET_HOTFILE_STATE (_IOWR('h', 47, 4 bytes), in Apple's hfs source)
 
 	// systemVolumeUUID is what the system volume says its UUID is to fsctl, which on a Mac is
 	// not what getattrlist says of / (that is the mounted snapshot's), as measured.
@@ -464,7 +465,7 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		p.m.purgeable[file] = req
 		return 0
-	case 0xc004682f: // HFSIOC_SET_HOTFILE_STATE (_IOWR('h', 47, 4 bytes), in Apple's hfs source)
+	case fsctlHotfileState:
 		// Whether a file is one to keep on the fast part of a disk that has a fast part and a
 		// slow one, which Foundation says never (4) of a directory it makes to replace an item
 		// by. As measured of a user and of root (macOS 27.2.1 and 27.2): a directory of /dev is
