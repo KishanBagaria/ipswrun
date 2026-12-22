@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 476 |
+| Structured `// limit(...)` annotations | 477 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2393,6 +2393,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only. |
+| `diverge` | [`emulator/hostinput.go`](emulator/hostinput.go) | a close of the descriptor by another thread does not end the read, which on macOS 27.3 ends of a pipe (0) and of a socket (EBADF). |
 | `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | Redacted Mach zone statistics omit dynamic zones, unmodeled kernel objects, and ports held solely by kernel subsystems. The order is independent of kernel startup order. |
 | `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | mach_memory_info reports the task ledger's page tables and the machine's managed and wired totals. Other allocation sites and boot counters are absent. |
 | `diverge` | [`emulator/iokit.go`](emulator/iokit.go) | Matching caps the expanded tree at 32 levels and one in-band message of values. |

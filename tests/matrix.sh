@@ -120,7 +120,7 @@ run_one() {
 		fi
 		args=("$first")
 	fi
-	"${runner[@]}" --report "$report" "$build" "$bin/$guest" ${args[@]+"${args[@]}"} >"$out/$build.out" 2>"$out/$build.err" </dev/null
+	${feeder[@]+"${feeder[@]}"} "${runner[@]}" --report "$report" "$build" "$bin/$guest" ${args[@]+"${args[@]}"} >"$out/$build.out" 2>"$out/$build.err" </dev/null
 	status=$?
 
 	# What a build is expected to reproduce: its identity, the guest's exit status and its output.
@@ -172,13 +172,15 @@ for guest in ${guests//,/ }; do
 		echo "$bin/$guest is not there, and is built on a Mac" >&2
 		exit 1
 	fi
-	out=$results/$guest expected=$where/expected$sub/$guest args=() options=()
+	out=$results/$guest expected=$where/expected$sub/$guest args=() options=() feeder=()
 	mkdir -p "$out" || exit
 	eval "words=($how)"
 	past=
 	for word in ${words[@]+"${words[@]}"}; do
 		if [ -z "$past" ] && [ "$word" = -- ]; then
 			past=1
+		elif [ -z "$past" ] && [ "$word" = @feed ]; then
+			feeder=(tests/feed.sh)
 		elif [ -n "$past" ]; then
 			args+=("$word")
 		else

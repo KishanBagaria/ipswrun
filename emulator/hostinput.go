@@ -1,8 +1,10 @@
 package emulator
 
 import (
+	"fmt"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -13,8 +15,8 @@ import (
 // is left to write, and of nothing (/dev/null) poll says it is no descriptor to ask of while
 // select finds it ready both ways. As measured on macOS 27.2.1 (tests/kernel/io/input.c, and by hand
 // of a file and of pipes). When a guest waits on an empty host pipe/socket stdin in poll, select,
-// or kqueue, hostStdin polls the host descriptor on a background goroutine (without consuming any
-// bytes) and wakes the machine when data or EOF arrives.
+// kqueue or a read, hostStdin polls the host descriptor on a background goroutine (without
+// consuming any bytes) and wakes the machine when data or EOF arrives.
 
 type hostStdin struct {
 	m      *Machine
@@ -94,7 +96,7 @@ func (h *hostStdin) loop() {
 				fn := func() {
 					h.armed = false
 					h.m.stdinChanges++
-					h.m.streamChanged(0)
+					h.m.streamChanged(hostStdinKey)
 				}
 				select {
 				case h.m.events <- fn:
@@ -137,6 +139,97 @@ func (f *stdioFile) isWaitableHostStdin() bool {
 	return k == inputPipe || k == inputStream
 }
 
+// hostStdinRead reads a piped or socket stdin: what is there, up to what was asked for. With
+// nothing there and somebody left to write, only the thread that reads waits, for the host.
+// None asked for is none given at once, even of a descriptor that does not wait, as measured on
+// macOS 27.3 of a pipe, a named pipe and a local socket.
+func (p *Process) hostStdinRead(f *stdioFile, into []stretch) int64 {
+	op := &pipeOp{f: f, into: into}
+	for _, s := range into {
+		op.room += s.size
+	}
+	if op.room == 0 {
+		return 0
+	}
+	if r, ok := p.tryHostStdinRead(op); ok {
+		return r
+	}
+	if f.status().flags&flagNonblock != 0 {
+		return -eAGAIN
+	}
+	// The host is watched from here on, and not only once the machine is idle, which is when
+	// checkHostStdin looks: one with other threads to run need never be.
+	p.m.stdinWatched = true
+	p.m.armHostStdin(f.host)
+	// limit(diverge): a close of the descriptor by another thread does not end the read, which on macOS 27.3 ends of a pipe (0) and of a socket (EBADF).
+	p.current.pipeOp = op
+	p.wait(waitPipe, hostStdinKey, time.Time{}, result{})
+	return 0
+}
+
+// hostStdinKey is what the readers of the host's stdin wait on: the number streamChanged is given
+// when that changes, which is no pipe's or socket's.
+const hostStdinKey = 0
+
+// tryHostStdinRead gives a read what the host has now, and says whether that is the end of it.
+func (p *Process) tryHostStdinRead(op *pipeOp) (int64, bool) {
+	f := op.f.(*stdioFile)
+	in := hostFDInput(f.host, f.input())
+	if readable, _ := in.hostReadable(); readable {
+		// What cannot be written to the guest's buffer stays in the pipe, as measured.
+		size := op.room
+		if there := uint64(in.hostBytesAvailable()); there > 0 {
+			size = min(size, there)
+			p.ensureWritable(op.into, size)
+		}
+		data := hostBuffer(size)
+		n, err := syscall.Read(f.host, data)
+		switch err {
+		case nil:
+			p.m.stdinChanges++
+			p.put(op, data[:n])
+			return int64(n), true
+		case syscall.EAGAIN, syscall.EINTR: // another reader on the host had it first
+		default:
+			return hostErrno(err), true
+		}
+	}
+	if op.trying { // another reader had it: this one waits for more
+		p.m.armHostStdin(f.host)
+	}
+	return 0, false
+}
+
+// ensureWritable faults, as writing them would, unless the first n bytes of the pieces can be written.
+func (p *Process) ensureWritable(into []stretch, n uint64) {
+	for _, s := range into {
+		size, addr := min(s.size, n), s.addr&tbiMask
+		if size == 0 {
+			continue
+		}
+		if addr+size > vaLimit {
+			panic(fault{fmt.Sprintf("kernel access to guest memory %#x+%#x", addr, size)})
+		}
+		p.ensureProt(addr, size, true)
+		n -= size
+	}
+}
+
+// stdinFD is the host descriptor whose input a waiting thread's poll, select or read is for, or -1.
+func (t *thread) stdinFD() int {
+	switch {
+	case t.polling != nil:
+		return t.polling.stdinFD
+	case t.selecting != nil:
+		return t.selecting.stdinFD
+	case t.kind == waitPipe && t.pipeOp != nil:
+		if f, ok := t.pipeOp.f.(*stdioFile); ok {
+			return f.host
+		}
+	}
+	return -1
+}
+
 // XNU poll_nocancel installs an EV_ONESHOT read filter for POLLHUP.
 // Unread data consumes that filter even if poll_callback masks POLLIN
 // out of the result. A later EOF can wake a fresh poll but not this
@@ -165,8 +258,8 @@ func (p *Process) pollEntry(w *polling, n int32, events uint16) (uint16, bool) {
 	return answer, known
 }
 
-// checkHostStdin checks parked host-stdin waiters before sleeping in hostWait: if a poll/select
-// waiter's stdin already became readable or EOF since parking, it wakes it via streamChanged(0)
+// checkHostStdin checks parked host-stdin waiters before sleeping in hostWait: if the stdin of
+// a poll, a select or a read became readable or EOF since parking, it wakes it via streamChanged
 // and returns true; if any waiter is blocked on a currently-empty stdin, it arms hostStdin.
 func (m *Machine) checkHostStdin() bool {
 	if !m.stdinWatched {
@@ -185,21 +278,13 @@ func (m *Machine) checkHostStdin() bool {
 			if t.state != waiting {
 				continue
 			}
-			if t.polling != nil && t.polling.stdinFD >= 0 {
-				if !empty(t.polling.stdinFD) {
+			if fd := t.stdinFD(); fd >= 0 {
+				if !empty(fd) {
 					m.stdinChanges++
-					m.streamChanged(0)
+					m.streamChanged(hostStdinKey)
 					return true
 				}
-				armFD = t.polling.stdinFD
-			}
-			if t.selecting != nil && t.selecting.stdinFD >= 0 {
-				if !empty(t.selecting.stdinFD) {
-					m.stdinChanges++
-					m.streamChanged(0)
-					return true
-				}
-				armFD = t.selecting.stdinFD
+				armFD = fd
 			}
 			if t.kevent != nil {
 				for _, note := range t.kevent.q.notes {
@@ -253,15 +338,12 @@ func (m *Machine) stdinWaiterFD() int {
 			if t.state != waiting {
 				continue
 			}
-			if w := t.polling; w != nil && w.stdinFD >= 0 {
+			if fd := t.stdinFD(); fd >= 0 {
 				// Readiness can arrive between checkHostStdin and hostLive.
 				// Keep the outstanding notification alive until it is handled.
-				if m.hostStdin != nil && m.hostStdin.armed || empty(w.stdinFD) {
-					return w.stdinFD
+				if m.hostStdin != nil && m.hostStdin.armed || empty(fd) {
+					return fd
 				}
-			}
-			if t.selecting != nil && t.selecting.stdinFD >= 0 && empty(t.selecting.stdinFD) {
-				return t.selecting.stdinFD
 			}
 			if t.kevent != nil {
 				for _, note := range t.kevent.q.notes {

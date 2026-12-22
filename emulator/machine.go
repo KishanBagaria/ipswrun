@@ -188,7 +188,7 @@ type Machine struct {
 	vnodesMade          uint64                     // how many such watches were ever made (see vnodeWatches)
 	fileWatched         bool                       // a kqueue has watched a regular file for reading or writing
 	wasIdle             bool                       // nothing could run when the scheduler last looked: the thread that next can is one the machine woke for (profile)
-	stdinWatched        bool                       // a poll, a select or a kqueue has waited for one of the host's standard files to be read: until one has, no wait of the machine's looks for such (checkHostStdin)
+	stdinWatched        bool                       // a read, a poll, a select or a kqueue has waited for one of the host's standard files to be read: until one has, no wait of the machine's looks for such (checkHostStdin)
 	fileChanges         map[hostFile]uint64        // monotonic write/truncate counter per regular host file for EV_CLEAR & waking kevent waiters
 	semaphores          map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
 	sessionTerminals    map[uint32]*terminal       // the terminal each session has for its own, by the session's number

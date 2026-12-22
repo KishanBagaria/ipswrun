@@ -8,7 +8,9 @@
 #   how        the flags ipswrun runs it with, and after -- the guest's own arguments; $bin is where the
 #              guests of its folder are built and $out where the run's results go. The one word beside
 #              is for what is built to be run beside another, and never by itself. As the sole argument, @first-output passes
-#              the output of a separate no-argument run to a fresh machine.
+#              the output of a separate no-argument run to a fresh machine. @feed among the flags runs it with a
+#              pipe for its standard input, which tests/feed.sh writes to as the guest asks; without it, that is
+#              /dev/null.
 #
 # A guest with two lines is run differently on each platform. What it prints is recorded in
 # <where>/expected/<name>/<build>.json (for iOS, <where>/expected/ios/<name>, and so for each). tests/matrix.sh and
@@ -265,6 +267,7 @@ pipeevents	tests/kernel/io	macos,ios
 pipes	tests/kernel/io	macos,ios
 poll	tests/kernel/io	macos,ios
 hostpoll	tests/kernel/io	macos,ios
+hostread	tests/kernel/io	macos,ios	@feed
 pollcopy	tests/kernel/proc	macos,ios
 fifometa	tests/kernel/io	macos,ios
 fifoattrs	tests/kernel/io	macos,ios

@@ -675,12 +675,8 @@ func (f *stdioFile) read(p *Process, a []uint64) int64 {
 	if f.host != 0 {
 		return -eBADF
 	}
-	if f.status().flags&flagNonblock != 0 {
-		if k := f.input(); k == inputPipe || k == inputStream {
-			if readable, _ := hostFDInput(f.host, k).hostReadable(); !readable {
-				return -eAGAIN
-			}
-		}
+	if f.isWaitableHostStdin() {
+		return p.hostStdinRead(f, []stretch{{a[1], a[2]}})
 	}
 	p.m.beforeRead(f.host)
 	data := hostBuffer(a[2])
@@ -693,6 +689,13 @@ func (f *stdioFile) read(p *Process, a []uint64) int64 {
 	p.write(a[1], data)
 	return int64(len(data))
 }
+func (f *stdioFile) readv(p *Process, into []stretch) (int64, bool) {
+	if f.host != 0 || !f.isWaitableHostStdin() {
+		return 0, false
+	}
+	return p.hostStdinRead(f, into), true
+}
+func (f *stdioFile) tryOp(p *Process, op *pipeOp) (int64, bool) { return p.tryHostStdinRead(op) }
 func (f *stdioFile) write(p *Process, a []uint64) int64 {
 	if f.host != 1 && f.host != 2 {
 		return -eBADF
