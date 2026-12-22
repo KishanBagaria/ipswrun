@@ -492,11 +492,21 @@ func (m *Machine) afterWriteHere(mf *mappedFile, host int, n int) {
 // wholeFile is the end of a range that is all of a file.
 const wholeFile = math.MaxInt64
 
+// settleLater has settleMapped done once the engine no longer maps what was unmapped, between
+// two stretches of emulation: once, however many unmappings asked for it meanwhile.
+func (m *Machine) settleLater() {
+	if !m.settleAsked {
+		m.settleAsked = true
+		m.deferred = append(m.deferred, m.settleMapped)
+	}
+}
+
 // settleMapped writes out the mapped files nothing maps any more, and lets go of them. One still
 // mapped is written out when it is read (beforeRead, beforeReadAt), synced, or the machine is
 // saved or ends (storeMapped): writing out every mapped file at every munmap of anything compared
 // every page of every one of them each time.
 func (m *Machine) settleMapped() {
+	m.settleAsked = false
 	for id, mf := range m.mappedFiles {
 		if mf.shared.refs > 1 {
 			continue

@@ -63,6 +63,6 @@ func (p *Process) giveBackMemory() {
 	}
 	p.regions, p.mapped = nil, map[uint64]pageSource{}
 	if settle { // a file this was the last to map is written out and let go, as at a munmap
-		p.m.deferred = append(p.m.deferred, p.m.settleMapped)
+		p.m.settleLater()
 	}
 }

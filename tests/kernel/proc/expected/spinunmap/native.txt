@@ -1,0 +1,4 @@
+a copy that maps and unmaps a page every time round, sent SIGTERM by its parent after a sleep: ended by signal 15
+a copy that allocates and deallocates a page by Mach every time round, sent SIGTERM by its parent after a sleep: ended by signal 15
+a copy that sends to a full queue with no time to wait, and unmaps a page every time round, sent SIGTERM by its parent after a sleep: ended by signal 15
+a child that sleeps, beside its parent that deallocates a page every time round: exited with 7

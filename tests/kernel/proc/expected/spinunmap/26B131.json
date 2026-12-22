@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "a copy that maps and unmaps a page every time round, sent SIGTERM by its parent after a sleep: ended by signal 15\na copy that allocates and deallocates a page by Mach every time round, sent SIGTERM by its parent after a sleep: ended by signal 15\na copy that sends to a full queue with no time to wait, and unmaps a page every time round, sent SIGTERM by its parent after a sleep: ended by signal 15\na child that sleeps, beside its parent that deallocates a page every time round: exited with 7\n",
+  "version": "27.2.1"
+}

@@ -106,6 +106,7 @@ type Machine struct {
 	finished        []*Process    // processes ended or replaced whose memory is yet to be given back (see ended.go)
 	readFailures    atomic.Uint64 // reads of the release's files that failed (see readfail.go)
 	deferred        []func()      // what a system call left to be done between stretches of emulation (see spawn.go)
+	settleAsked     bool          // settleMapped is among them (see settleLater)
 	login           *Process      // the user's login, while the run's first program waits for it (login.go)
 	booting         []string      // the jobs a Mac starts at boot that the run's programs wait for (see booted)
 	bootHeld        []*Process    // the run's programs that wait for them
@@ -1239,15 +1240,15 @@ func earlier(a, b time.Time) time.Time {
 const warmIdleTimerWindow = 250 * time.Millisecond
 
 func (m *Machine) schedule() bool {
+	// A thread that gave its turn up, its time being up or a time having come for another, has
+	// given it up whatever a system call of its left to be done.
+	gaveUp := false
 	if m.running != nil {
+		gaveUp = m.running.yield
 		m.running.yield = false
 		m.running.stir()
 	}
 	warmTarget := m.warmTarget
-	var main *Process
-	if !m.warming && len(m.procs) > 0 {
-		main = m.procs[0]
-	}
 	for {
 		m.giveBackEnded()
 		m.hostEvents() // what the host has brought meanwhile
@@ -1261,9 +1262,13 @@ func (m *Machine) schedule() bool {
 		if m.stopTriggered() {
 			return false
 		}
-		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.canContinue() {
+		if p := m.running; did && !gaveUp && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.canContinue() {
 			p.switchTo(p.current)
 			return true
+		}
+		var main *Process // the run's program, after what was left to be done (an execve of it makes another)
+		if !m.warming && len(m.procs) > 0 {
+			main = m.procs[0]
 		}
 		now := m.clock.now()
 		began := time.Now()

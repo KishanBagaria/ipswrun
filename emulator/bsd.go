@@ -662,7 +662,7 @@ func sysMunmap(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	p.unmap(a[0]&^(pageSize-1), align(a[0]+a[1], pageSize))
-	p.m.deferred = append(p.m.deferred, p.m.settleMapped) // once the engine no longer maps it
+	p.m.settleLater() // once the engine no longer maps it
 	return 0
 }
 

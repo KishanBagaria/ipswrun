@@ -397,6 +397,7 @@ madvzero	tests/kernel/memory	macos,ios
 vmfidelity	tests/kernel/memory	macos
 remapgrow	tests/kernel/memory	macos
 preempt	tests/kernel/proc	macos,ios
+spinunmap	tests/kernel/proc	macos,ios
 threadexec	tests/kernel/proc	macos,ios
 prelinked	tests/kernel/system	macos,ios
 kernelsays	tests/kernel/system	macos
