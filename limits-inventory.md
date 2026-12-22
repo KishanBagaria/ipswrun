@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 468 |
+| Structured `// limit(...)` annotations | 469 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2410,6 +2410,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_threads.go`](emulator/kext_threads.go) | IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a connection's lookup (routine 804) that names no instance is refused on a Mac 145 of a name hidden until check-in and 3 of a non-launching one (macOS 27.3), and 1102 here where it is of the caller's own domain |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a connection's lookup (routine 804) with the flag 256 of a name that is there is refused on a Mac (1), and finds the name here |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a user's lookup in the system's domain by bootstrap_look_up3's routine (207, type 1) that names no instance is refused on a Mac (151), and finds the name here |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | an instance's process is started when its name is looked up, where launchd starts it at the first message to it |

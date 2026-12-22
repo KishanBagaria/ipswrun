@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "after instance 1: 1 process(es) of the agent\nafter instance 2: 2 process(es) of the agent\nafter instance 1 again: 2 process(es) of the agent\nafter instance 3: 3 process(es) of the agent\nafter instance 2 by uid: 3 process(es) of the agent\nafter instance 4 by uid: 4 process(es) of the agent\neach the user's own: 1\nthis release has no _xpc_pipe_interface_routine to look names up with\n",
+  "version": "11.0.1"
+}

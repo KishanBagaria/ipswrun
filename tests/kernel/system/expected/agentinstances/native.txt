@@ -11,6 +11,12 @@ com.apple.neagent, by uid domain, routine 804: error 0, the instance's port; wit
 com.apple.neagent, by uid domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
 com.apple.neagent, system domain, routine 804: error 3; with no UUID 22
 com.apple.neagent, system domain, routine 207: error 151; with no UUID 22
+com.apple.neagent.lsproxy, own domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent.lsproxy, own domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent.lsproxy, by uid domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent.lsproxy, by uid domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent.lsproxy, system domain, routine 804: error 3; with no UUID 22
+com.apple.neagent.lsproxy, system domain, routine 207: error 151; with no UUID 22
 com.apple.security.authhost, own domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
 com.apple.security.authhost, own domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
 com.apple.security.authhost, by uid domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1

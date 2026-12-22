@@ -2469,15 +2469,20 @@ func namesInstance(routine, flags uint64) bool {
 // instance: of a name that both have, one UUID is an instance of each, by the domain asked in.
 // No UUID is EINVAL, whether the name is known or not; a name of a job without
 // MultipleInstances, an agent's that hides a daemon's with it among them, and one a program
-// checked in, is refused (137, and 1105 to bootstrap_look_up3). authd names an instance for each
-// audit session, so a screen that is unlocked has another than the login had. And an instance
-// whose process has ended is started again when it is next asked for, as a daemon is (measured of
-// ones that were killed: the name is still found, and the next message starts it).
+// checked in, is refused (137, and 1105 to bootstrap_look_up3). A name of the job's that is hidden
+// until check-in is, of an instance, there only while a process of that instance has it checked
+// in, whether or not the job's own process has, and is refused until then (145, and 1102 to
+// bootstrap_look_up3) with no process started, where of a job without MultipleInstances it is
+// refused as its other names are; a non-launching name is found as any other. authd names an
+// instance for each audit session, so a screen that is unlocked has another than the login had.
+// And an instance whose process has ended is started again when it is next asked for, as a daemon
+// is (measured of ones that were killed: the name is still found, and the next message starts it).
 //
 // s is what the lookup finds without the instance, and user and other are the domain it is in
 // (see userDomain). The service is nil, with no error, for a name nobody has; known is false for
 // what was not measured, which stops the run.
 // limit(diverge): an instance's process is started when its name is looked up, where launchd starts it at the first message to it
+// limit(diverge): a connection's lookup (routine 804) that names no instance is refused on a Mac 145 of a name hidden until check-in and 3 of a non-launching one (macOS 27.3), and 1102 here where it is of the caller's own domain
 // limit(diverge): a user's lookup in the system's domain by bootstrap_look_up3's routine (207, type 1) that names no instance is refused on a Mac (151), and finds the name here
 func (m *Machine) instanceService(p *Process, routine uint64, name string, request *xpcDictionary, s *service, user bool, other *userDomain) (of *service, err int64, known bool) {
 	kind, handle := request.uint("type"), request.uint("handle")
@@ -2495,11 +2500,23 @@ func (m *Machine) instanceService(p *Process, routine uint64, name string, reque
 	case name == "":
 		return nil, 0, true
 	}
+	// The domain's job of the name: one that is loaded there already, whichever of its names or
+	// what else had it loaded (see reserveServices), or one the run names.
 	provider := func(system bool) *Guest {
-		if m.cfg.Launch == nil {
+		find, domain := m.cfg.Launch, m.services
+		if !system {
+			domain = m.userServices
+			if other != nil {
+				domain = other.services
+			}
+		}
+		if at := liveService(domain, name); at != nil && at.demanded && m.cfg.restart != nil {
+			find = m.cfg.restart
+		}
+		if find == nil {
 			return nil
 		}
-		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, system) })
+		g, err := away(m.clock, func() (*Guest, error) { return find(name, system) })
 		if err != nil {
 			stopf("looking for the build's provider of %s: %v", name, err)
 		}
@@ -2540,7 +2557,17 @@ func (m *Machine) instanceService(p *Process, routine uint64, name string, reque
 		return nil, 137, true
 	}
 	instance := fmt.Sprintf(" %x", id)
-	if at := services[name+instance]; at != nil && (at.provider == nil || !at.provider.exited) && (at.port == nil || !at.port.dead) {
+	at := services[name+instance]
+	if at != nil && (at.provider != nil && at.provider.exited || at.port != nil && at.port.dead) {
+		at = nil // its process has ended
+	}
+	switch {
+	case g.Job.serviceOptions(name).hidden && (at == nil || !at.active):
+		if routine == routineLookUp {
+			return nil, unknownService, true
+		}
+		return nil, 145, true
+	case at != nil:
 		return at, 0, true // started, or to be
 	}
 	g.instance = instance

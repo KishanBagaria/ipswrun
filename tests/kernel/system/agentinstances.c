@@ -4,9 +4,12 @@
 // path, those there before left out, and each new one is ended with SIGKILL at the end. A
 // connection to the user's domain by its uid reaches the same instances. Then what launchd
 // answers a lookup that names an instance, as a connection's asks it (routine 804) and as
-// bootstrap_look_up3's (207), in each domain, of the agent, of a daemon with MultipleInstances
-// (authhost), of jobs without it and of a name nobody has. The
+// bootstrap_look_up3's (207), in each domain, of the agent, by either name of its (the run names
+// only the first), of a daemon with MultipleInstances
+// (authhost), of jobs without it and of a name nobody has. A release whose libxpc has no call to
+// ask launchd with (macOS 11) says so instead. The
 // instances are made up anew each time, as launchd holds back the start of one that was killed.
+#include <dlfcn.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -21,7 +24,7 @@ extern void xpc_connection_set_instance(xpc_connection_t, uuid_t);
 extern void xpc_connection_set_target_uid(xpc_connection_t, uid_t);
 typedef struct _xpc_pipe_s *xpc_pipe_t;
 xpc_pipe_t xpc_pipe_create_from_port(mach_port_t, uint64_t);
-int _xpc_pipe_interface_routine(xpc_pipe_t, uint64_t, xpc_object_t, xpc_object_t *, uint64_t);
+static int (*interface_routine)(xpc_pipe_t, uint64_t, xpc_object_t, xpc_object_t *, uint64_t);
 mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t, const char *);
 
 static const char *service = "com.apple.neagent", *program = "/usr/libexec/neagent";
@@ -89,16 +92,16 @@ static mach_port_t look_up(int routine, const char *name, uint64_t type, const u
 	if (routine == 804) xpc_dictionary_set_uint64(m, "lookup-handle", 0);
 	if (id) xpc_dictionary_set_uuid(m, "instance", id);
 	*error = -1;
-	if (_xpc_pipe_interface_routine(pipe, routine, m, &r, 0) || !r) return 0;
+	if (interface_routine(pipe, routine, m, &r, 0) || !r) return 0;
 	*error = xpc_dictionary_get_int64(r, "error");
 	return xpc_dictionary_copy_mach_send(r, "port");
 }
 
 static void lookups(const unsigned char *a, const unsigned char *b) {
-	const char *names[] = {service, "com.apple.security.authhost", "com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon", "com.example.nowhere"};
+	const char *names[] = {service, "com.apple.neagent.lsproxy", "com.apple.security.authhost", "com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon", "com.example.nowhere"};
 	const uint64_t types[] = {own_domain, by_uid, system_domain};
 	const char *domains[] = {"own", "by uid", "system"};
-	for (int i = 0; i < 5; i++) {
+	for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
 		mach_port_t seen = 0;
 		for (int t = 0; t < 3; t++)
 			for (int routine = 804; routine >= 207; routine -= 597) {
@@ -137,7 +140,9 @@ int main(void) {
 		printf("after %s: %d process(es) of the agent\n", said[i], count);
 	}
 	printf("each the user's own: %d\n", owned);
-	lookups(ids[0], ids[1]);
+	interface_routine = dlsym(RTLD_DEFAULT, "_xpc_pipe_interface_routine");
+	if (interface_routine) lookups(ids[0], ids[1]);
+	else printf("this release has no _xpc_pipe_interface_routine to look names up with\n");
 	for (int i = 0; i < nnow; i++) {
 		int old = 0;
 		for (int j = 0; j < nbefore; j++) old = old || now[i] == before[j];
