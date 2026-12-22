@@ -64,6 +64,14 @@ func TestGenericVFS(t *testing.T) {
 			}
 		}
 		p.cache.Platform = dyldcache.MacOS
+		if v, ok := p.sysctlValue("vfs.generic.apfs.rosp"); !ok || v != uint64(2) {
+			t.Fatalf("vfs.generic.apfs.rosp: %v, %v", v, ok)
+		}
+		p.cache.Platform = dyldcache.IOS
+		if v, ok := p.sysctlValue("vfs.generic.apfs.rosp"); ok {
+			t.Fatalf("vfs.generic.apfs.rosp on iOS: %v", v)
+		}
+		p.cache.Platform = dyldcache.MacOS
 		read(3, 0, 1)
 		check(le32(30))
 		read(0, 1, 3, 0, 2, 26)

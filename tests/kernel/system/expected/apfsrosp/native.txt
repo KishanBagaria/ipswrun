@@ -1,0 +1,8 @@
+read into 2: -1 errno 12 length 0 value 0
+read into 4: 0 errno 0 length 4 value 2
+read into 8: 0 errno 0 length 4 value 2
+length: 0 errno 0 length 4 value 0
+numbers: 0 errno 0
+format: 0 kind 0x84c00002 I
+read by numbers: 0 errno 0 length 4 value 2
+write: -1 errno 1

@@ -3935,6 +3935,7 @@ var sysctlFormats = map[string]struct {
 	"vfs.generic.conf":                          {0x80e00001, "N"},
 	"vfs.generic.vfsidlist":                     {0x80e00005, "S,fsid"},
 	"vfs.generic.ctlbyfsid":                     {0xc0e00001, "N"},
+	"vfs.generic.apfs.rosp":                     {0x84c00002, "I"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
 	"kern.hostname":                             {0xc0e00003, "A"},
@@ -4607,6 +4608,15 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			return nil, false
 		}
 		return p.vfsIDList(), true
+	}
+	if name == "vfs.generic.apfs.rosp" {
+		// Whether the system's volume is read-only, as APFS says it: 2, as measured on macOS 27.3 (a
+		// virtual Mac and a Mac), as a user and as root (tests/kernel/system/apfsrosp.c).
+		// limit(unmeasured): vfs.generic.apfs.rosp is 2 on every macOS release, measured on 27.3 only
+		if p.cache != nil && p.cache.Platform.Embedded() { // not measured
+			return nil, false
+		}
+		return uint64(2), true
 	}
 	if name == "kern.boottime" {
 		// When the machine came up, as a struct timeval: a little after the guests' time since
