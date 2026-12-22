@@ -1,0 +1,44 @@
+/: 0 /, 0 /
+/usr: 0 /usr, 0 /usr
+/usr/lib/dyld: 0 /usr/lib/dyld, 0 /usr/lib/dyld
+/dev: 0 /dev, 0 /dev
+/dev/null: 0 /dev/null, 0 /dev/null
+/tmp: 0 /private/tmp, 0 /System/Volumes/Data/private/tmp
+/private/tmp: 0 /private/tmp, 0 /System/Volumes/Data/private/tmp
+/private/var: 0 /private/var, 0 /System/Volumes/Data/private/var
+/var/db: 0 /private/var/db, 0 /System/Volumes/Data/private/var/db
+/Users: 0 /Users, 0 /System/Volumes/Data/Users
+/Users/Shared: 0 /Users/Shared, 0 /System/Volumes/Data/Users/Shared
+/Library: 0 /Library, 0 /System/Volumes/Data/Library
+/Applications: 0 /Applications, 0 /System/Volumes/Data/Applications
+/usr/local: 0 /usr/local, 0 /System/Volumes/Data/usr/local
+/System/Volumes: 0 /System/Volumes, 0 /System/Volumes
+/System/Volumes/Data: 0 /System/Volumes/Data, 0 /System/Volumes/Data
+/System/Volumes/Data/Users: 0 /Users, 0 /System/Volumes/Data/Users
+/System/Volumes/Data/private/tmp: 0 /private/tmp, 0 /System/Volumes/Data/private/tmp
+/System/Volumes/Preboot: 0 /System/Volumes/Preboot, 0 /System/Volumes/Preboot
+/System/Library/CoreServices: 0 /System/Library/CoreServices, 0 /System/Library/CoreServices
+/System/Library/Caches: 0 /System/Library/Caches, 0 /System/Volumes/Data/System/Library/Caches
+/private/var: 0 /private/var, 0 /System/Volumes/Data/private/var
+made: 0 /private/var/tmp/nofirmlink.file, 0 /System/Volumes/Data/private/var/tmp/nofirmlink.file
+renamed: 0 /private/var/tmp/nofirmlink.moved, 0 /System/Volumes/Data/private/var/tmp/nofirmlink.moved
+dup: 0 /private/var/tmp/nofirmlink.moved, 0 /System/Volumes/Data/private/var/tmp/nofirmlink.moved
+a path of 1002: 0 of 1002, 0 of 1022
+a path of 1003: 0 of 1003, 0 of 1023
+a path of 1004: 0 of 1004, errno 28
+a path of 1022: 0 of 1022, errno 28
+a path of 1023: 0 of 1023, errno 28
+a path of 1024: errno 28, errno 28
+a path of 1025: errno 28, errno 28
+named pipe: 0 /private/var/tmp/nofirmlink.file, 0 /System/Volumes/Data/private/var/tmp/nofirmlink.file
+named pipe renamed: 0 /private/var/tmp/nofirmlink.moved, 0 /System/Volumes/Data/private/var/tmp/nofirmlink.moved
+terminal's first end: 0 /dev/ptmx, 0 /dev/ptmx
+terminal's second end: 0 its name, 0 its name
+pipe: errno 9, errno 9
+socket: errno 9, errno 9
+kqueue: errno 9, errno 9
+shared memory: errno 9, errno 9
+semaphore: errno 9, errno 9
+network policy client: errno 9, errno 9
+closed: errno 9, errno 9
+nowhere to write: -1 errno 14

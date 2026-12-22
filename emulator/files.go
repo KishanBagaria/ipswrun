@@ -5520,13 +5520,17 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.pathPackageCheck(f, arg)
 	case 58: // F_CHECK_OPENEVT
 		return p.checkOpenEvt(f, arg, a)
-	case 50: // F_GETPATH
-		if isNoFileFD(f) { // it has none, as measured
-			return -eBADF
+	case 50, 102: // F_GETPATH, F_GETPATH_NOFIRMLINK (tests/kernel/files/nofirmlink.c)
+		// limit(unmeasured): F_GETPATH_NOFIRMLINK on an iPhone, which has no firmlinks, gives what F_GETPATH does; that is from the source.
+		path, errno := p.vnodePath(f)
+		if errno != 0 {
+			return errno
 		}
-		path := devFDs
-		if f.base().path != "" {
-			path = f.base().path
+		if cmd == 102 {
+			path = p.unmergedPath(path)
+		}
+		if len(path) >= 1024 { // MAXPATHLEN, with the NUL
+			return -eNOSPC
 		}
 		p.write(arg, str(path))
 	case 0, 67: // F_DUPFD, F_DUPFD_CLOEXEC
@@ -5675,6 +5679,36 @@ func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
 		*flags &^= flag
 	}
 	return 0
+}
+
+// vnodePath is the path of the file a descriptor is of, or EBADF of one that is of none (a pipe,
+// a socket, a kqueue, shared memory, a semaphore), as measured (nofirmlink.c).
+func (p *Process) vnodePath(f fd) (string, int64) {
+	if path := f.base().path; path != "" {
+		return path, 0
+	}
+	if _, errno := vnodeForControl(f); errno != 0 {
+		return "", errno
+	}
+	switch f := f.(type) {
+	case *pipeFD: // a named pipe, by the name it has now
+		saved := p.pathWalk // finding that is no part of the call's own walk
+		defer func() { p.pathWalk = saved }()
+		if t, errno := p.fifoTarget(f.pipe); errno == 0 {
+			return t.path, 0
+		}
+		return f.pipe.path, 0
+	case *ttyFD:
+		switch {
+		case f.first:
+			return ptmxDevice, 0
+		case f.own:
+			return ownTerminal, 0
+		}
+		return f.tty.name(), 0
+	}
+	// limit(diverge): what the run's own input and output are is of the host, with no path of the guest's: F_GETPATH says /dev/fd of a file or a device there.
+	return devFDs, 0
 }
 
 // XNU checks DTYPE_VNODE before copying in a file control's argument.
