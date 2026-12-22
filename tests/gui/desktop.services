@@ -93,3 +93,23 @@ systemsettingsagent
 linkd.*
 spotlight.IndexAgent
 spotlight.SearchAgent
+# What the apps ask of the system as they start: ContainerMigrationService, which moves an
+# app's data into its container (Preview's, Safari's) and without which libsecinit ends the app;
+# accountsd (Mail, Books, TV), amsaccountsd, the same of the App Store's account, and kvsd, the
+# key-value store synced between a user's Macs; UIKitSystem, the system app of the apps made
+# with UIKit (Maps, Weather, Messages); the agents that keep Books' library; geod, which Maps,
+# Find My and Journal ask without end while there is none; homed (Home); voicememod, without
+# which Voice Memos ends; sysmond, which has what Activity Monitor lists; and systemprofiler,
+# which is System Information, an agent of launchd's itself.
+ContainerMigrationService
+accountsd.accountmanager
+xpc.amsaccountsd
+kvsd
+frontboard.systemappservices
+ibooks.BLService
+BKAgentService
+geod
+homed.xpc
+voicememod.datastore.Cloud
+sysmond
+systemprofiler

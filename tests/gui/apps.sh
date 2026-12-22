@@ -2,8 +2,9 @@
 # apps.sh <runner> <cache> <out> [app...]: Apple's apps used at the keyboard and the trackpad of
 # a virtual Mac (VirtualMac2,1) on macOS 27.2.1 (26B131), each in a run of its own that logs the
 # user in and opens the app from the desktop: Finder, TextEdit, System Settings, Terminal,
-# Calculator and Safari (all six, or those named: finder, textedit, settings, terminal,
-# calculator, safari).
+# Calculator, Safari, Preview, Mail, Maps, Weather, Messages, Books, Voice Memos and Activity
+# Monitor (all, or those named: finder, textedit, settings, terminal, calculator, safari, preview,
+# mail, maps, weather, messages, books, memos, activity).
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
 #   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
@@ -22,18 +23,21 @@
 # fractions of a 1920x1080 one. Seen on 26B131: Calculator does its sum (12+30=42), Finder opens
 # a folder and makes and names one, System Settings shows its panes and finds Keyboard's
 # settings by a word typed in its search field, Terminal runs a command
-# and shows what it says, and TextEdit saves what was typed under the name typed in its save
-# panel; what System Settings does not do yet is in limits.md (Desktop and apps).
+# and shows what it says, TextEdit saves what was typed under the name typed in its save panel,
+# Preview opens a PDF and finds a word in it, and Messages starts a new message; after
+# Calculator is quit another app opens, and Calculator again. Activity Monitor finds a process
+# by its name. The others show their window and
+# take a word typed. What System Settings does not do yet is in limits.md (Desktop and apps).
 set -uo pipefail
 
 if [ $# -lt 3 ]; then
-	echo "usage: $0 <runner> <cache> <out> [finder|textedit|settings|terminal|calculator...]" >&2
+	echo "usage: $0 <runner> <cache> <out> [finder|textedit|settings|terminal|calculator|safari|preview|mail|maps|weather|messages|books|memos|activity...]" >&2
 	exit 2
 fi
 runner=$1 cache=$2 out=$3 given=$3
 shift 3
 apps=("$@")
-[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator safari)
+[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator safari preview mail maps weather messages books memos activity)
 here=$(cd "$(dirname "$0")" && pwd)
 start=31
 mkdir -p "$out" || exit
@@ -93,7 +97,7 @@ fail() {
 }
 
 for app in "${apps[@]}"; do
-	dir=$out/$app flags=()
+	dir=$out/$app flags=() runs=()
 	rm -rf "$dir"
 	mkdir -p "$dir/data"
 	case $app in
@@ -112,13 +116,25 @@ for app in "${apps[@]}"; do
 +70 shot 5-quit"
 		;;
 	calculator)
-		name=Calculator then=quit length=70
+		# Then, once it is quit, another app is opened from Finder, and it again.
+		name=Calculator then=quit length=150 runs=(Calculator Chess Calculator)
 		steps="$(open_app Calculator)
 +30 shot 1-opened
 +31 type 12+30=
 +36 shot 2-sum
 +37 cmd q
-+50 shot 3-quit"
++50 shot 3-quit
++51 cmdshift a
++57 type Chess
++60 cmd o
++85 shot 4-another
++86 cmd q
++96 cmdshift a
++102 type Calculator
++105 cmd o
++125 shot 5-again
++126 cmd q
++140 shot 6-quit"
 		;;
 	terminal)
 		name=Terminal then=quit length=100
@@ -161,7 +177,7 @@ for app in "${apps[@]}"; do
 		;;
 	safari)
 		# Opened from its place in the Dock, the second, and given a page of the network to show.
-		name=Safari then=quit length=110 flags=(--network --on-demand com.apple.ContainerMigrationService)
+		name=Safari then=quit length=110 flags=(--network)
 		steps="+0 move 0.2083 0.958
 +0.5 click
 +30 shot 1-opened
@@ -171,6 +187,85 @@ for app in "${apps[@]}"; do
 +70 shot 2-page
 +71 cmd q
 +90 shot 3-quit"
+		;;
+	preview)
+		# A PDF of the system's, opened by its path in Finder.
+		name=Preview then=quit length=85
+		steps="+0 move 0.4 0.4
++0.5 click
++2 cmdshift g
++6 type /Library/Documentation/License.lpdf
++9 key return
++14 cmd o
++45 shot 1-opened
++46 cmd f
++48 type warranty
++52 shot 2-found
++53 cmd q
++70 shot 3-quit"
+		;;
+	mail)
+		# No account: Mail asks for one, and shows its window behind.
+		name=Mail then=quit length=95
+		steps="$(open_app Mail)
++45 shot 1-opened
++46 type someone
++52 shot 2-typed
++53 key escape
++60 cmd q
++80 shot 3-quit"
+		;;
+	maps | weather | messages | books)
+		case $app in
+		maps) name=Maps ;;
+		weather) name=Weather ;;
+		messages) name=Messages ;;
+		books) name=Books ;;
+		esac
+		then=quit length=95
+		steps="$(open_app "$name")
++45 shot 1-opened"
+		case $app in
+		messages) steps+="
++46 cmd n" ;;
+		books) steps+="
++46 move 0.589 0.655
++46.5 click
++51 cmd f" ;; # its welcome closed first, by its button
+		*) steps+="
++46 cmd f" ;;
+		esac
+		[ $app != books ] || length=125 # offline, it ends 35 seconds after it is quit: UIKit's limit for the work it has begun
+		steps+="
++54 type hello
++60 shot 2-typed
++61 key escape
++63 cmd q
++80 shot 3-quit"
+		;;
+	memos)
+		name=VoiceMemos then=quit length=85
+		steps="$(open_app 'Voice Memos')
++40 shot 1-opened
++41 key return
++50 shot 2-recordings
++51 cmd q
++70 shot 3-quit"
+		;;
+	activity)
+		name='Activity Monitor' then=quit length=85
+		steps="+0 move 0.4 0.4
++0.5 click
++2 cmdshift u
++8 type Activity
++11 cmd o
++40 shot 1-opened
++41 move 0.69 0.14
++41.5 click
++43 type Finder
++50 shot 2-found
++51 cmd q
++70 shot 3-quit"
 		;;
 	finder)
 		# Finder stays: it is not quit.
@@ -195,6 +290,7 @@ for app in "${apps[@]}"; do
 		continue
 		;;
 	esac
+	[ ${#runs[@]} -gt 0 ] || runs=("$name") # the apps that are opened, one as often as it is
 	timeout=600 # the login and the waits for stillness, which put off what follows them, besides
 	{
 		printf '20 still 5\n21 type demo\n22 key return\n30 still 45\n'
@@ -227,27 +323,27 @@ for app in "${apps[@]}"; do
 	} 2>&1 | tail -c 5000000 >"$log"
 	volume=$dir/data/volume
 	grep -a -q -E '"stop_trigger": "input: end at' "$dir/run.json" || fail "the run did not go on to its end (see $log)"
-	# The run's processes (--json): the app's is to have ended with status 0, quit, or, of one
-	# that stays, to be running still; none of the app's is to have ended otherwise. Each that
+	# The run's processes (--json): an app has one for each time it was opened, which is to have
+	# ended with status 0, quit, or, of one that stays, to be running still. Each process that
 	# ended by a signal is named.
-	python3 -I - "$dir/run.json" "/$name.app/Contents/MacOS/$name" "$then" <<-'EOF' || fail "$name did not run and $then (see $log)"
-		import json, sys
+	python3 -I - "$dir/run.json" "$then" "${runs[@]}" <<-'EOF' || fail "${runs[*]} did not run and $then (see $log)"
+		import collections, json, sys
 		try:
 		    run = json.load(open(sys.argv[1]))
 		except ValueError:
 		    print(f"apps.sh: {sys.argv[1]} is no JSON document", file=sys.stderr)
 		    sys.exit(1)
-		app, stays, ran, ended = sys.argv[2], sys.argv[3] == "stay", False, False
+		stays, wanted = sys.argv[2] == "stay", collections.Counter(sys.argv[3:])
+		ran, right = collections.Counter(), collections.Counter()
 		for p in run.get("processes", []):
 		    if p.get("signal"):
 		        print(f"apps.sh: {p['label']} (pid {p['pid']}) ended by signal {p['signal']}", file=sys.stderr)
-		    if not p.get("path", "").endswith(app):
-		        continue
-		    if p.get("signal") or p["exited"] and (stays or p["exit_code"] != 0):
-		        ended = True
-		    elif p["exited"] != stays:
-		        ran = True
-		sys.exit(0 if ran and not ended else 1)
+		    for app in wanted:
+		        if p.get("path", "").endswith(f"/{app}.app/Contents/MacOS/{app}"):
+		            ran[app] += 1
+		            if not p["exited"] if stays else p["exited"] and p["exit_code"] == 0 and not p.get("signal"):
+		                right[app] += 1
+		sys.exit(0 if ran == wanted == right else 1)
 	EOF
 	case $app in
 	textedit)

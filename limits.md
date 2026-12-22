@@ -199,13 +199,11 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 
 | App | Observed failure or required service |
 | --- | --- |
-| Phone, FaceTime | No window within 50 seconds or an error. Phone traps in CallsAppServices. |
-| Music, TV | On direct launch, `fairplayd` replies −304 to request 1203. Both apps abort after failed `com.apple.windowserver.active` lookups. |
-| Mail | Requires `com.apple.accountsd.accountmanager`. |
-| Books | Requires `com.apple.ibooks.BLService` and `com.apple.BKAgentService`. |
-| Maps, Weather, Messages | Require `com.apple.frontboard.systemappservices`. |
-| Preview, Safari | Require `com.apple.ContainerMigrationService`. |
-| App Store | Connection failure. |
+| FaceTime, Phone | No window: they wait without end for `com.apple.audio.audiohald`, which `desktop.services` leaves out. With it, `com.apple.server.bluetooth.general.xpc` (without which `coreaudiod` spins), `com.apple.systemkeychain` and the account agents, FaceTime says only that there is no internet connection; Phone was not tried with all of them. `com.apple.audio.AudioComponentRegistrar` stops the run: it starts a service that has only Intel code. |
+| Music, TV | "An unknown error occurred" (−9405 of Music), with `coreaudiod`, `fairplayd` and `fpsd` too. |
+| News | No window, and it does not quit when asked. Cause not found. |
+| Activity Monitor | The CPU load under the list says "NaN". Cause not looked for. |
+| App Store, Games | "Cannot Connect". Not tried with `--network`. |
 | ScreenSaverEngine | Stops in `libsystem_secinit`. |
 | System Settings, Spotlight | Search does not find the settings of panes whose App Intents extensions are widget extensions (Wallpaper, Sound, Bluetooth, Date & Time, Battery, Control Center, Notifications, Mouse, Trackpad, Time Machine and AirDrop among them): `systemsettingsagent` reaches those through `chronod` (`com.apple.chronoservices`), which `desktop.services` leaves out, as with it runningboardd soon asks launchd (routine 1010) for an instance of a widget (Journal's) by the UUID of an instance that still runs, which was not measured and stops the run. Command-space opens nothing (`com.apple.Spotlight` is off by flag `IntelligenceFlow/Campo`, as on macOS 27.3). |
 
