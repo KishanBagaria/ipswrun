@@ -15,6 +15,7 @@
 - (void)setUsername:(NSString *)username;
 - (void)_setPassword:(NSString *)password;
 - (void)setIsUsernameEditable:(BOOL)editable;
+- (void)setAuthenticationType:(NSUInteger)type;
 // AKAppleIDAuthenticationController
 - (void)authenticateWithContext:(id)context completion:(void (^)(NSDictionary *results, NSError *error))completion;
 // AKServerRequestConfiguration and its AKAppleIDServerResourceLoadDelegate

@@ -21,11 +21,27 @@
 #   idslookup    whether phone numbers or emails are on iMessage and FaceTime:
 #                examples/run.sh idslookup +15555550123 someone@example.com
 #   imessage     registers this machine for iMessage and sends one message typed at the terminal
+#   icloudmessages  signs this machine in to iCloud, agreeing to its terms, and prints the account's Messages in
+#                iCloud: "all", by conversation, "new", what came since the last all or new, or how many raw
+#                records of each kind. "trust", which comes first, has one of the account's devices let this
+#                machine in to their keys, and "devices" says which can
+#   icloudnotes, icloudreminders  print the account's notes, or reminders, in iCloud, on the same machine, signed
+#                in to iCloud the same way
+#   icloudcontacts  prints the account's contacts, or with "vcard" their vCards, on the same machine
+#   icloudcalendar  prints the events of the next 30 days, or of as many as given (-7 is the last week), or with
+#                "ics" every event as iCalendar
+#   icloudphotos  lists the account's photo library, or with "download" and how many, or none for all, downloads
+#                the originals to OUT (~/Downloads/icloudphotos)
+#   iclouddrive  lists the files and folders of the account's iCloud Drive, or with "download", and one's path or
+#                none for all, downloads them to OUT (~/Downloads/iclouddrive)
+#   icloudtabs   prints the tabs open in Safari on the account's devices, and those of its tab groups
+#   icloudpasswords  lists the sites and user names, and not the passwords, of the account's iCloud Keychain, once
+#                "icloudmessages trust" has let this machine in
 #
 # The flags are those tests/guests.txt gives the example, and for the examples that use the network,
 # which no test runs, those below. RELEASE is the release (27.2.1), and DATA and HOME_DIR the data volume
-# and home of findmy, idslookup and imessage ({build} in them becomes the release's). A run is stopped after
-# TIMEOUT seconds, ten minutes unless it says otherwise.
+# and home of those that sign in to an Apple ID and of idslookup ({build} in them becomes the release's).
+# A run is stopped after TIMEOUT seconds, ten minutes unless it says otherwise.
 #
 # anisette and idslookup run from a snapshot of their machine, booted and with its daemons started,
 # made by their first run (about a minute) and kept in SNAPSHOTS (~/Library/Caches/ipswrun-snapshots,
@@ -47,6 +63,13 @@ fi
 
 # AuthKit's daemons and the anisette they make, which every Apple ID sign-in needs.
 authkit=(--on-demand 'com.apple.ak.*' --on-demand com.apple.adid --on-demand com.apple.unfreed --on-demand 'com.apple.trustd*')
+# The machine the iMessage example registers, which the iCloud ones sign in to iCloud. adid is told it is
+# not a virtual one, or it provisions nothing and no Apple ID signs in (examples/ids-hooks.m).
+machine=(--device VirtualMac2,1 --network --identity --hook adid=$bin/ids-hooks.dylib
+	--data "${DATA:-$HOME/appleid/$build-vma2}" --home "${HOME_DIR:-$HOME/appleid/$build-vma2-home}"
+	"${authkit[@]}" --on-demand 'com.apple.accountsd.*' --on-demand 'com.apple.tccd*'
+	--on-demand com.apple.SystemConfiguration.configd --on-demand com.apple.securityd.xpc
+	--on-demand 'com.apple.ctkd.*' --on-demand 'com.apple.system.opendirectoryd.*')
 quiet= # set for an example whose answers are all on standard output: the daemons' output then goes to $log
 snapshot= # set for an example that runs from a snapshot unless SNAPSHOT says otherwise
 case $name in
@@ -57,19 +80,30 @@ findmy)
 	flags=(--network --data "${DATA:-$HOME/appleid/$build}" --home "${HOME_DIR:-$HOME/appleid/$build-home}"
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*') ;;
 idslookup | imessage)
-	# The machine the iMessage example registered, with a user at its screen (examples/ids-hooks.m):
-	# without one, identityservicesd and apsd send no lookup to Apple. adid is told the machine is
-	# not a virtual one, or it provisions nothing and no Apple ID signs in.
-	flags=(--device VirtualMac2,1 --network --identity
-		--hook identityservicesd=$bin/ids-hooks.dylib --hook apsd=$bin/ids-hooks.dylib --hook adid=$bin/ids-hooks.dylib
-		--data "${DATA:-$HOME/appleid/$build-vma2}" --home "${HOME_DIR:-$HOME/appleid/$build-vma2-home}"
-		--on-demand 'com.apple.identityservicesd.*' --on-demand com.apple.apsd --on-demand 'com.apple.aps.*'
-		"${authkit[@]}" --on-demand 'com.apple.accountsd.*' --on-demand 'com.apple.tccd*'
-		--on-demand com.apple.SystemConfiguration.configd --on-demand com.apple.securityd.xpc
-		--on-demand 'com.apple.ctkd.*' --on-demand 'com.apple.system.opendirectoryd.*')
+	# With a user at its screen (examples/ids-hooks.m): without one, identityservicesd and apsd send
+	# no lookup to Apple.
+	flags=("${machine[@]}" --hook identityservicesd=$bin/ids-hooks.dylib --hook apsd=$bin/ids-hooks.dylib
+		--on-demand 'com.apple.identityservicesd.*' --on-demand com.apple.apsd)
 	# imessage keeps its sign-in and registration on the data volume, so it boots afresh.
 	quiet=1
 	[ "$name" = idslookup ] && snapshot=1 ;;
+icloud*)
+	# iCloudHelper sets the account up, and secd, cdpd and TrustedPeersHelper see to its end-to-end
+	# encryption keys.
+	flags=("${machine[@]}" --hook cdpd=$bin/cdp-hooks.dylib --on-demand 'com.apple.aa.*'
+		--on-demand com.apple.iCloudHelper --on-demand 'com.apple.cloudd*' --on-demand 'com.apple.nsurlsessiond*'
+		--on-demand 'com.apple.cdp.*' --on-demand 'com.apple.SecureBackupDaemon*'
+		--on-demand com.apple.protectedcloudstorage.protectedcloudkeysyncing
+		--on-demand com.apple.security.octagon --on-demand com.apple.TrustedPeersHelper
+		--on-demand com.apple.securityd.general --on-demand com.apple.corefollowup.agent)
+	case "$name $1" in
+	"icloudphotos download" | "iclouddrive download")
+		out=${OUT:-$HOME/Downloads/$name} folder=/Users/emu/Downloads/icloud
+		mkdir -p "$out" || exit
+		echo "downloading to $out" >&2
+		flags+=(--mount "$folder=$out" --env "DOWNLOADS=$folder") ;;
+	esac
+	quiet=1 ;;
 *)
 	how=$(awk -F'\t' -v n="$name" '$1 == n && $2 == "examples" && $3 ~ /macos/ { print $4; exit }' tests/guests.txt)
 	if [ "$how" = beside ]; then
@@ -143,10 +177,12 @@ if [ -z "$quiet" ]; then
 	"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >&2)
 	exit
 fi
-"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(head -c 100000000 >"$log")
+"$bin/ipswrun" --timeout "${TIMEOUT:-600}" "${flags[@]}" "$release" "$bin/$name" "$@" 2> >(perl -ne '
+	BEGIN { ($name, $log) = splice @ARGV, 0, 2; open LOG, ">", $log or die "$log: $!\n" }
+	print LOG if ($size += length) <= 100000000;
+	print STDERR if /^\Q$name\E: /; # what the example itself says there, as it says it' "$name" "$log")
 status=$?
 wait
-grep -a "^$name: " "$log" >&2 # what the example itself says on standard error
 case $status in
 0 | 1 | 3) ;;
 *)

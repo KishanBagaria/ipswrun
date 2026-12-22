@@ -25,13 +25,32 @@ $(BIN)/findmy: appleid.h
 # imessage also registers with identityservicesd and sends through it, as Messages is entitled to.
 $(BIN)/imessage: authkit.h private.h appleid.h imessage.entitlements
 $(BIN)/imessage: ENTITLEMENTS = imessage.entitlements
+# icloudmessages reads Messages in iCloud from CloudKit, entitled to its container and its keys' service as
+# Messages' daemon is, and to sign in to iCloud as System Settings is.
+$(BIN)/icloudmessages: authkit.h private.h appleid.h icloud.h gzip.h icloudmessages.entitlements
+$(BIN)/icloudmessages: ENTITLEMENTS = icloudmessages.entitlements
+$(BIN)/icloudmessages: LIBS = -framework CloudKit -lz
+# These read other apps' containers, which CloudKit lets them ask for by the app's name.
+ICLOUDAPPS = $(addprefix $(BIN)/,icloudnotes icloudreminders icloudphotos iclouddrive icloudtabs)
+$(ICLOUDAPPS): authkit.h private.h appleid.h icloud.h icloudapps.entitlements
+$(ICLOUDAPPS): ENTITLEMENTS = icloudapps.entitlements
+$(ICLOUDAPPS): LIBS = -framework CloudKit
+# icloudpasswords asks the keychain, entitled to the access groups Passwords keeps its items in.
+$(BIN)/icloudpasswords: authkit.h private.h appleid.h icloud.h icloudpasswords.entitlements
+$(BIN)/icloudpasswords: ENTITLEMENTS = icloudpasswords.entitlements
+$(BIN)/icloudpasswords: LIBS = -framework CloudKit -framework Security
+# icloudcontacts and icloudcalendar ask the account's own servers.
+$(BIN)/icloudcontacts $(BIN)/icloudcalendar: authkit.h private.h appleid.h icloud.h dav.h icloudapps.entitlements
+$(BIN)/icloudcontacts $(BIN)/icloudcalendar: ENTITLEMENTS = icloudapps.entitlements
+$(BIN)/icloudcontacts: LIBS = -framework CloudKit -framework Contacts
+$(BIN)/icloudcalendar: LIBS = -framework CloudKit
 
 # idslookup asks identityservicesd whether handles are registered with IDS, entitled as Messages is to.
 $(BIN)/idslookup: private.h idslookup.entitlements
 comma = ,
-# What the IDS examples ask a run to load into identityservicesd and apsd (--hook), as the system's
+# What the IDS and iCloud examples ask a run to load into Apple's daemons (--hook), as the system's
 # programs are: arm64e, which is what a Mac runs them as.
-$(BIN)/ids-hooks.dylib: ids-hooks.m | $(BIN)
+$(BIN)/ids-hooks.dylib $(BIN)/cdp-hooks.dylib: $(BIN)/%.dylib: %.m | $(BIN)
 	$(XCRUN) clang $(filter-out -Wl$(comma)-no_fixup_chains,$(subst -arch arm64,-arch arm64e,$(TARGET))) -dynamiclib -fobjc-arc -framework Foundation -framework CoreGraphics -o $@ $<
 	codesign -s - -f $@
 

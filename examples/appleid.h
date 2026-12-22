@@ -25,7 +25,7 @@ static NSData *fetch(NSURLRequest *req, NSHTTPURLResponse **response) {
                                            done();
                                        }] resume];
     });
-    if (err) fprintf(stderr, "%s: %s\n", req.URL.absoluteString.UTF8String, err.description.UTF8String);
+    if (err) complain("%s: %s", req.URL.absoluteString.UTF8String, err.description.UTF8String);
     *response = (NSHTTPURLResponse *)resp;
     return body;
 }
@@ -42,7 +42,7 @@ static void presentServerUI(id self, SEL _cmd, id configuration, void (^completi
     NSHTTPURLResponse *resp = nil;
     fetch(req, &resp);
     if (resp.statusCode != 200) {
-        fprintf(stderr, "%s: HTTP %ld\n", req.URL.absoluteString.UTF8String, (long)resp.statusCode);
+        complain("%s: HTTP %ld", req.URL.absoluteString.UTF8String, (long)resp.statusCode);
         return completion(resp, nil, cancelled());
     }
     [loader processResponse:resp];
@@ -66,7 +66,7 @@ static void presentServerUI(id self, SEL _cmd, id configuration, void (^completi
             [loader processResponse:resp];
             return completion(resp, nil, nil);
         }
-        fprintf(stderr, "%s\n", [status[@"em"] description].UTF8String ?: [NSString stringWithFormat:@"HTTP %ld", (long)resp.statusCode].UTF8String);
+        complain("%s", [status[@"em"] description].UTF8String ?: [NSString stringWithFormat:@"HTTP %ld", (long)resp.statusCode].UTF8String);
     }
     completion(nil, nil, cancelled());
 }
@@ -109,7 +109,7 @@ static void addCancelling(Class c, Protocol *proto) {
             id imp = ^(id me, void *a, void *b, void *d) {
                 id reply = (__bridge id)((void *[]){a, b, d})[replyIndex];
                 if (dismissing) return ((void (^)(BOOL, id))reply)(YES, nil);
-                fprintf(stderr, "AuthKit asked for %s, which this guest does not show\n", sel_getName(sel));
+                complain("AuthKit asked for %s, which this guest does not show", sel_getName(sel));
                 NSError *e = cancelled();
                 switch (replyCount) {
                 case 1: ((void (^)(id))reply)(e); break;
@@ -129,7 +129,9 @@ static void addCancelling(Class c, Protocol *proto) {
 // such a context only from a class whose name starts with AK
 // (-[AKAppleIDAuthenticationContextManager registerContext:]); a Mac's own prompts are windows.
 static Class terminalContextClass(void) {
-    Class c = objc_allocateClassPair(NSClassFromString(@"AKAppleIDAuthenticationContext"), "AKTerminalAuthenticationContext", 0);
+    Class c = objc_getClass("AKTerminalAuthenticationContext"); // made once a process
+    if (c) return c;
+    c = objc_allocateClassPair(NSClassFromString(@"AKAppleIDAuthenticationContext"), "AKTerminalAuthenticationContext", 0);
     class_addMethod(c, sel_registerName("presentServerProvidedUIWithConfiguration:completion:"), (IMP)presentServerUI, "v32@0:8@16@?24");
     for (NSString *name in @[ @"AKAppleIDAuthenticationLimitedUIProvider", @"AKAppleIDServerAuthenticationUIProvider", @"AKAppleIDAuthenticationUIProvider" ]) {
         Protocol *p = objc_getProtocol(name.UTF8String);
@@ -139,6 +141,27 @@ static Class terminalContextClass(void) {
     }
     objc_registerClassPair(c);
     return c;
+}
+
+// Signs in through AuthKit and gives what it answered; with no password, as an account AuthKit keeps on this machine
+// (AKAppleIDAuthenticationTypeSilent, 1).
+static NSDictionary *authenticate(NSString *appleID, NSString *password, NSError **error) {
+    id context = [[terminalContextClass() alloc] init];
+    [context setUsername:appleID];
+    [context setIsUsernameEditable:NO];
+    if (password) [context _setPassword:password];
+    else [context setAuthenticationType:1];
+    __block NSDictionary *results = nil;
+    __block NSError *failure = nil;
+    waitFor(^(dispatch_block_t done) {
+        [[NSClassFromString(@"AKAppleIDAuthenticationController") new] authenticateWithContext:context
+                                                                                   completion:^(NSDictionary *r, NSError *e) {
+                                                                                       results = r, failure = e;
+                                                                                       done();
+                                                                                   }];
+    });
+    *error = failure;
+    return results;
 }
 
 static NSString *basicAuth(NSString *user, NSString *password) {
@@ -187,27 +210,16 @@ static NSDictionary *appleAccount(void) {
     NSString *appleID = ask("Apple ID: ", NO);
     NSString *password = ask("Password: ", YES);
     if (!appleID || !password) return nil;
-    id context = [[terminalContextClass() alloc] init];
-    [context setUsername:appleID];
-    [context _setPassword:password];
-    [context setIsUsernameEditable:NO];
-    __block NSDictionary *results = nil;
-    __block NSError *error = nil;
-    waitFor(^(dispatch_block_t done) {
-        [[NSClassFromString(@"AKAppleIDAuthenticationController") new] authenticateWithContext:context
-                                                                                   completion:^(NSDictionary *r, NSError *e) {
-                                                                                       results = r, error = e;
-                                                                                       done();
-                                                                                   }];
-    });
+    NSError *error = nil;
+    NSDictionary *results = authenticate(appleID, password, &error);
     if (!results) {
-        fprintf(stderr, "sign-in failed: %s\n", error.description.UTF8String);
+        complain("sign-in failed: %s", error.description.UTF8String);
         return nil;
     }
     id pet = find(results, @"com.apple.gs.idms.pet");
     if ([pet isKindOfClass:NSDictionary.class]) pet = pet[@"token"];
     if (![pet isKindOfClass:NSString.class]) {
-        fprintf(stderr, "AuthKit gave no password-equivalent token; it gave: %s\n", [results.allKeys componentsJoinedByString:@" "].UTF8String);
+        complain("AuthKit gave no password-equivalent token; it gave: %s", [results.allKeys componentsJoinedByString:@" "].UTF8String);
         return nil;
     }
 
@@ -227,7 +239,7 @@ static NSDictionary *appleAccount(void) {
     NSString *dsid = [find(login, @"dsid") description];
     NSDictionary *tokens = find(login, @"tokens");
     if (resp.statusCode != 200 || !dsid || ![tokens isKindOfClass:NSDictionary.class]) {
-        fprintf(stderr, "loginDelegates: HTTP %ld, status %s %s\n", (long)resp.statusCode, [find(login, @"status") description].UTF8String,
+        complain("loginDelegates: HTTP %ld, status %s %s", (long)resp.statusCode, [find(login, @"status") description].UTF8String,
                 [find(login, @"status-message") description].UTF8String);
         return nil;
     }
@@ -237,7 +249,7 @@ static NSDictionary *appleAccount(void) {
     [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     NSData *plist = [NSPropertyListSerialization dataWithPropertyList:account format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-    if (fd < 0 || write(fd, plist.bytes, plist.length) != (ssize_t)plist.length) fprintf(stderr, "could not save the account in %s\n", path.UTF8String);
+    if (fd < 0 || write(fd, plist.bytes, plist.length) != (ssize_t)plist.length) complain("could not save the account in %s", path.UTF8String);
     if (fd >= 0) close(fd);
     return account;
 }
