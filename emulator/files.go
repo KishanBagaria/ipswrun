@@ -1965,19 +1965,26 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	return target{}, false
 }
 
-// coveredDirectory is, of a Mac's volume mounted at a path (the data volume, Preboot), the number
-// of the system volume's own directory there, which a listing of the directory it is in gives,
-// and not the mounted volume's root: as measured of /System/Volumes/Data and Preboot by
-// getdirentries64 (macOS 27.2). It is zero of any other path.
-// limit(diverge): getattrlistbulk gives a mounted volume's root where a Mac gives the directory beneath it, of the system volume's device (measured on macOS 27.2).
-func (p *Process) coveredDirectory(path string) uint64 {
-	if p.cache.Platform.Embedded() || path == "/" || path != dataMount && volumeOf(path).mount != path {
-		return 0
+// covered is, of a path another volume is mounted at (the data volume, Preboot, /dev) or a firmlink
+// leads from (/Users), a Mac's system volume's own empty directory there, which a listing of the
+// directory it is in gives and nothing else does: as measured of the numbers getdirentries64 and
+// getattrlistbulk give (macOS 27.2 and 27.3). It is nil of any other path.
+func (p *Process) covered(path string) *Inode {
+	if p.cache.Platform.Embedded() || path == "/" {
+		return nil
 	}
-	if inode := p.systemInode(path); inode != nil && !inode.Cryptex {
-		return inode.ObjectID
+	if path != dataMount && path != "/dev" && volumeOf(path).mount != path && !p.firmlinked(path) {
+		return nil
 	}
-	return 0
+	if inode := p.systemInode(path); inode != nil && !inode.Cryptex && inode.ObjectID != 0 {
+		return inode
+	}
+	return nil
+}
+
+// firmlinked is whether a firmlink leads from a path to the data volume.
+func (p *Process) firmlinked(path string) bool {
+	return slices.ContainsFunc(p.mounts, func(mt mounted) bool { return mt.guest == path && mt.firmlinkTarget() != "" })
 }
 
 // makeWay makes the directories of a mount that are on the way from it to a mount within it, as
@@ -2262,14 +2269,15 @@ func (p *Process) statReal(path string, follow, real bool) ([]byte, int64) {
 }
 
 // onRealDevice is a struct stat64 of a file of a Mac's system or data volume, which say they
-// are on one device, with the id of the volume it is on instead (VA_REALFSID).
-// limit(unmeasured): an iPhone's volumes are not one device, and what AT_REALDEV says there was not measured: it changes nothing.
+// are on one device, with the id of the volume it is on instead, and its number there (VA_REALFSID).
+// limit(unmeasured): an iPhone's volumes are not one device, and what AT_REALDEV and FSOPT_RETURN_REALDEV say there was not measured: they change nothing.
 func (p *Process) onRealDevice(b []byte, v volume) []byte {
 	if p.cache.Platform.Embedded() || le.Uint32(b[0:]) != deviceID {
 		return b
 	}
 	b = slices.Clone(b)
 	le.PutUint32(b[0:], v.fsid)
+	le.PutUint64(b[8:], realInode(le.Uint64(b[8:])))
 	return b
 }
 
@@ -5288,10 +5296,10 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			}
 		} else if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
-		} else if covered := p.coveredDirectory(child); covered != 0 {
+		} else if covered := p.covered(child); covered != nil {
 			// Not known, so that it is not taken as the file of that path for fsgetpath:
-			// that is the mounted volume's root.
-			ino = covered
+			// that is what covers it.
+			ino, known = covered.ObjectID, false
 		} else if rootLinks[child] != "" {
 			// resolveMeta would follow /etc, /tmp and /var.
 			kind = syscall.DT_LNK

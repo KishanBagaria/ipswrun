@@ -1,0 +1,114 @@
+/
+  stat: dev data number 2; real dev system number 2; of the descriptor system 2
+  getattrlist: dev data fsid data, file 2 parent 2, object 2 permanent 2 parent 2, really system system
+  getattrlist, real: dev system fsid system, file 2 parent 2, object 2 permanent 2 parent 2, really system system
+  getattrlistat, real: dev system fsid system, file 2 parent 2, object 2 permanent 2 parent 2, really system system
+  fgetattrlist, real: dev system fsid system, file 2 parent 2, object 2 permanent 2 parent 2, really system system
+/System/Volumes/Data
+  stat: dev data number marked 2; real dev data number 2; of the descriptor data 2
+  getattrlist: dev data fsid data, file marked 2 parent marked 2, object 2 permanent 2 parent 2, really data data
+  getattrlist, real: dev data fsid data, file 2 parent 2, object 2 permanent 2 parent 2, really data data
+  getattrlistat, real: dev data fsid data, file 2 parent 2, object 2 permanent 2 parent 2, really data data
+  fgetattrlist, real: dev data fsid data, file 2 parent 2, object 2 permanent 2 parent 2, really data data
+/usr
+  stat: dev data number /usr; real dev system number /usr; of the descriptor system /usr
+  getattrlist: dev data fsid data, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  getattrlist, real: dev system fsid system, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  getattrlistat, real: dev system fsid system, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  fgetattrlist, real: dev system fsid system, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+/usr/lib
+  stat: dev data number /usr/lib; real dev system number /usr/lib; of the descriptor system /usr/lib
+  getattrlist: dev data fsid data, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  getattrlist, real: dev system fsid system, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  getattrlistat, real: dev system fsid system, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  fgetattrlist, real: dev system fsid system, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+/System/Volumes/Data/usr
+  stat: dev data number /System/Volumes/Data/usr; real dev data number /System/Volumes/Data/usr; of the descriptor data /System/Volumes/Data/usr
+  getattrlist: dev data fsid data, file /System/Volumes/Data/usr parent marked 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  getattrlist, real: dev data fsid data, file /System/Volumes/Data/usr parent 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  getattrlistat, real: dev data fsid data, file /System/Volumes/Data/usr parent 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  fgetattrlist, real: dev data fsid data, file /System/Volumes/Data/usr parent 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+/usr/local
+  stat: dev data number /usr/local; real dev data number /usr/local; of the descriptor data /usr/local
+  getattrlist: dev data fsid data, file /usr/local parent /usr, object /usr/local permanent /usr/local parent /usr, really data data
+  getattrlist, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+  getattrlistat, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+  fgetattrlist, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+/System/Volumes/Data/usr/local
+  stat: dev data number /usr/local; real dev data number /usr/local; of the descriptor data /usr/local
+  getattrlist: dev data fsid data, file /usr/local parent /usr, object /usr/local permanent /usr/local parent /usr, really data data
+  getattrlist, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+  getattrlistat, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+  fgetattrlist, real: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+/Users
+  stat: dev data number /Users; real dev data number /Users; of the descriptor data /Users
+  getattrlist: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  getattrlist, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  getattrlistat, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  fgetattrlist, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+/System/Volumes/Data/Users
+  stat: dev data number /Users; real dev data number /Users; of the descriptor data /Users
+  getattrlist: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  getattrlist, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  getattrlistat, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+  fgetattrlist, real: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+/System/Volumes
+  stat: dev data number /System/Volumes; real dev system number /System/Volumes; of the descriptor system /System/Volumes
+  getattrlist: dev data fsid data, file /System/Volumes parent /System, object /System/Volumes permanent /System/Volumes parent /System, really system system
+  getattrlist, real: dev system fsid system, file /System/Volumes parent /System, object /System/Volumes permanent /System/Volumes parent /System, really system system
+  getattrlistat, real: dev system fsid system, file /System/Volumes parent /System, object /System/Volumes permanent /System/Volumes parent /System, really system system
+  fgetattrlist, real: dev system fsid system, file /System/Volumes parent /System, object /System/Volumes permanent /System/Volumes parent /System, really system system
+/System/Volumes/Preboot
+  stat: dev preboot number 2; real dev preboot number 2; of the descriptor preboot 2
+  getattrlist: dev preboot fsid preboot, file 2 parent 2, object 2 permanent 2 parent 2, really preboot preboot
+  getattrlist, real: dev preboot fsid preboot, file 2 parent 2, object 2 permanent 2 parent 2, really preboot preboot
+  getattrlistat, real: dev preboot fsid preboot, file 2 parent 2, object 2 permanent 2 parent 2, really preboot preboot
+  fgetattrlist, real: dev preboot fsid preboot, file 2 parent 2, object 2 permanent 2 parent 2, really preboot preboot
+entries of /
+  usr: dev data fsid data, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  Users: dev data fsid data, file another parent 2, object another permanent another parent 2, really system system
+entries of /usr
+  lib: dev data fsid data, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  local: dev data fsid data, file another parent /usr, object another permanent another parent /usr, really system system
+entries of /System/Volumes/Data
+  usr: dev data fsid data, file /System/Volumes/Data/usr parent marked 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /System/Volumes
+  Data: dev data fsid data, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+  Preboot: dev data fsid data, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+entries of /, real
+  usr: dev system fsid system, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  Users: dev system fsid system, file another parent 2, object another permanent another parent 2, really system system
+entries of /usr, real
+  lib: dev system fsid system, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  local: dev system fsid system, file another parent /usr, object another permanent another parent /usr, really system system
+entries of /System/Volumes/Data, real
+  usr: dev data fsid data, file /System/Volumes/Data/usr parent 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /System/Volumes, real
+  Data: dev system fsid system, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+  Preboot: dev system fsid system, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+entries of /, no kind
+  usr: dev data fsid data, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /usr, no kind
+  lib: dev data fsid data, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  local: dev data fsid data, file /usr/local parent /usr, object /usr/local permanent /usr/local parent /usr, really data data
+entries of /System/Volumes/Data, no kind
+  usr: dev data fsid data, file /System/Volumes/Data/usr parent marked 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /System/Volumes, no kind
+  Data: dev data fsid data, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+  Preboot: dev data fsid data, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+entries of /, real, no kind
+  usr: dev system fsid system, file /usr parent 2, object /usr permanent /usr parent 2, really system system
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /usr, real, no kind
+  lib: dev system fsid system, file /usr/lib parent /usr, object /usr/lib permanent /usr/lib parent /usr, really system system
+  local: dev data fsid data, file /usr/local parent /System/Volumes/Data/usr, object /usr/local permanent /usr/local parent /System/Volumes/Data/usr, really data data
+entries of /System/Volumes/Data, real, no kind
+  usr: dev data fsid data, file /System/Volumes/Data/usr parent 2, object /System/Volumes/Data/usr permanent /System/Volumes/Data/usr parent 2, really data data
+  Users: dev data fsid data, file /Users parent 2, object /Users permanent /Users parent 2, really data data
+entries of /System/Volumes, real, no kind
+  Data: dev system fsid system, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system
+  Preboot: dev system fsid system, file another parent /System/Volumes, object another permanent another parent /System/Volumes, really system system

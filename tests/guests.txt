@@ -388,6 +388,7 @@ vmregion	tests/kernel/memory	macos,ios
 # volumes prints how a Mac's volumes are mounted, which is not known of an iPhone's.
 volumes	tests/kernel/files	macos
 firmlinks	tests/kernel/files	macos
+realids	tests/kernel/files	macos
 fileids	tests/kernel/files	macos
 madetime	tests/kernel/files	macos
 workloops	tests/kernel/mach	macos,ios

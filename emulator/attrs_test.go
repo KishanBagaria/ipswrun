@@ -401,7 +401,7 @@ func TestImageDirectoryCount(t *testing.T) {
 		}
 		// The bulk path has only describePath's metadata before packing.
 		_, info, errno := p.describePath("getattrlistbulk", dir, false)
-		out, ok := packAttrs(&attrContext{info, p, dir}, [5]uint32{0, 0, 0x23}, 0)
+		out, ok := packAttrs(&attrContext{fileInfo: info, p: p, path: dir}, [5]uint32{0, 0, 0x23}, 0)
 		if errno != 0 || !ok || !bytes.Equal(out, append(le32(20, 1, 2), le64(128)...)) {
 			t.Fatalf("image directory attributes: %d, %x", errno, out)
 		}
@@ -791,5 +791,60 @@ func TestPackUserAccess(t *testing.T) {
 				t.Errorf("%s volume %#x user access %x, want %d", tc.path, vol, out, tc.want)
 			}
 		}
+	}
+}
+
+// hostInode is the number a guest is given of a host file.
+func hostInode(t *testing.T, path string) uint64 {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Ino & 0xffffffff
+}
+
+// Asked for the real device, a file of a home that is mounted with no data volume around it has
+// its folder as its parent, and a folder a firmlink leads to the one it is in on the data volume.
+func TestRealParents(t *testing.T) {
+	home, local := t.TempDir(), t.TempDir()
+	for _, dir := range []string{home, local} {
+		if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := testMountsProcess(t, "", []Mount{
+		{Guest: "/Users/guest", Host: home, Data: true},
+		{Guest: "/usr/local", Host: local, Data: true, TemplateAt: dataTemplate + "/usr/local"},
+	})
+	parent := func(path string, options uint64) uint64 {
+		t.Helper()
+		_, info, errno := p.describePath("getattrlist", path, true)
+		if errno != 0 {
+			t.Fatalf("%s: errno %d", path, errno)
+		}
+		return p.attrsOf(info, path, options).parent()
+	}
+	number := func(path string) uint64 {
+		t.Helper()
+		_, info, errno := p.describePath("getattrlist", path, true)
+		if errno != 0 {
+			t.Fatalf("%s: errno %d", path, errno)
+		}
+		return info.ino
+	}
+	for _, options := range []uint64{0, optRealDev} {
+		if got, want := parent("/Users/guest/file", options), hostInode(t, home); got != want {
+			t.Errorf("options %#x: the home's file's parent is %#x, want %#x", options, got, want)
+		}
+		if got, want := parent("/usr/local/file", options), hostInode(t, local); got != want {
+			t.Errorf("options %#x: /usr/local/file's parent is %#x, want %#x", options, got, want)
+		}
+	}
+	if got, want := parent("/usr/local", 0), number("/usr"); got != want {
+		t.Errorf("/usr/local's parent is %#x, want %#x", got, want)
+	}
+	if got, want := parent("/usr/local", optRealDev), number(dataMount+"/usr"); got != want {
+		t.Errorf("/usr/local's parent on its volume is %#x, want %#x", got, want)
 	}
 }

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
-| Structured `// limit(...)` annotations | 470 |
+| Structured `// limit(...)` annotations | 469 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2384,7 +2384,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
-| `diverge` | [`emulator/files.go`](emulator/files.go) | getattrlistbulk gives a mounted volume's root where a Mac gives the directory beneath it, of the system volume's device (measured on macOS 27.2). |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Guest purgeable objects are charged per materialized view. XNU can charge a different owner for a shared object. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Page grabs count guest faults, tables and cached writes, excluding kernel heap, device page lists and external file-cache activity. |
@@ -2634,7 +2633,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Preboot write access as root was not measured. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Without an identity no Data or Preboot volume is added to the restore system disk, and they have no media. This case was not measured on APFS. |
-| `unmeasured` | [`emulator/files.go`](emulator/files.go) | an iPhone's volumes are not one device, and what AT_REALDEV says there was not measured: it changes nothing. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | an iPhone's volumes are not one device, and what AT_REALDEV and FSOPT_RETURN_REALDEV say there was not measured: they change nothing. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |

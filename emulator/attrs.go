@@ -345,8 +345,43 @@ type attr struct {
 // attrContext is the file a getattrlist call describes.
 type attrContext struct {
 	fileInfo
-	p    *Process
-	path string // canonical guest path
+	p     *Process
+	path  string // canonical guest path
+	real  bool   // the device it is really on is asked for (FSOPT_RETURN_REALDEV)
+	under bool   // it is the system volume's directory beneath what is at the path (see covered)
+}
+
+// attrsOf is the context of a call with these options. Asked for the real device, a Mac says of a
+// file of its system or data volume that it is on that volume's own device, of the data volume's
+// root that its number is 2, and of a folder a firmlink leads to that its parent is the folder it
+// is in on the data volume (tests/kernel/files/realids.c, macOS 27.3).
+func (p *Process) attrsOf(info fileInfo, path string, options uint64) *attrContext {
+	c := &attrContext{fileInfo: info, p: p, path: path}
+	if options&optRealDev != 0 && !p.cache.Platform.Embedded() && info.dev == deviceID {
+		c.real, c.dev, c.ino = true, p.volumeAt(path).fsid, realInode(info.ino)
+	}
+	return c
+}
+
+// coveredAttrs is the context of a directory of the system volume that something covers, as the
+// listing of the directory it is in gives it (tests/kernel/files/realids.c, macOS 27.3).
+func (p *Process) coveredAttrs(inode *Inode, path string, options uint64) *attrContext {
+	info, _ := p.describeFile(dirFD, path, 0, inode, nil, false)
+	info.dev, info.ino, info.size = deviceID, inode.ObjectID, 64
+	c := &attrContext{fileInfo: info, p: p, path: path, under: true}
+	if options&optRealDev != 0 {
+		c.real, c.dev = true, c.volume().fsid
+	}
+	return c
+}
+
+// realInode is a file's number as its own volume has it, where the data volume's root is not
+// marked as the system volume's files are.
+func realInode(ino uint64) uint64 {
+	if ino == dataRootInode {
+		return rootInode
+	}
+	return ino
 }
 
 // volume is the volume the file is on, as statfs names it.
@@ -354,14 +389,19 @@ type attrContext struct {
 // is left out, or all zeros, when it has nothing.
 const attrReferenceIfAny = -1 << 16
 
-func (c *attrContext) volume() volume { return c.p.volumeAt(c.path) }
+func (c *attrContext) volume() volume {
+	if c.under {
+		return c.p.volumeAt("/")
+	}
+	return c.p.volumeAt(c.path)
+}
 
 func (c *attrContext) isDir() bool { return c.mode&syscall.S_IFMT == syscall.S_IFDIR }
 
 // attrFinderInfo is a file's Finder info, which is its attribute com.apple.FinderInfo: nil if
 // it has none, which is all zeros to those who ask.
 func attrFinderInfo(c *attrContext) []byte {
-	if c.p.m == nil {
+	if c.p.m == nil || c.under {
 		return nil
 	}
 	// A link asked of without being followed has its own.
@@ -418,6 +458,7 @@ const (
 	optNoFollow    = 0x1                                                        // FSOPT_NOFOLLOW
 	optFullSize    = 0x4                                                        // FSOPT_REPORT_FULLSIZE
 	optPackInvalid = 0x8                                                        // FSOPT_PACK_INVAL_ATTRS
+	optRealDev     = 0x200                                                      // FSOPT_RETURN_REALDEV
 	optCmnExt      = 0x20                                                       // FSOPT_ATTR_CMN_EXTENDED: the fork attributes are the extended common ones
 
 	volumeBlockSize = 4096
@@ -433,7 +474,7 @@ var (
 		//
 		// limit(unmeasured): the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there
 		{0x1, 0, func(c *attrContext) []byte {
-			if c.mounted() {
+			if c.mounted() && !c.under {
 				return str(c.volume().name)
 			}
 			return str(pathpkg.Base(c.path))
@@ -526,7 +567,7 @@ var (
 	dirAttrs = []attr{
 		{0x1, 4, always(le32(1))},
 		{0x2, 4, func(c *attrContext) []byte {
-			if t, ok := c.p.resolveMeta(c.path); ok {
+			if t, ok := c.p.resolveMeta(c.path); ok && !c.under {
 				return le32(uint32(c.p.dirEntryCount(t)))
 			}
 			return le32(0)
@@ -557,7 +598,7 @@ var (
 	}
 	extendedAttrs = []attr{
 		{0x4, 0, attrRelativePath}, {0x8, 8, attrAlloc}, {0x10, 8, attrIno},
-		{0x20, 0, func(c *attrContext) []byte { return str(c.p.unmergedPath(c.path)) }},
+		{0x20, 0, func(c *attrContext) []byte { return str(c.unmerged()) }},
 		// The volume the file is really on, which statfs names: a file of a Mac's system volume
 		// has the data volume's device everywhere else (measured on macOS 27.2).
 		{0x40, 4, func(c *attrContext) []byte { return le32(c.volume().fsid) }},
@@ -570,6 +611,9 @@ var (
 // ATTR_CMNEXT_RELPATH keeps a leading slash. XNU builds it through
 // firmlinks, stopping at the first mount root it actually encounters.
 func attrRelativePath(c *attrContext) []byte {
+	if c.under {
+		return str(c.path)
+	}
 	for _, root := range []string{"/dev", dataMount, preboot} {
 		if c.path == root {
 			return str("/")
@@ -672,12 +716,29 @@ func (c *attrContext) mounted() bool {
 	return c.p.cache != nil && !c.p.cache.Platform.Embedded() && (c.path == volumeOf(c.path).mount || c.path == dataMount)
 }
 
+// unmerged is the path with no firmlink in it.
+func (c *attrContext) unmerged() string {
+	if c.under {
+		return c.path
+	}
+	return c.p.unmergedPath(c.path)
+}
+
 func (c *attrContext) parent() uint64 {
-	if c.path == volumeOf(c.path).mount || c.path == dataMount {
+	if !c.under && (c.path == volumeOf(c.path).mount || c.path == dataMount) {
 		return c.ino
 	}
-	dir := pathpkg.Dir(c.path)
+	// Only what a firmlink leads to is in another folder on its own volume than by its path; what
+	// is below it has the same parent by either, and by its path where Data is not mounted.
+	path := c.path
+	if c.real && !c.under && c.p.firmlinked(path) {
+		path = c.unmerged()
+	}
+	dir := pathpkg.Dir(path)
 	if _, info, errno := c.p.describePath("getattrlist", dir, true); errno == 0 {
+		if c.real {
+			return realInode(info.ino)
+		}
 		return info.ino
 	}
 	return crcInode(dir)
@@ -820,7 +881,7 @@ func (p *Process) getattrPath(path string, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.getattr(&attrContext{info, p, t.path}, a)
+	return p.getattr(p.attrsOf(info, t.path, a[3]), a)
 }
 
 func sysGetattrlist(p *Process, a []uint64) int64 { return p.getattrPath(p.cstr(a[0]), a[1:]) }
@@ -837,7 +898,7 @@ func sysFgetattrlist(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.getattr(&attrContext{info, p, f.base().path}, a[1:])
+	return p.getattr(p.attrsOf(info, f.base().path, a[4]), a[1:])
 }
 
 // Directory enumeration calls check fp_getfvp and FREAD. They
@@ -937,6 +998,11 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 	if path != devFDs {
 		next = max(next, 2)
 	} // skip "." and ".."
+	// The file system's own listing gives what a mounted volume or a firmlink covers. Where the
+	// kernel looks each name up instead, as it does when the kind is not asked for or a UUID or the
+	// security is (getattrlistbulk in vfs_attrlist.c), a firmlink is followed and a mount is not
+	// (measured on macOS 27.3).
+	follows := want[0]&attrCmnObjType == 0 || want[0]&(0x800000|0x1000000|attrCmnSecurity) != 0
 	var out []byte
 	count := int64(0)
 	for ; next < int64(len(dir.names)); next++ {
@@ -944,7 +1010,10 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 		child := pathpkg.Join(path, name)
 		var t target
 		var info fileInfo
-		if entry := dir.entries[name]; !searched && entry.Kind != 0 {
+		var c *attrContext
+		if inode := p.covered(child); inode != nil && !(follows && p.firmlinked(child)) {
+			c, errno = p.coveredAttrs(inode, child, a[4]), 0
+		} else if entry := dir.entries[name]; !searched && entry.Kind != 0 {
 			t.path = child
 			info.mode = uint16(entry.Kind) << 12
 			info.ino = p.listedInode(child, entry.Ino)
@@ -974,7 +1043,10 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 		if path == devFDs {
 			t.path = child
 		}
-		entry, ok := packAttrs(&attrContext{info, p, t.path}, want, a[4]|optCmnExt)
+		if c == nil {
+			c = p.attrsOf(info, t.path, a[4])
+		}
+		entry, ok := packAttrs(c, want, a[4]|optCmnExt)
 		if !ok {
 			return -eINVAL
 		}
