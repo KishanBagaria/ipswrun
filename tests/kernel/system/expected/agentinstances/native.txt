@@ -2,4 +2,36 @@ after instance 1: 1 process(es) of the agent
 after instance 2: 2 process(es) of the agent
 after instance 1 again: 2 process(es) of the agent
 after instance 3: 3 process(es) of the agent
+after instance 2 by uid: 3 process(es) of the agent
+after instance 4 by uid: 4 process(es) of the agent
 each the user's own: 1
+com.apple.neagent, own domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent, own domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent, by uid domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent, by uid domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.neagent, system domain, routine 804: error 3; with no UUID 22
+com.apple.neagent, system domain, routine 207: error 151; with no UUID 22
+com.apple.security.authhost, own domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.security.authhost, own domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.security.authhost, by uid domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.security.authhost, by uid domain, routine 207: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.security.authhost, system domain, routine 804: error 0, the instance's port; with no UUID 22; another instance's is another 1, and the job's own, with no flag, 1
+com.apple.security.authhost, system domain, routine 207: error 151; with no UUID 22
+com.apple.cfprefsd.agent, own domain, routine 804: error 137; with no UUID 22
+com.apple.cfprefsd.agent, own domain, routine 207: error 1105; with no UUID 22
+com.apple.cfprefsd.agent, by uid domain, routine 804: error 137; with no UUID 22
+com.apple.cfprefsd.agent, by uid domain, routine 207: error 1105; with no UUID 22
+com.apple.cfprefsd.agent, system domain, routine 804: error 3; with no UUID 22
+com.apple.cfprefsd.agent, system domain, routine 207: error 151; with no UUID 22
+com.apple.cfprefsd.daemon, own domain, routine 804: error 137; with no UUID 22
+com.apple.cfprefsd.daemon, own domain, routine 207: error 1105; with no UUID 22
+com.apple.cfprefsd.daemon, by uid domain, routine 804: error 137; with no UUID 22
+com.apple.cfprefsd.daemon, by uid domain, routine 207: error 1105; with no UUID 22
+com.apple.cfprefsd.daemon, system domain, routine 804: error 137; with no UUID 22
+com.apple.cfprefsd.daemon, system domain, routine 207: error 151; with no UUID 22
+com.example.nowhere, own domain, routine 804: error 3; with no UUID 22
+com.example.nowhere, own domain, routine 207: error 1102; with no UUID 22
+com.example.nowhere, by uid domain, routine 804: error 3; with no UUID 22
+com.example.nowhere, by uid domain, routine 207: error 1102; with no UUID 22
+com.example.nowhere, system domain, routine 804: error 3; with no UUID 22
+com.example.nowhere, system domain, routine 207: error 151; with no UUID 22

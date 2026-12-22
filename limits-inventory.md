@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 47 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 112 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 914 sites across 151 files |
-| Structured `// limit(...)` annotations | 464 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 916 sites across 151 files |
+| Structured `// limit(...)` annotations | 467 |
 | Source-comment epistemic caveats | 181 (79 source-only, 11 sip-off, 21 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -133,7 +133,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | 2 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 55 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 57 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 5 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
@@ -1205,13 +1205,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (55)</summary>
+<summary><code>emulator/launchd.go</code> (57)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.armFirstMessage` | `stopKind` | launchd could not restore the provider of |
 | `Machine.armFirstMessage` | `stopKind` | launchd has no loader for the first message to |
 | `Machine.checkInHeld` | `unimplemented` | a check-in of the service <name>, which is another guest's |
+| `Machine.instanceService` | `unimplemented` | launchd lookup of an instance of <name> in this domain (type, handle) |
+| `Machine.instanceService` | `unimplemented` | launchd lookup of an instance of <name>, which is no job's of the build's |
 | `Machine.launchd` | `unimplemented` | a check-in by a job of launchd's of <name>, which a process registered with no port: not measured |
 | `Machine.launchd` | `unimplemented` | bootstrap_check_in of %s, which is not its job's, by a process of user %d's domain: not built |
 | `Machine.launchd` | `unimplemented` | bootstrap_register of %s by a process of user %d's domain: not built |
@@ -2408,6 +2410,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_threads.go`](emulator/kext_threads.go) | IOSleep lets thread calls and other kernel threads run but takes no time of its own, and runs no work loop's sources. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a connection's lookup (routine 804) with the flag 256 of a name that is there is refused on a Mac (1), and finds the name here |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a user's lookup in the system's domain by bootstrap_look_up3's routine (207, type 1) that names no instance is refused on a Mac (151), and finds the name here |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | an instance's process is started when its name is looked up, where launchd starts it at the first message to it |
 | `diverge` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | a domain made in another session is only remembered: the agents of its session are not loaded for that user, as launchd loads them, and what is asked of it after stops the run. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event. |
@@ -2676,7 +2681,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an extension submitted again with a service that says other than the first did is from then on started as the later says; whether launchd takes the later or keeps the first could not be measured |
-| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an instance of a daemon with MultipleInstances is told of its job what the daemon itself is (its label, its XPC_SERVICE_NAME), and no LaunchInstanceID, which was not read of a real instance. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | bootstrap_register by an agent of a name it checked in (not registered) is answered as one it registered (1101) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | bootstrap_register of a daemon's name by a program, and any by a daemon or on iOS, is answered 0 and then 1103 by the same process, and its lookup finds the daemon's; what launchd does with the name after was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
@@ -2695,6 +2699,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | of the null-port registration only an agent's and a program's in the user's domain were measured, of names no plist has and a program's of an agent's name (1100); one of another name a service has is refused (1100) as with a port |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the flags of a lookup that say it names an instance were measured of a Mac's launchd, and are taken to be the same on an iPhone's |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the port an agent is given for a name no plist has is taken to have a queue of two, as a program's has |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd makes of an extension's RunningBoard {Managed: true} is not known; its job is said of as an ExtensionKit one's, as routine 712 says natively of two PlugInKit extensions running (macOS 27.3) |

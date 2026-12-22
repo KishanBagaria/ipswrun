@@ -481,12 +481,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// The process's own domain (pid/<pid>), where the lookup a connection makes looks first:
 	// the Application service bundles of the images it loaded (see serviceBundles). A process
 	// started to provide one checks it in there.
+	ofInstance := false
 	if lookUp {
 		if own := m.appService(p, name, request); own != nil {
 			s, nonLaunching = own, false
-		}
-		if of := m.instanceService(p, name, request, user, other); of != nil {
-			s, nonLaunching = of, false
+		} else if ofInstance = namesInstance(routine, flags); ofInstance {
+			of, err, known := m.instanceService(p, routine, name, request, s, user, other)
+			if !known {
+				return false
+			}
+			if err != 0 {
+				p.answerLaunchd(msg, routine, request, reply.set("error", err), false)
+				return true
+			}
+			if of != nil {
+				s, nonLaunching = of, false
+			}
 		}
 	}
 	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name+p.appInstance] != nil {
@@ -1688,7 +1698,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
 		// which a connection goes on to call "No such process".
 		m.recordMissingService(p, name, user || other != nil)
-		if macUserLookup && routine == routineLookUpLegacy {
+		if (macUserLookup || ofInstance) && routine == routineLookUpLegacy {
 			reply.set("error", int64(eSRCH))
 		} else {
 			reply.set("error", int64(unknownService))
@@ -2430,82 +2440,117 @@ func (m *Machine) ownBundle(p *Process, name string) bool {
 	return g != nil
 }
 
+// namesInstance is whether a lookup's flags say that the UUID it carries names an instance, which
+// is not looked at otherwise (bootstrap_look_up3 sends one always). As measured (macOS 27.3): of
+// a connection's lookup (routine 804, which libxpc makes with the flag 4) 4 or 32, and of
+// bootstrap_look_up3's (routine 207) 32 or 256, where 4 says nothing.
+// limit(unmeasured): the flags of a lookup that say it names an instance were measured of a Mac's launchd, and are taken to be the same on an iPhone's
+// limit(diverge): a connection's lookup (routine 804) with the flag 256 of a name that is there is refused on a Mac (1), and finds the name here
+func namesInstance(routine, flags uint64) bool {
+	if routine == routineLookUp {
+		return flags&(32|256) != 0
+	}
+	return flags&(4|32) != 0
+}
+
 // instanceService is the service a lookup that names an instance (xpc_connection_set_instance,
-// a UUID) finds of a job whose plist has MultipleInstances: launchd has a job of its own for
-// each instance, <label>.<UUID> as launchctl lists it, with its own process, which a second
-// connection that names the same instance reaches too, and whose bootstrap_check_in of the name
-// is given that instance's port. As measured in a virtual machine of a daemon,
-// com.apple.security.authhost (macOS 27.2, 26B123), by connections that named two instances, one
-// of them twice; and of an agent of a probe's (macOS 27.3), looked up in its user's domain by the
-// user and by root: a process for each instance, the same one for an instance named again, and
-// the job's own for connections that name none, each told LaunchInstanceID=<UUID> and the job's
-// XPC_SERVICE_NAME, run as the domain's user; and a check-in by bootstrap_check_in in each is
-// given only the messages of its instance. authd names one for each audit session, so a screen
-// that is unlocked has another than the login had. And an instance whose process has ended is
-// started again when it is next asked for, as a daemon is (measured of one that was killed: the
-// name is still found, and the next message starts it). An agent's instances are of the domain
-// the lookup is in, the run's user's or another user's (user, other: see userDomain); a daemon's
-// of the system's. nil for a lookup that names no instance and for a job that takes none.
-// limit(unmeasured): an instance of a daemon with MultipleInstances is told of its job what the daemon itself is (its label, its XPC_SERVICE_NAME), and no LaunchInstanceID, which was not read of a real instance.
-func (m *Machine) instanceService(p *Process, name string, request *xpcDictionary, user bool, other *userDomain) *service {
+// bootstrap_look_up3; see namesInstance) finds of a job whose plist has MultipleInstances:
+// launchd has a job of its own for each instance, <label>.<UUID> as launchctl lists it, with its
+// own process, which a second connection that names the same instance reaches too, and whose
+// check-in of the name is given that instance's port. As measured in a virtual machine (macOS
+// 27.3) of daemons and agents of a probe's, in the domain of the user at the screen and in
+// another's, by the user and by root: a process for each instance, the same one for an instance
+// named again, and the job's own for lookups that name none, each told LaunchInstanceID=<UUID>
+// and the job's XPC_SERVICE_NAME, run as root or as the domain's user. The lookup is of the
+// caller's domain (type 7), a user's by its uid (2, xpc_connection_set_target_uid) or the
+// system's (1, a privileged connection), and the handle of the first and the last changes
+// nothing; the system's by bootstrap_look_up3's routine is root's alone (151 to a user). The
+// name is that of the domain's agent if it has one, and else the system's daemon, whatever the
+// instance: of a name that both have, one UUID is an instance of each, by the domain asked in.
+// No UUID is EINVAL, whether the name is known or not; a name of a job without
+// MultipleInstances, an agent's that hides a daemon's with it among them, and one a program
+// checked in, is refused (137, and 1105 to bootstrap_look_up3). authd names an instance for each
+// audit session, so a screen that is unlocked has another than the login had. And an instance
+// whose process has ended is started again when it is next asked for, as a daemon is (measured of
+// ones that were killed: the name is still found, and the next message starts it).
+//
+// s is what the lookup finds without the instance, and user and other are the domain it is in
+// (see userDomain). The service is nil, with no error, for a name nobody has; known is false for
+// what was not measured, which stops the run.
+// limit(diverge): an instance's process is started when its name is looked up, where launchd starts it at the first message to it
+// limit(diverge): a user's lookup in the system's domain by bootstrap_look_up3's routine (207, type 1) that names no instance is refused on a Mac (151), and finds the name here
+func (m *Machine) instanceService(p *Process, routine uint64, name string, request *xpcDictionary, s *service, user bool, other *userDomain) (of *service, err int64, known bool) {
+	kind, handle := request.uint("type"), request.uint("handle")
+	embedded := p.cache != nil && p.cache.Platform.Embedded()
+	if embedded && (kind != 7 || handle != 0) || kind != 1 && kind != 2 && kind != 7 {
+		p.unimplemented("launchd lookup of an instance of "+name+" in this domain (type, handle)", []uint64{kind, handle})
+		return nil, 0, false
+	}
 	id := request.uuid("instance")
-	if len(id) != 16 || name == "" || m.cfg.Launch == nil || request.uint("type") != 7 || request.uint("handle") != 0 {
-		return nil
-	}
-	instance := fmt.Sprintf(" %x", id)
-	live := func(at *service) bool {
-		return at != nil && (at.provider == nil || !at.provider.exited) && (at.port == nil || !at.port.dead)
-	}
-	// One started, or to be: the domain's agent's if it has one, or else the system's daemon's.
-	domain := m.services
 	switch {
-	case other != nil:
-		domain = other.services
-	case user:
-		domain = m.userServices
+	case id == nil:
+		return nil, eINVAL, true
+	case kind == 1 && routine == routineLookUp && p.uid != 0:
+		return nil, 151, true
+	case name == "":
+		return nil, 0, true
 	}
-	for _, services := range []map[string]*service{domain, m.services} {
-		if at := services[name+instance]; live(at) {
-			return at
+	provider := func(system bool) *Guest {
+		if m.cfg.Launch == nil {
+			return nil
 		}
-	}
-	several := func(g *Guest) bool {
-		return g != nil && g.Job != nil && g.Job.plist != nil && g.Job.plist.raw["MultipleInstances"] == true
-	}
-	var g *Guest
-	services := m.services
-	if user || other != nil {
-		agent, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, false) })
+		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, system) })
 		if err != nil {
 			stopf("looking for the build's provider of %s: %v", name, err)
 		}
-		if several(agent) && agent.Job.Agent && (other == nil || agent.Job.inLaunchDomain(2)) {
-			g, services = agent, domain
-			if other != nil {
-				m.ofDomain(g, other)
-			}
+		if g == nil || g.Job == nil || g.Job.plist == nil || g.Job.Agent == system {
+			return nil
+		}
+		return g
+	}
+	// The domain's agent if it has one, or else the system's daemon.
+	services := m.services
+	var g *Guest
+	if user || other != nil {
+		g = provider(false)
+		switch {
+		case g == nil:
+		case other == nil:
+			services = m.userServices
+		case g.Job.inLaunchDomain(2):
+			services = other.services
+			m.ofDomain(g, other)
+		default:
+			g = nil
 		}
 	}
 	if g == nil {
-		daemon, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, true) })
-		if err != nil {
-			stopf("looking for the build's provider of %s: %v", name, err)
+		g = provider(true)
+	}
+	switch {
+	case g == nil && s == nil:
+		return nil, 0, true
+	case g == nil && s.holder == nil:
+		p.unimplemented("launchd lookup of an instance of "+name+", which is no job's of the build's", nil)
+		return nil, 0, false
+	case g == nil || g.Job.plist.raw["MultipleInstances"] != true:
+		if routine == routineLookUp {
+			return nil, 1105, true
 		}
-		if !several(daemon) || daemon.Job.Agent {
-			return nil
-		}
-		g = daemon
+		return nil, 137, true
+	}
+	instance := fmt.Sprintf(" %x", id)
+	if at := services[name+instance]; at != nil && (at.provider == nil || !at.provider.exited) && (at.port == nil || !at.port.dead) {
+		return at, 0, true // started, or to be
 	}
 	g.instance = instance
-	if g.Job.Agent {
-		g.userDomain = other == nil
-		g.Env = append(g.Env, "LaunchInstanceID="+uuidText(id))
-	}
+	g.userDomain = g.Job.Agent && other == nil
+	g.Env = append(g.Env, "LaunchInstanceID="+uuidText(id))
 	for _, provided := range g.Services {
 		services[provided+instance] = &service{demanded: true}
 	}
 	if m.cannotStart(g, name) {
-		return services[name+instance]
+		return services[name+instance], 0, true
 	}
 	p.note("  launchd starts %s for %s, the instance%s", g.Executable, name, instance)
 	m.deferred = append(m.deferred, func() {
@@ -2515,7 +2560,7 @@ func (m *Machine) instanceService(p *Process, name string, request *xpcDictionar
 		}
 		started.demanded = true
 	})
-	return services[name+instance]
+	return services[name+instance], 0, true
 }
 
 // instanceDomain is the names of the domain a process that is an instance of a job was started
