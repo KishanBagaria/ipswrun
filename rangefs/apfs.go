@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	apfs "github.com/blacktop/go-apfs"
-	"github.com/blacktop/go-apfs/types"
+	apfs "github.com/KishanBagaria/go-apfs"
+	"github.com/KishanBagaria/go-apfs/types"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )

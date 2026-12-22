@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"testing"
 
-	apfs "github.com/blacktop/go-apfs"
-	"github.com/blacktop/go-apfs/types"
+	apfs "github.com/KishanBagaria/go-apfs"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 func observeSuperblock(t *testing.T, s *volumeSource, sb types.ApfsSuperblockT) {

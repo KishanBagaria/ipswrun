@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/blacktop/go-apfs/types"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 func TestInodeLeafCounts(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/blacktop/go-apfs/types"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 // Volume roles (apfs_role).

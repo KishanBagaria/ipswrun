@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	apfs "github.com/blacktop/go-apfs"
-	"github.com/blacktop/go-apfs/types"
+	apfs "github.com/KishanBagaria/go-apfs"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 // blockImage is a disk of which only some blocks are not zero.

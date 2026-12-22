@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/blacktop/go-apfs/types"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 // Object types and storage (obj_phys_t's o_type), and the parts of nx_superblock_t,

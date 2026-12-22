@@ -16,9 +16,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/blacktop/go-apfs/pkg/disk/dmg"
-	"github.com/blacktop/go-apfs/pkg/disk/gpt"
-	"github.com/blacktop/go-apfs/types"
+	"github.com/KishanBagaria/go-apfs/pkg/disk/dmg"
+	"github.com/KishanBagaria/go-apfs/pkg/disk/gpt"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 // Volumes of a restore image.

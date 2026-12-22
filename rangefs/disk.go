@@ -9,8 +9,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/blacktop/go-apfs/pkg/disk/dmg"
-	"github.com/blacktop/go-apfs/pkg/disk/gpt"
+	"github.com/KishanBagaria/go-apfs/pkg/disk/dmg"
+	"github.com/KishanBagaria/go-apfs/pkg/disk/gpt"
 )
 
 // SystemVolumeInfo identifies the APFS volume that supplies FileSystem.

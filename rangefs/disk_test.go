@@ -9,7 +9,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/blacktop/go-apfs/pkg/disk/dmg"
+	"github.com/KishanBagaria/go-apfs/pkg/disk/dmg"
 	"github.com/blacktop/go-plist"
 )
 

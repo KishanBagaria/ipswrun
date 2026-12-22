@@ -3,7 +3,7 @@ module github.com/KishanBagaria/ipswrun
 go 1.27
 
 require (
-	github.com/blacktop/go-apfs v1.0.33
+	github.com/KishanBagaria/go-apfs v1.1.0
 	github.com/blacktop/go-macho v1.1.298
 	github.com/blacktop/go-plist v1.0.2
 	github.com/blacktop/lzfse-cgo v1.3.0
@@ -31,5 +31,3 @@ require (
 	github.com/ulikunitz/xz v0.5.18 // indirect
 	github.com/vbauerster/mpb/v7 v7.5.3 // indirect
 )
-
-replace github.com/blacktop/go-apfs => github.com/KishanBagaria/go-apfs v1.0.34-0.20261221090059-9bab64cd3070

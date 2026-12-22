@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	apfs "github.com/blacktop/go-apfs"
-	"github.com/blacktop/go-apfs/types"
+	apfs "github.com/KishanBagaria/go-apfs"
+	"github.com/KishanBagaria/go-apfs/types"
 )
 
 type inodeFields struct {
