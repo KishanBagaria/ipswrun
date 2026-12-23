@@ -6,6 +6,14 @@ CARenderServer
 CoreDisplay.*
 VirtualDisplay
 iohideventsystem
+# Sound: coreaudiod, which the apps that make or take sound wait for without end (FaceTime,
+# Phone), and the agent that lists the audio units; bluetoothd, whose service coreaudiod's
+# Bluetooth plug-in asks for again and again without a pause while nothing has it; and
+# systemkeychain, which makes the system keychain bluetoothd ends without.
+audio.audiohald
+audio.AudioComponentRegistrar
+server.bluetooth.general.xpc
+systemkeychain
 # The system's daemons.
 system.notification_center
 SystemConfiguration.configd
@@ -113,3 +121,26 @@ homed.xpc
 voicememod.datastore.Cloud
 sysmond
 systemprofiler
+# What FaceTime and Phone ask: callservicesd, which has the calls; avconferenced, which has the
+# camera and the sound of one; facetimemessagestored; and the accounts' agents,
+# identityservicesd and akd, with apsd, which they are told through. imagent is left out: it ends
+# again and again without its database's service, IMDPersistenceAgent, which launchd here has not.
+telephonyutilities.callservicesdaemon.*
+videoconference.camera
+facetimemessagestored.service
+identityservicesd.desktop.auth
+ak.auth.xpc
+ak.anisette.xpc
+apsd
+# What Music and TV ask, which say "An unknown error occurred" without: AMPLibraryAgent, which
+# has the library, and AMPArtworkAgent, its pictures; mediaremoted; fairplayd and adid; and
+# audiomxd, which has the audio sessions, and audioaccessoryd, which audiomxd asks for again and
+# again without a pause while nothing has its service.
+amp.library
+amp.artworkd
+mediaremoted.xpc
+fairplayd
+fpsd
+adid
+audio.AudioSession
+BluetoothServices

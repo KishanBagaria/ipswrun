@@ -200,8 +200,9 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 
 | App | Observed failure or required service |
 | --- | --- |
-| FaceTime, Phone | No window: they wait without end for `com.apple.audio.audiohald`, which `desktop.services` leaves out. With it, `com.apple.server.bluetooth.general.xpc` (without which `coreaudiod` spins), `com.apple.systemkeychain` and the account agents, FaceTime says only that there is no internet connection; Phone was not tried with all of them. |
-| Music, TV | "An unknown error occurred" (−9405 of Music), with `coreaudiod`, `fairplayd` and `fpsd` too. |
+| FaceTime, Phone | They stop at "Sign in to FaceTime with your Apple Account", as no Apple ID signs in (see the FairPlay device above); no call was tried. Without `--network` FaceTime says only that there is no internet connection. |
+| Music, TV | Tried only up to the welcome they open with. `AirPlayXPCHelper`, which they ask for routes to play to, is left out. |
+| Messages | No account and no kept messages: `imagent` aborts, as its database's service, `IMDPersistenceAgent`, is not run (its bundle's `_AllowedClients` is not implemented), so `desktop.services` leaves it out. |
 | News | No window, and it does not quit when asked. Cause not found. |
 | Activity Monitor | The CPU load under the list says "NaN". Cause not looked for. |
 | App Store, Games | "Cannot Connect". Not tried with `--network`. |

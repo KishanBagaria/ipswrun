@@ -2,9 +2,10 @@
 # apps.sh <runner> <cache> <out> [app...]: Apple's apps used at the keyboard and the trackpad of
 # a virtual Mac (VirtualMac2,1) on macOS 27.2.1 (26B131), each in a run of its own that logs the
 # user in and opens the app from the desktop: Finder, TextEdit, System Settings, Terminal,
-# Calculator, Safari, Preview, Mail, Maps, Weather, Messages, Books, Voice Memos and Activity
-# Monitor (all, or those named: finder, textedit, settings, terminal, calculator, safari, preview,
-# mail, maps, weather, messages, books, memos, activity).
+# Calculator, Safari, Preview, Mail, Maps, Weather, Messages, Books, Voice Memos, Activity
+# Monitor, FaceTime, Phone, Music and TV (all, or those named: finder, textedit, settings,
+# terminal, calculator, safari, preview, mail, maps, weather, messages, books, memos, activity,
+# facetime, phone, music, tv).
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
 #   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
@@ -26,18 +27,19 @@
 # and shows what it says, TextEdit saves what was typed under the name typed in its save panel,
 # Preview opens a PDF and finds a word in it, and Messages starts a new message; after
 # Calculator is quit another app opens, and Calculator again. Activity Monitor finds a process
-# by its name. The others show their window and
+# by its name. FaceTime and Phone ask for an Apple Account, and Music and TV welcome their user
+# before a window of theirs. The others show their window and
 # take a word typed. What System Settings does not do yet is in limits.md (Desktop and apps).
 set -uo pipefail
 
 if [ $# -lt 3 ]; then
-	echo "usage: $0 <runner> <cache> <out> [finder|textedit|settings|terminal|calculator|safari|preview|mail|maps|weather|messages|books|memos|activity...]" >&2
+	echo "usage: $0 <runner> <cache> <out> [finder|textedit|settings|terminal|calculator|safari|preview|mail|maps|weather|messages|books|memos|activity|facetime|phone|music|tv...]" >&2
 	exit 2
 fi
 runner=$1 cache=$2 out=$3 given=$3
 shift 3
 apps=("$@")
-[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator safari preview mail maps weather messages books memos activity)
+[ ${#apps[@]} -gt 0 ] || apps=(finder textedit settings terminal calculator safari preview mail maps weather messages books memos activity facetime phone music tv)
 here=$(cd "$(dirname "$0")" && pwd)
 start=31
 mkdir -p "$out" || exit
@@ -242,6 +244,33 @@ for app in "${apps[@]}"; do
 +61 key escape
 +63 cmd q
 +80 shot 3-quit"
+		;;
+	facetime | phone)
+		# No account: each asks for one, and is given a name but not told to sign in. They need
+		# the network: without it FaceTime says only that there is none.
+		case $app in
+		facetime) name=FaceTime ;;
+		phone) name=Phone ;;
+		esac
+		then=quit length=95 flags=(--network)
+		steps="$(open_app "$name")
++50 shot 1-opened
++51 type someone
++56 shot 2-typed
++60 cmd q
++80 shot 3-quit"
+		;;
+	music | tv)
+		# Each welcomes its user, before its window. TV has pages of the network behind it.
+		case $app in
+		music) name=Music ;;
+		tv) name=TV ;;
+		esac
+		then=quit length=105 flags=(--network)
+		steps="$(open_app "$name")
++60 shot 1-opened
++61 cmd q
++85 shot 2-quit"
 		;;
 	memos)
 		name=VoiceMemos then=quit length=85
