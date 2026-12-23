@@ -277,6 +277,7 @@ type snapWorkInterval struct {
 	Flags   uint32
 	Creator uint32
 	Joined  bool
+	Named   uint32
 	Waiting bool
 }
 
@@ -4372,7 +4373,7 @@ func (e *snapEncoder) workInterval(w *workInterval) *snapWorkInterval {
 	if w == nil {
 		return nil
 	}
-	return &snapWorkInterval{ID: w.id, Flags: w.flags, Creator: e.procID(w.creator), Joined: w.joined, Waiting: w.waiting}
+	return &snapWorkInterval{ID: w.id, Flags: w.flags, Creator: e.procID(w.creator), Joined: w.joined, Named: w.named, Waiting: w.waiting}
 }
 
 // workInterval is the one work interval that everything saved with its number held.
@@ -4382,7 +4383,7 @@ func (d *snapDecoder) workInterval(s *snapWorkInterval) *workInterval {
 	}
 	w := d.works[s.ID]
 	if w == nil {
-		w = &workInterval{id: s.ID, flags: s.Flags, creator: d.proc(s.Creator), joined: s.Joined, waiting: s.Waiting}
+		w = &workInterval{id: s.ID, flags: s.Flags, creator: d.proc(s.Creator), joined: s.Joined, named: s.Named, waiting: s.Waiting}
 		d.works[s.ID] = w
 	}
 	return w

@@ -2310,7 +2310,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl giving a work interval a workload by name |
+| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl giving a work interval a workload by name, where the release has a table of them |
 | `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl making a work interval that is anybody's with flags %#x, which a user is refused, by root or a program entitled to |
 | `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl naming a work interval with a name of 32 bytes that does not end |
 | `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl operation %d, which the kernel's source does not have, asked with something |
@@ -3055,7 +3055,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/udp.go`](emulator/udp.go) | The source refuses the other newer options to be told things beside a datagram of such a socket alike, which was not measured: those stop. |
 | [`emulator/udp.go`](emulator/udp.go) | not told how far a packet goes: not measured of this kind |
 | [`emulator/vmregion.go`](emulator/vmregion.go) | the other kinds there are, which were not measured |
-| [`emulator/workintervals.go`](emulator/workintervals.go) | Stopping, as not measured: a name of 32 bytes that does not end; a workload with a name (which the kernel looks up in a table launchd gives it); root's or an entitled program's asking for one that is anybody's (UNRESTRICTED) in a way a… |
+| [`emulator/workintervals.go`](emulator/workintervals.go) | Stopping, as not measured: a name of 32 bytes that does not end; a workload with a name where the release has a table of them; root's or an entitled program's asking for one that is anybody's (UNRESTRICTED) in a way a user is refused. |
 
 </details>
 

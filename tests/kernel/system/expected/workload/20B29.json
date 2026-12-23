@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "CoreAudio's (0x1000009f): 0 errno 0\n  joined before it is named: -1 errno 22\n  no name: -1 errno 22\n  an empty name: -1 errno 22\n  a name nowhere: -1 errno 14\n  a name of 64 characters: -1 errno 63\n  64 characters and then no memory: -1 errno 63\n  63 characters and then no memory: -1 errno 14\n  a name of 64 characters like a path: -1 errno 63\n  another kind: -1 errno 22\n  named: 0 errno 0, flags 0 made 0x1000009f name 0 mask 0 0\n  named again: 0 errno 0, flags 0x3 made 0x1000009f name 0 mask 0 0\n  named again of another kind: -1 errno 22\n  another name: 0 errno 0, flags 0x3 made 0x1000009f name 0 mask 0 0\n  joined by a thread that is not real-time: 0 errno 0\n  named once joined: 0 errno 0, flags 0x3 made 0x1000009f name 0 mask 0 0\n  left: 0 errno 0\n  named once left: 0 errno 0, flags 0x3 made 0x1000009f name 0 mask 0 0\nCoreAudio's (0x1000009f): 0 errno 0\n  named with every flag: 0 errno 0, flags 0xffffffff made 0x1000009f name 0 mask 0 0\nCoreAudio's (0x1000009f): 0 errno 0\n  named with 63 bytes of no characters: 0 errno 0, flags 0 made 0x1000009f name 0 mask 0 0\nof no kind (0x87): 0 errno 0\n  named with complexity: 0 errno 0, flags 0x8 made 0x87 name 0 mask 0 0\n  joined: 0 errno 0\n  left: 0 errno 0\nnot to have a workload (0x7): 0 errno 0\n  named: -1 errno 22\n  no interval: -1 errno 22\n  31 bytes: -1 errno 22\n",
+  "version": "11.0.1"
+}

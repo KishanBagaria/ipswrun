@@ -30,7 +30,15 @@ import (
 //   - its name (10): EINVAL with nothing beside, in fewer than 32 bytes or of no port; the name
 //     is read (EFAULT); EINVAL of what is no work interval, of one a thread has ever joined,
 //     and of one that waits for its workload to be named. The name is the scheduler's alone.
-//   - its workload (11): EINVAL as for a name, and of a workload with no name.
+//   - its workload (11): EINVAL as for a name, and of a workload with no name; the name is read
+//     (EFAULT, ENAMETOOLONG of 64 characters or more). It is a joinable interval's that was made
+//     to have one (HAS_WORKLOAD_ID) and that no thread had joined before it was named, and of
+//     its kind, or EINVAL. The record is given back with the flags it was asked with, those the
+//     interval was made with, no name and no system calls; asked again, whatever the name, with
+//     the flags it has: that it has one, that threads may join before they run in real time,
+//     and that it may tell of complexity, if it was named so. This is where the release has no
+//     table of workloads for launchd to give the kernel (macOS 27.2.1 and 27.3 have none), as
+//     measured in a virtual machine on macOS 27.3 (tests/kernel/system/workload.c).
 //   - to join one (5): EINVAL with something beside; no port is to leave the one the thread is
 //     in, which succeeds with none; EINVAL of what is no work interval, of one that waits
 //     for its workload to be named, and of CoreAudio's by a thread that does not run in real
@@ -45,7 +53,7 @@ import (
 //     stop asked with anything; every other number is ENOTSUP.
 //
 // Stopping, as not measured: a name of 32 bytes that does not end; a workload with a name
-// (which the kernel looks up in a table launchd gives it); root's or an entitled program's
+// where the release has a table of them; root's or an entitled program's
 // asking for one that is anybody's (UNRESTRICTED) in a way a user is refused.
 
 // limit(unmeasured): what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured
@@ -53,15 +61,23 @@ import (
 // limit(unmeasured): an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured
 
 const (
-	workJoinable   = 0x1  // WORK_INTERVAL_FLAG_JOINABLE
-	workGroup      = 0x2  // WORK_INTERVAL_FLAG_GROUP
-	workAnybodys   = 0x4  // WORK_INTERVAL_FLAG_UNRESTRICTED
-	workAutoJoin   = 0x8  // WORK_INTERVAL_FLAG_ENABLE_AUTO_JOIN
-	workDeferred   = 0x10 // WORK_INTERVAL_FLAG_ENABLE_DEFERRED_FINISH
-	workHasID      = 0x80 // WORK_INTERVAL_FLAG_HAS_WORKLOAD_ID
-	workKind       = 0xF0000000
-	workCoreAudio  = 0x1 << 28
-	workCAClient   = 0x3 << 28
+	workJoinable       = 0x1  // WORK_INTERVAL_FLAG_JOINABLE
+	workGroup          = 0x2  // WORK_INTERVAL_FLAG_GROUP
+	workAnybodys       = 0x4  // WORK_INTERVAL_FLAG_UNRESTRICTED
+	workAutoJoin       = 0x8  // WORK_INTERVAL_FLAG_ENABLE_AUTO_JOIN
+	workDeferred       = 0x10 // WORK_INTERVAL_FLAG_ENABLE_DEFERRED_FINISH
+	workHasID          = 0x80 // WORK_INTERVAL_FLAG_HAS_WORKLOAD_ID
+	workKind           = 0xF0000000
+	workCoreAudio      = 0x1 << 28
+	workCAClient       = 0x3 << 28
+	workloadNamed      = 0x1 // WORK_INTERVAL_WORKLOAD_ID_HAS_ID
+	workloadRealtime   = 0x2 // WORK_INTERVAL_WORKLOAD_ID_RT_ALLOWED
+	workloadComplexity = 0x8 // WORK_INTERVAL_WORKLOAD_ID_COMPLEXITY_ALLOWED
+
+	// workloadTable is the table of workloads launchd gives the kernel as it starts, where a
+	// release has one.
+	workloadTable = "/System/Library/xpc/WorkloadProperties.plist"
+
 	firstWorkAfter = 1 // the kernel's count starts at one, and the first made is the next
 )
 
@@ -70,8 +86,9 @@ type workInterval struct {
 	id      uint64
 	flags   uint32
 	creator *Process
-	joined  bool // a thread has joined it, ever: it is named no more
-	waiting bool // it is a group's and waits for its workload to be named, and is not joined until then
+	joined  bool   // a thread has joined it, ever: it is named no more
+	named   uint32 // its workload's flags, once it is given one
+	waiting bool   // it is a group's and waits for its workload to be named, and is not joined until then
 }
 
 // A work interval's port answers no routine: the kernel has none for it.
@@ -95,7 +112,7 @@ func (p *Process) joinWork(w *workInterval) int64 {
 			return -eINVAL
 		}
 		// Explicit CoreAudio joins require a time constraint (rtjoin.c).
-		if w.flags&workKind == workCoreAudio && !p.current.realtime() {
+		if w.flags&workKind == workCoreAudio && w.named&workloadRealtime == 0 && !p.current.realtime() {
 			return -eINVAL
 		}
 		w.joined = true
@@ -217,11 +234,39 @@ func sysWorkIntervalCtl(p *Process, a []uint64) int64 {
 		if arg == 0 || length < 32 || noPort {
 			return -eINVAL
 		}
-		if le.Uint64(p.read(arg, 32)[8:]) != 0 {
-			p.unimplemented("work_interval_ctl giving a work interval a workload by name", a)
+		asked := p.read(arg, 32)
+		var workload []byte
+		if at := le.Uint64(asked[8:]); at != 0 {
+			var errno int64
+			if workload, errno = p.textIn(at, 64); errno != 0 {
+				return errno
+			}
+		}
+		w := p.workIntervalOf(name)
+		if len(workload) == 0 || w == nil || w.flags&workJoinable == 0 || w.flags&workHasID == 0 {
+			return -eINVAL
+		}
+		if p.systemFile(workloadTable).File != nil {
+			p.unimplemented("work_interval_ctl giving a work interval a workload by name, where the release has a table of them", a)
 			return -eNOSYS
 		}
-		return -eINVAL
+		flags := le.Uint32(asked)
+		if le.Uint32(asked[4:])&workKind != w.flags&workKind {
+			return -eINVAL
+		}
+		switch {
+		case w.named != 0:
+			flags = w.named
+		case w.joined:
+			return -eINVAL
+		default:
+			w.named = workloadNamed | workloadRealtime | flags&workloadComplexity
+			w.waiting = false
+		}
+		if !p.writes(arg, slices.Concat(le32(flags, w.flags), make([]byte, 24))) {
+			return -eFAULT
+		}
+		return 0
 	case 6, 7, 8:
 		if id != 0 || arg != 0 || length != 0 {
 			p.unimplemented(fmt.Sprintf("work_interval_ctl operation %d, which the kernel's source does not have, asked with something", op), a)
