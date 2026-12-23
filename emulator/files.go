@@ -1164,6 +1164,43 @@ func (m mounted) leadsOut(rel string) (to string, last, ok bool) {
 	return "", false, false
 }
 
+// linkedFrom is, of a path of a mount with a base under it, the guest path that the first link
+// on the way to it leads to, if a directory on the way is a link. The two layers are one tree,
+// whose parts are known by where they are: the host, which follows a link in the layer it is
+// in, does not find what it leads to in the other. The steps up a link begins with are taken
+// here, from the directory it is in, which no link leads to; any after a name are left in the
+// path (see upward).
+func (m *mounted) linkedFrom(rel string) (string, bool) {
+	if !m.hasOverlay() {
+		return "", false
+	}
+	for end, r := range rel {
+		if r != '/' {
+			continue
+		}
+		fi, err := m.lstat(rel[:end])
+		if err != nil {
+			return "", false
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		text, err := m.readlink(rel[:end])
+		if err != nil {
+			return "", false
+		}
+		if !strings.HasPrefix(text, "/") {
+			dir := pathpkg.Join(m.guest, pathpkg.Dir(rel[:end]))
+			for text == ".." || strings.HasPrefix(text, "../") {
+				dir, text = pathpkg.Dir(dir), strings.TrimPrefix(text[2:], "/")
+			}
+			text = dir + "/" + text
+		}
+		return text + rel[end:], true
+	}
+	return "", false
+}
+
 // followed is what a path resolves to with a last link that leads out of its mount followed.
 func (p *Process) followed(t target, ok bool) (target, bool) {
 	return p.followedMode(t, ok, true)
@@ -1753,14 +1790,21 @@ func (p *Process) upward(path, from string) string {
 		top = canonical(from)
 	}
 	done := func(to string) string {
-		if p.walks == nil {
-			p.walks = map[string]walk{}
-		}
 		if p.walks[key] = (walk{to, top}); top != "" {
 			p.from(top) // what is looked for is looked for from the highest directory reached
 		}
 		return to
 	}
+	// What is walked again before its own walk is done leads to itself, by links.
+	loop := pathpkg.Clean(path) + "/\x00\x00"
+	if p.refusals == nil {
+		p.refusals = map[string]int64{}
+	}
+	p.refusals[p.mergedPath(canonical(loop))] = eLOOP
+	if p.walks == nil {
+		p.walks = map[string]walk{}
+	}
+	p.walks[key] = walk{to: loop}
 	parts := strings.Split(path, "/")
 	for i, c := range parts {
 		switch c {
@@ -1786,9 +1830,6 @@ func (p *Process) upward(path, from string) string {
 				// A name nothing has, so that what is refused is this path as it was given and
 				// not the file its steps would come to if they were only read.
 				whole := pathpkg.Clean(cur+"/"+strings.Join(parts[i:], "/")) + "/\x00"
-				if p.refusals == nil {
-					p.refusals = map[string]int64{}
-				}
 				p.refusals[p.mergedPath(canonical(whole))] = -errno
 				return done(whole)
 			}
@@ -1896,8 +1937,27 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 					return p.onTheWay(path), true
 				}
 			}
-			if to, last, ok := m.leadsOut(rel); ok {
+			if to, ok := p.mounts[i].linkedFrom(rel); ok {
 				if links >= 32 { // MAXSYMLINKS in Darwin <sys/param.h>
+					p.block(eLOOP)
+					return target{}, false
+				}
+				if goesUp(to) {
+					to = p.upward(to, "")
+				}
+				to = p.mergedPath(canonical(to))
+				if errno := p.refusals[to]; errno != 0 { // a step up in the link could not be taken
+					p.block(errno)
+					return target{path: to}, false
+				}
+				t, ok := p.lookupThrough(to, links+1, materialize)
+				if t.path == "" {
+					t.path = to
+				}
+				return t, ok
+			}
+			if to, last, ok := m.leadsOut(rel); ok {
+				if links >= 32 { // as above
 					p.block(eLOOP)
 					return target{}, false
 				}

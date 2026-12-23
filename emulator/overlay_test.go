@@ -451,3 +451,98 @@ func TestOverlayRefusedChmodExtended(t *testing.T) {
 		}
 	})
 }
+
+// TestOverlayMakeUnderBaseLink makes things under links that only the base has, as those of an
+// app's container to the home's own Library: what is missing past the link is ENOENT, by which
+// Foundation makes what is above it first, and only what is no directory is ENOTDIR.
+func TestOverlayMakeUnderBaseLink(t *testing.T) {
+	baseDir, upperDir := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(baseDir, "box", "Data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(baseDir, "Mail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"Mail": "../../Mail", "none": "../../none", "file": "../../file"} {
+		if err := os.Symlink(to, filepath.Join(baseDir, "box", "Data", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upperDir, Base: baseDir, Data: true}})
+	onMain(func() {
+		for _, c := range []struct {
+			name string
+			want int64
+		}{
+			{"box/Data/Mail/V10/MailData", -eNOENT},
+			{"box/Data/none/V10", -eNOENT},
+			{"box/Data/none/V10/MailData", -eNOENT},
+			{"box/Data/file/V10", -eNOTDIR},
+			{"file/V10", -eNOTDIR},
+			{"box/Data/Mail/V10", 0},
+			{"box/Data/Mail/V10/MailData", 0},
+		} {
+			if got := p.doMkdir("/Library/OverlayTest/"+c.name, 0o755); got != c.want {
+				t.Errorf("mkdir %s = %d, want %d", c.name, got, c.want)
+			}
+		}
+		if got := p.doOpen("/Library/OverlayTest/box/Data/Mail/V11/file", 0x201, 0o644); got != -eNOENT { // O_WRONLY | O_CREAT
+			t.Errorf("open of a file to make under what is missing = %d, want %d", got, -eNOENT)
+		}
+	})
+	if _, err := os.Stat(filepath.Join(upperDir, "Mail", "V10", "MailData")); err != nil {
+		t.Errorf("what was made past the link is not in the directory it leads to: %v", err)
+	}
+}
+
+// TestOverlayLinkSteps reads through links whose text has steps up: each is from what is there
+// before it, where that leads, and not from how the link is written.
+func TestOverlayLinkSteps(t *testing.T) {
+	baseDir, upperDir := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"real", "other/dir"} {
+		if err := os.MkdirAll(filepath.Join(baseDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"real/file", "other/real"} {
+		if err := os.WriteFile(filepath.Join(baseDir, file), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, to := range map[string]string{
+		"plain": "real", "missing": "nothing/../real", "deep": "other/dir", "around": "deep/../dir/../../real",
+		"astray": "deep/../real", "under": "real/file/../../real", "one": "two/x/../real", "two": "one/x/../real",
+	} {
+		if err := os.Symlink(to, filepath.Join(baseDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upperDir, Base: baseDir, Data: true}})
+	onMain(func() {
+		for _, c := range []struct {
+			name string
+			want int64 // of the call, refused as bsd answers it
+		}{
+			{"plain", 0}, {"around", 0},
+			{"missing", eNOENT},
+			{"astray", eNOTDIR}, // other/real, a file
+			{"under", eNOTDIR},
+			{"one", eLOOP},
+		} {
+			p.pathWalk.reset()
+			p.write(dataAddr, str("/Library/OverlayTest/"+c.name+"/file"))
+			r, carry, stopped := p.trap(number(t, "open"), dataAddr, 0, 0)
+			if stopped != "" || carry != (c.want != 0) || carry && int64(r) != c.want {
+				t.Errorf("open %s/file = %d, failed %v, stopped %q; want %d", c.name, r, carry, stopped, c.want)
+			}
+			if c.want == 0 && !carry {
+				if got := p.fds[r].(*hostFileFD).path; got != "/Library/OverlayTest/real/file" {
+					t.Errorf("open %s/file is of %s", c.name, got)
+				}
+			}
+		}
+	})
+}
