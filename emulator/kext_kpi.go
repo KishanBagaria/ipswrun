@@ -450,7 +450,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor3mapEj"}, kpiMDMap)
 	k.patchSymbol("__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj", kpiMDWithPhysicalAddress)
 	k.patchSymbol("_pmap_find_phys", kpiPmapFindPhys)
-	k.patchAny([]string{"__ZN18IOMemoryDescriptor12setOwnershipEP4taskij", "__ZN25IOGeneralMemoryDescriptor12setOwnershipEP4taskij"}, kpiReturnZero)
+	k.patchAny([]string{"__ZN18IOMemoryDescriptor12setOwnershipEP4taskij", "__ZN25IOGeneralMemoryDescriptor12setOwnershipEP4taskij"}, kpiMDSetOwnership)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor13getPageCountsEPyS0_S0_"}, kpiMDGetPageCounts)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDescriptorIDEv"}, kpiMDGetID)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDMAMapLengthEPy"}, kpiMDGetDMAMapLength)
@@ -524,6 +524,7 @@ func (k *kextHost) installKPITraps() error {
 	k.installCredKPIs()
 	k.patchAny([]string{"_task_reference", "_task_reference_external"}, kpiTaskReference)
 	k.patchAny([]string{"_task_deallocate", "_task_deallocate_external"}, kpiTaskDeallocate)
+	k.patchAny([]string{"_task_id_token_port_name_to_task", "_task_id_token_port_name_to_task_external"}, kpiTaskOfTokenPort)
 	k.patchAny([]string{"_copyin"}, kpiCopyin)
 	k.patchAny([]string{"_copyout"}, kpiCopyout)
 	k.patchAny([]string{"_vm_kernel_addrhide"}, kpiIdentityArg0)
@@ -3440,6 +3441,72 @@ func kpiTaskDeallocate(k *kextHost) {
 		}
 	}
 	k.setX(0, 0)
+}
+
+// kpiTaskOfTokenPort is task_id_token_port_name_to_task(name, &task): the task a token of a
+// task's identity stands for, by the current process's name for the token (see taskToken), with
+// a reference for the caller, as IOSurface asks whose memory a surface is to count as. A name of
+// nothing and one with no right to send are no token, as any other port is (xnu's
+// port_name_to_task_id_token). Nowhere to put the task is not looked at there, and the kernel
+// would fault.
+func kpiTaskOfTokenPort(k *kextHost) {
+	const kernNotFound = 56
+	var token taskToken
+	is := false
+	if p := k.currentProcess(); p != nil {
+		if r := p.names[uint32(k.x(0))]; r != nil && r.sends != 0 && r.port != nil && !r.port.dead {
+			token, is = r.port.object.(taskToken)
+		}
+	}
+	switch {
+	case !is:
+		k.setX(0, kernInvalidArg)
+	case token.of.exited:
+		k.setX(0, kernNotFound)
+	case k.x(1) == 0:
+		stopKind(StopUnimplemented, "kext task_id_token_port_name_to_task with nowhere to put the task\n%s", k.backtrace())
+	default:
+		task := k.taskFor(token.of)
+		k.taskRefs[task]++
+		k.write(k.x(1), le64(task))
+		k.setX(0, 0)
+	}
+}
+
+// kpiMDSetOwnership is IOMemoryDescriptor::setOwnership(task, ledger tag, flags), which asks
+// what mach_memory_entry_ownership does (tests/kernel/mach/surfaceowner.c). No task leaves the
+// owner as it is; the kernel's task is another than the caller's, with no entitlement to accept.
+// A kext that says it asks for itself (VM_LEDGER_FLAG_FROM_KERNEL) needs no entitlement of the
+// process it runs for.
+// limit(source-only): the flag VM_LEDGER_FLAG_FROM_KERNEL of IOMemoryDescriptor::setOwnership has it look at no entitlement
+// limit(source-only): memory given to the kernel's task by IOMemoryDescriptor::setOwnership needs the entitlement com.apple.private.memory.ownership_transfer
+// limit(diverge): memory a kext allocated (an IOSurface's) that is given to another task, or another ledger tag, is not counted as that task's: its memory ledgers stay as they were
+func kpiMDSetOwnership(k *kextHost) {
+	task, tag, flags := k.x(1), uint32(k.x(2)), uint32(k.x(3))
+	owner := k.procForTask(task)
+	if owner == nil && task != 0 && task != kextTaskAddr {
+		stopKind(StopUnimplemented, "kext IOMemoryDescriptor::setOwnership to %#x, which is no task\n%s", task, k.backtrace())
+	}
+	const fromKernel = 4
+	var allowed bool
+	switch p := k.currentProcess(); {
+	case p == nil || flags&fromKernel != 0:
+		allowed = true
+	case task == kextTaskAddr:
+		allowed = p.hasBoolEntitlement("com.apple.private.memory.ownership_transfer")
+	default:
+		allowed = p.mayGiveMemory(owner, tag, flags)
+	}
+	switch {
+	case flags&^(3|fromKernel) != 0:
+		k.setX(0, kernInvalidArg)
+	case !allowed:
+		k.setX(0, kernNoAccess)
+	case tag > ledgerNeural && tag != ^uint32(0):
+		k.setX(0, kernInvalidArg)
+	default:
+		k.setX(0, 0)
+	}
 }
 
 func kpiCurrentTask(k *kextHost) {

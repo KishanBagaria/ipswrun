@@ -152,6 +152,7 @@ inherit	tests/kernel/proc	macos,ios
 input	tests/kernel/io	macos,ios
 ipc	tests/kernel/mach	macos,ios
 iosurface	tests/kernel/mach	macos,ios
+surfaceowner	tests/kernel/mach	macos
 exceptions	tests/kernel/mach	macos
 jobs	tests/kernel/tty	macos,ios
 localdgreset	tests/kernel/sockets	macos,ios

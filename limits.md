@@ -217,6 +217,6 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 
 ## Verification gaps
 
-- **Remaining kext scope:** Untested `IOSurface` selectors beyond create/lock/share; full offline `AppleTV14,1`/visionOS/`Watch7,1` runs.
+- **Remaining kext scope:** Untested `IOSurface` selectors beyond create/lock/share/ownership; on iOS giving a surface's memory to another task (`IOSurfaceSetOwnershipIdentity`) stops the run; full offline `AppleTV14,1`/visionOS/`Watch7,1` runs.
 - **Timer-sensitive tests under host load:** `ualarm`, CPU limit and 0.3 s sleep tests can race.
 - **`os_log` output:** Without a data volume, system logging requires an explicit provider. On macOS 27.2.1, `log show` warns of partial or missing metadata.

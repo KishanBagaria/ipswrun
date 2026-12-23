@@ -2186,3 +2186,34 @@ func TestKextServicePortsHoldTheirObjects(t *testing.T) {
 		}
 	})
 }
+
+// What a kext may have a buffer's memory count as: as the process it runs for may, or, when it says
+// that it asks for itself (4), anything.
+func TestMDSetOwnership(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	onMain(func() {
+		k.caller = p
+		mine, other := k.taskFor(p), k.taskFor(&Process{m: p.m})
+		for _, c := range []struct{ task, tag, flags, want uint64 }{
+			{mine, 1, 0, 0},
+			{0, 1, 0, 0},
+			{mine, ledgerGraphics, 1, kernNoAccess},
+			{other, 1, 0, kernNoAccess},
+			{kextTaskAddr, 1, 0, kernNoAccess},
+			{mine, ledgerGraphics, 4, 0},
+			{other, ledgerGraphics, 4, 0},
+			{kextTaskAddr, ledgerGraphics, 5, 0},
+			{mine, ledgerNeural + 1, 4, kernInvalidArg},
+			{mine, 1, 8, kernInvalidArg},
+		} {
+			k.setX(1, c.task)
+			k.setX(2, c.tag)
+			k.setX(3, c.flags)
+			kpiMDSetOwnership(k)
+			if got := k.x(0); got != c.want {
+				t.Errorf("task %#x, tag %d, flags %d: %d, want %d", c.task, c.tag, c.flags, got, c.want)
+			}
+		}
+	})
+}

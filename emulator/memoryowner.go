@@ -135,15 +135,8 @@ func (p *Process) memoryOwnership(entry *span, body []byte) migReply {
 			owner = nil
 		}
 	}
-	if (owner != nil && owner != p || flags != 0 || tag == ledgerNetwork) && !p.hasBoolEntitlement("com.apple.private.memory.ownership_transfer") {
-		send, _ := p.targetEntitlements().get("com.apple.developer.memory.transfer-send")
-		var accept any
-		if owner != nil {
-			accept, _ = owner.targetEntitlements().get("com.apple.developer.memory.transfer-accept")
-		}
-		if id, ok := send.(string); !ok || accept != id {
-			return migCode(kernNoAccess)
-		}
+	if !p.mayGiveMemory(owner, tag, flags) {
+		return migCode(kernNoAccess)
 	}
 	o := entry.of.owner
 	if o == nil || o.task == nil || entry.off != 0 || entry.size != uint64(len(entry.of.data)) || tag == ledgerNone && !o.purgeable {
@@ -168,6 +161,21 @@ func (p *Process) memoryOwnership(entry *span, body []byte) migReply {
 		p.releaseSend(name)
 	}
 	return migCode(0)
+}
+
+// mayGiveMemory is whether a process may have memory counted as owner's (nil for whose it is),
+// with a tag and flags: its own, with no flag and any tag but the network's, or by entitlement.
+func (p *Process) mayGiveMemory(owner *Process, tag, flags uint32) bool {
+	if (owner == nil || owner == p) && flags == 0 && tag != ledgerNetwork || p.hasBoolEntitlement("com.apple.private.memory.ownership_transfer") {
+		return true
+	}
+	send, _ := p.targetEntitlements().get("com.apple.developer.memory.transfer-send")
+	var accept any
+	if owner != nil {
+		accept, _ = owner.targetEntitlements().get("com.apple.developer.memory.transfer-accept")
+	}
+	id, ok := send.(string)
+	return ok && accept == id
 }
 
 var ledgerNames = [ledgerNeural + 1][2]string{

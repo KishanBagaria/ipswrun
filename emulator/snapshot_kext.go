@@ -122,6 +122,8 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiMemMapGetPhysicalAddress":         kpiMemMapGetPhysicalAddress,
 	"kpiMemMapUnmap":                      kpiMemMapUnmap,
 	"kpiMemMapFree":                       kpiMemMapFree,
+	"kpiMDSetOwnership":                   kpiMDSetOwnership,
+	"kpiTaskOfTokenPort":                  kpiTaskOfTokenPort,
 	"kpiTaskReference":                    kpiTaskReference,
 	"kpiTaskDeallocate":                   kpiTaskDeallocate,
 	"kpiCurrentProc":                      kpiCurrentProc,

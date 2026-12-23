@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "the task's own token, tag 0, flags 0: 0, then written 7\nthe task's own token, tag 1, flags 0: 0, then written 7\nthe task's own token, tag 2, flags 0: 0x8, then written 7\nthe task's own token, tag 3, flags 0: 0, then written 7\nthe task's own token, tag 4, flags 0: 0, then written 7\nthe task's own token, tag 5, flags 0: 0, then written 7\nthe task's own token, tag 6, flags 0: 0x4, then written 7\nthe task's own token, tag 1, flags 1: 0x8, then written 7\nthe task's port, tag 1, flags 0: 0xe00002c2, then written 7\na port of the program's making, tag 1, flags 0: 0xe00002c2, then written 7\nno port, tag 1, flags 0: 0xe00002c2, then written 7\na name of nothing, tag 1, flags 0: 0xe00002c2, then written 7\na child's token: 0\nby it, tag 1, flags 0: 0x8, then written 7\nby it once the child has ended, tag 1, flags 0: 0xe00002c2, then written 7\n",
+  "version": "27.3.1"
+}

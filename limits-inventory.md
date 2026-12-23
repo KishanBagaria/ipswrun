@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 926 sites across 152 files |
-| Structured `// limit(...)` annotations | 486 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 928 sites across 152 files |
+| Structured `// limit(...)` annotations | 489 |
 | Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_ifnet.go`](emulator/kext_ifnet.go) | 8 | stopKind |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 39 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 41 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mbuf.go`](emulator/kext_mbuf.go) | 3 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
@@ -992,7 +992,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (39)</summary>
+<summary><code>emulator/kext_kpi.go</code> (41)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1017,11 +1017,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiIOKitMakeSendRight` | `stopKind` | kext iokit_make_send_right of a %s into a task that is no process's |
 | `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, %s) |
 | `kpiMDGetPhysicalSegment` | `stopKind` | kext a physical segment of memory that is not the kernel's (a program's, not mapped) |
+| `kpiMDSetOwnership` | `stopKind` | kext IOMemoryDescriptor::setOwnership to %#x, which is no task |
 | `kpiMachVMRegion` | `stopKind` | kext mach_vm_region of map %#x, flavor %d |
 | `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash: %s's code directory hash %q |
 | `kpiSemaphoreTimedWait` | `stopKind` | kext blocking semaphore_timedwait on %#x (count=%d, timeout=%#x) |
 | `kpiSemaphoreWaitInternal` | `stopKind` | kext semaphore_wait_internal with a semaphore to signal (%#x), a deadline (%#x), options (%#x) or a continuation (%#x) |
 | `kpiTaskHasEntitlement` | `stopKind` | kext IOTaskHasEntitlement: unreadable entitlements of |
+| `kpiTaskOfTokenPort` | `stopKind` | kext task_id_token_port_name_to_task with nowhere to put the task |
 | `kpiThreadCallLaterInternal` | `stopKind` | kext thread_call_func_delayed of %s: a function, not a thread call, to run later |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: NULL matching dictionary |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: OSDictionary::getCount not found |
@@ -2423,6 +2425,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | Direct registry property reads omit IOUserServiceProperties and task-specific compatibility fallbacks and do not apply MAC property filters. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | in one without, the calls a work loop's thread waits and is woken by are not found, and the host's stand-ins run a source's check in the calling thread. No iOS kernel tried has the sources' methods found either: a source is never run, and a command gate is not told its work loop, so its actions answer kIOReturnNotReady. |
+| `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | memory a kext allocated (an IOSurface's) that is given to another task, or another ledger tag, is not counted as that task's: its memory ledgers stay as they were |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
 | `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a search of every service (IOProviderClass IOService, as WindowServer's for HIDServiceSupport) starts no device's driver and finds only the drivers started so far, where a real Mac has started every device's driver at boot |
 | `diverge` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | the drivers of a real device's hardware (its interrupt controller, power manager and Secure Enclave among them) do not start, and a kext that waits for one waits as if it were still to come. |
@@ -2589,6 +2592,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have made a network interface or hold packet buffers is not snapshotted: neither is kept in a snapshot |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
+| `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | memory given to the kernel's task by IOMemoryDescriptor::setOwnership needs the entitlement com.apple.private.memory.ownership_transfer |
+| `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the flag VM_LEDGER_FLAG_FROM_KERNEL of IOMemoryDescriptor::setOwnership has it look at no entitlement |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
 | `source-only` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a node removed and made again while its first vnode is open or mounted on is as xnu's specfs has it (vfs_mountedon, vcount), and cannot be measured: a Mac refuses to detach or eject a disk while a node of it is open (Resource busy), so it never makes the node again beside an open one |

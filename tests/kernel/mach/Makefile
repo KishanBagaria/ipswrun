@@ -10,7 +10,7 @@ $(BIN)/networkstack $(BIN)/bootpolicy $(BIN)/registry $(BIN)/regroot: LIBS = -fr
 $(BIN)/power $(BIN)/powerset $(BIN)/displaypower $(BIN)/idlesleeprevert: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/driverlookup $(BIN)/resources $(BIN)/resourcesroot $(BIN)/resourcematch: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resourcesroot: resources.c
-$(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface
+$(BIN)/iosurface $(BIN)/surfaceowner: LIBS = -framework CoreFoundation -framework IOSurface
 $(BIN)/ipc: $(ROOT)/examples/xpc_request.h
 $(BIN)/ipc $(BIN)/machports: $(ROOT)/examples/darwin.h
 
