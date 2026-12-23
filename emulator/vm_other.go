@@ -10,6 +10,8 @@ import (
 
 type vmVCPU struct{}
 
+func vmProfiled() error { return nil }
+
 func vmSetup() error {
 	return errors.New("hardware virtualization is only supported on Apple Silicon macOS and arm64 Linux")
 }

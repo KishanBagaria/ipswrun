@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -167,6 +168,21 @@ func hvMust(r uintptr, what string) {
 	if int32(r) != 0 {
 		panic(stop{message: hvFormatErr(int32(r), what).Error()})
 	}
+}
+
+// vmProfiled fails while the process has a profiling timer, as pprof.StartCPUProfile sets: until it is
+// stopped, hv_vcpu_run neither enters the guest nor returns (macOS 27.3, also in a C program that does
+// nothing else, and with SIGPROF blocked).
+func vmProfiled() error {
+	const itimerProf = 2
+	var timer struct{ interval, value syscall.Timeval }
+	if _, _, errno := syscall.Syscall(syscall.SYS_GETITIMER, itimerProf, uintptr(unsafe.Pointer(&timer)), 0); errno != 0 {
+		return fmt.Errorf("getitimer: %w", errno)
+	}
+	if timer.interval != (syscall.Timeval{}) || timer.value != (syscall.Timeval{}) {
+		return errProfiled
+	}
+	return nil
 }
 
 func newVMHost() (vmHost, error) {

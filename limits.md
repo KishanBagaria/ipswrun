@@ -178,6 +178,7 @@ What [binary surveys](tests/survey/run.sh) of `/bin`, `/sbin`, `/usr/bin`, `/usr
 - **Exclaves.** `exclaves_ctl_trap` on `VirtualMac2,1` answers as the macOS 27.2.1 kernelcache and xnu's source say, unmeasured. A Mac with an M4 or M5, which may have exclaves, stops once `logd` starts.
 - **Linux arm64 `/dev/kvm`:** Unmeasured on non-Apple arm64 silicon (Graviton/Ampere/ARMv8.0–8.2 UNDEF fallbacks); Linux `/dev/null` and `/dev/zero` ignore `lseek` and return `EINVAL` for `ftruncate`/`fsync`.
 - **AMX coprocessor:** Hosts other than M1–M4 Macs emulate it in Go; non-M4 guests get M3 semantics (a superset of M1/M2).
+- **CPU profiles:** Hypervisor.framework runs no guest while the process has a profiling timer (`pprof.StartCPUProfile`), measured on macOS 27.3. A run started then fails; one going on stands still until the profile ends.
 - **Unicorn** is about 13× slower than Hypervisor.framework.
 - **Compressed image members & formats (`rangefs`, `dyldcache`):** Disk images in deflate-compressed ZIP members (macOS 13–14, iOS/tvOS 16–17, OTAs) cannot be read by HTTP range and require `--stream-compressed`. iOS 12–13 root directories cannot be read by range. `dyldcache` supports slide info v2, v3 and v5 only.
 - **Host terminal & output:** Only single-release interactive runs on a host TTY attach `/dev/ttys000`. Multi-release runs and auxiliary guests cap captured stdout/stderr at 64 MB.

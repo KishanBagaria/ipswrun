@@ -34,6 +34,9 @@ type kvmVCPU struct {
 	kicked  bool
 }
 
+// vmProfiled fails where a CPU profile of this process keeps guests from running, which KVM's does not.
+func vmProfiled() error { return nil }
+
 func newVMHost() (vmHost, error) {
 	var errBuf [256]C.char
 	kvmVM := C.ipswrun_kvm_vm_create(&errBuf[0], C.size_t(len(errBuf)))

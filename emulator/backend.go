@@ -51,9 +51,20 @@ func NativeBackend() Backend {
 	}
 }
 
+// errProfiled is why Hypervisor.framework cannot be used for now: see vmProfiled.
+var errProfiled = errors.New("Hypervisor.framework runs no guest while this process takes a CPU profile (pprof.StartCPUProfile): stop it first, or use the Unicorn backend")
+
+// nativeReady is why a run cannot start now on this host's hardware virtualization.
+func nativeReady() error {
+	if err := vmSetup(); err != nil {
+		return err
+	}
+	return vmProfiled()
+}
+
 // NativeAvailable reports whether this host's hardware-virtualization backend can create a VM.
 func NativeAvailable() bool {
-	return vmSetup() == nil
+	return nativeReady() == nil
 }
 
 // ResolveBackend turns a requested backend (including BackendAuto, honoring IPSWRUN_ENGINE when
@@ -73,6 +84,9 @@ func ResolveBackend(requested Backend) (Backend, error) {
 		return BackendUnicorn, nil
 	case BackendAuto:
 		if native := NativeBackend(); native != "" && vmSetup() == nil {
+			if err := vmProfiled(); err != nil {
+				return "", err // it passes, and is not to choose another CPU unsaid
+			}
 			return native, nil
 		}
 		return BackendUnicorn, nil
@@ -80,7 +94,7 @@ func ResolveBackend(requested Backend) (Backend, error) {
 		if NativeBackend() != BackendHypervisor {
 			return "", errors.New("hypervisor backend is only supported on Apple Silicon macOS")
 		}
-		if err := vmSetup(); err != nil {
+		if err := nativeReady(); err != nil {
 			return "", err
 		}
 		return BackendHypervisor, nil
