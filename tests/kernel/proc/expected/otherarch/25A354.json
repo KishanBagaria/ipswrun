@@ -2,6 +2,6 @@
   "build": "25A354",
   "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
   "exit_code": 0,
-  "output": "x86_64 alone                       posix_spawn 86, execve errno 86\nfat, of x86_64 alone               posix_spawn 86, execve errno 86\nppc64 alone                        posix_spawn 86, execve errno 86\n",
+  "output": "x86_64 alone                       posix_spawn 86, execve errno 86\nfat, of x86_64 alone               posix_spawn 86, execve errno 86\nppc64 alone                        posix_spawn 86, execve errno 86\nx86_64 library                     posix_spawn 8, execve errno 8\ni386                               posix_spawn 86, execve errno 86\ni386 library                       posix_spawn 8, execve errno 8\narm                                posix_spawn 86, execve errno 86\narm64_32                           posix_spawn 86, execve errno 86\nppc, big-endian                    posix_spawn 86, execve errno 86\nppc library, big-endian            posix_spawn 86, execve errno 86\nppc64, big-endian                  posix_spawn 86, execve errno 86\nfat, x86_64 and i386               posix_spawn 86, execve errno 86\nfat, x86_64 twice                  posix_spawn 88, execve errno 88\nfat, slices that overlap           posix_spawn 88, execve errno 88\nfat, arm64 past the end            posix_spawn 88, execve errno 88\nfat, arm64 that is i386            posix_spawn 86, execve errno 86\nfat, of none                       posix_spawn 86, execve errno 86\nfat, of more than a page has       posix_spawn 88, execve errno 88\n",
   "version": "26.0"
 }

@@ -508,6 +508,8 @@ sandboxops	tests/kernel/system	macos
 # appservice connects to a framework's XPC service of the type Application, which launchd starts for it alone.
 appservice	tests/kernel/system	macos
 appdefault	tests/kernel/system	macos,ios
+# intelservice connects to a framework's XPC service that has only Intel code.
+intelservice	tests/kernel/system	macos
 kqlater	tests/kernel/io	macos,ios
 kqclasses	tests/kernel/io	macos,ios
 wlsync	tests/kernel/io	macos,ios

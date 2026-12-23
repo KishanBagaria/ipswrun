@@ -3,6 +3,8 @@ package emulator
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/types"
 )
 
 // A process starts another with posix_spawn: a program of the build's, of the home or of a
@@ -25,6 +28,7 @@ const (
 	eCHILD        = 10
 	eNOEXEC       = 8
 	eBADARCH      = 86
+	eBADMACHO     = 88
 	waitNoHang    = 0x1
 	waitStopped   = 0x2  // WUNTRACED: of children that were stopped (see stops.go)
 	waitContinued = 0x10 // WCONTINUED: and of those that went on again
@@ -167,6 +171,9 @@ func (p *Process) program(path string, argv []string) ([]byte, string, []string,
 		argv = append(append(slices.Clone(words), path), argv[min(1, len(argv)):]...)
 		path = words[0]
 	}
+	if errno := refusedProgram(image); errno != 0 {
+		return nil, "", nil, -errno
+	}
 	if _, err := macho.NewFatFile(bytes.NewReader(image)); err != nil {
 		if _, err := machoHeaders(bytes.NewReader(image)); err != nil {
 			return nil, "", nil, -eNOEXEC
@@ -176,6 +183,75 @@ func (p *Process) program(path string, argv []string) ([]byte, string, []string,
 		return nil, "", nil, -eBADARCH
 	}
 	return image, p.absolute(path), argv, 0
+}
+
+// errOtherProcessor is of a program that has code for other processors alone.
+var errOtherProcessor = errors.New("a Mach-O of another processor's, with no arm64 slice")
+
+// refusedProgram is why the kernel does not run a Mach-O, by its headers, or 0: ENOEXEC of one
+// that is no program, EBADARCH of one of another processor's or byte order, and of a fat one,
+// EBADMACHO if its slices are twice of one processor, overlap or are not all in the file, and
+// EBADARCH if none is arm64's. In this order, as the kernel's source has it (exec_mach_imgact,
+// exec_fat_imgact) and as measured in a virtual machine without Rosetta on macOS 27.3
+// (tests/kernel/proc/otherarch.c).
+func refusedProgram(image []byte) int64 {
+	const (
+		header32, swapped32, swapped64 = 0xFEEDFACE, 0xCEFAEDFE, 0xCFFAEDFE
+		executable, fatHeader, fatArch = 2, 8, 20
+	)
+	// The kernel reads a page, with zeros after a shorter file's end.
+	page := make([]byte, pageSize)
+	copy(page, image)
+	thin := func(head []byte) int64 {
+		switch le.Uint32(head) {
+		case swapped32, swapped64:
+			return eBADARCH
+		case header32, machHeader64:
+			if le.Uint32(head[12:]) != executable {
+				return eNOEXEC
+			}
+			if types.CPU(le.Uint32(head[4:])) != cpuARM64 {
+				return eBADARCH
+			}
+		}
+		return 0
+	}
+	if be := binary.BigEndian; be.Uint32(page) == 0xCAFEBABE {
+		count := uint64(be.Uint32(page[4:]))
+		if count > (pageSize-fatHeader)/fatArch {
+			return eBADMACHO
+		}
+		type slice struct {
+			cpu, subtype uint32
+			start, end   uint64
+		}
+		var slices []slice
+		arm := -1
+		for i := range count {
+			a := page[fatHeader+i*fatArch:]
+			s := slice{be.Uint32(a), be.Uint32(a[4:]), uint64(be.Uint32(a[8:])), 0}
+			s.end = s.start + uint64(be.Uint32(a[12:]))
+			if s.start < fatHeader+count*fatArch || s.end > uint64(len(image)) {
+				return eBADMACHO
+			}
+			for _, o := range slices {
+				if s.cpu == o.cpu && s.subtype == o.subtype || s.start < o.end && o.start < s.end {
+					return eBADMACHO
+				}
+			}
+			if types.CPU(s.cpu) == cpuARM64 && arm < 0 {
+				arm = int(i)
+			}
+			slices = append(slices, s)
+		}
+		if arm < 0 {
+			return eBADARCH
+		}
+		head := make([]byte, 32)
+		copy(head, image[slices[arm].start:slices[arm].end])
+		return thin(head)
+	}
+	return thin(page)
 }
 
 const scriptLineBytes = 512

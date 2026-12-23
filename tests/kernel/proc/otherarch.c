@@ -1,6 +1,9 @@
 // A program of another processor's alone is not run: a Mach-O of x86_64's, thin or as the only
 // slice of a fat file, is EBADARCH to posix_spawn and to execve on a Mac with no Rosetta, and
-// a thin one of a processor nothing translates too. The files are made here, of headers alone.
+// a thin one of a processor nothing translates too, a 32-bit one and one of the other byte order.
+// One that is no program is ENOEXEC, and a fat file whose slices are not all in it, overlap or
+// are twice of one processor EBADMACHO, whatever they are of. The files are made here, of
+// headers alone.
 // It prints the same on a Mac without Rosetta as under ipswrun.
 #include <errno.h>
 #include <fcntl.h>
@@ -17,6 +20,16 @@ extern char **environ;
 static void put32(unsigned char *at, uint32_t v, int big) {
 	for (int i = 0; i < 4; i++)
 		at[i] = v >> 8 * (big ? 3 - i : i);
+}
+
+static void header(unsigned char *at, uint32_t magic, uint32_t cpu, uint32_t type, int big) {
+	put32(at, magic, big), put32(at + 4, cpu, big), put32(at + 8, 3, big), put32(at + 12, type, big);
+}
+
+// slice is a fat file's nth, of a page from an offset.
+static void slice(unsigned char *fat, int n, uint32_t cpu, uint32_t offset) {
+	unsigned char *at = fat + 8 + 20 * n;
+	put32(at, cpu, 1), put32(at + 4, 3, 1), put32(at + 8, offset, 1), put32(at + 12, 4096, 1), put32(at + 16, 12, 1);
 }
 
 static void try(const char *what, const unsigned char *bytes, size_t size) {
@@ -67,5 +80,27 @@ int main(void) {
 	try("fat, of x86_64 alone", fat, sizeof fat);
 	put32(thin + 4, ppc64, 0), put32(thin + 8, 0, 0);
 	try("ppc64 alone", thin, sizeof thin);
+
+	const uint32_t i386 = 7, arm = 12, ppc = 18, arm64 = 0x0100000c, arm64_32 = 0x0200000c;
+	const uint32_t bits32 = 0xfeedface, bits64 = 0xfeedfacf;
+	header(thin, bits64, x86_64, 6, 0), try("x86_64 library", thin, sizeof thin);
+	header(thin, bits32, i386, 2, 0), try("i386", thin, sizeof thin);
+	header(thin, bits32, i386, 6, 0), try("i386 library", thin, sizeof thin);
+	header(thin, bits32, arm, 2, 0), try("arm", thin, sizeof thin);
+	header(thin, bits32, arm64_32, 2, 0), try("arm64_32", thin, sizeof thin);
+	header(thin, bits32, ppc, 2, 1), try("ppc, big-endian", thin, sizeof thin);
+	header(thin, bits32, ppc, 6, 1), try("ppc library, big-endian", thin, sizeof thin);
+	header(thin, bits64, ppc64, 2, 1), try("ppc64, big-endian", thin, sizeof thin);
+
+	static unsigned char two[12288];
+	put32(two, 0xcafebabe, 1), put32(two + 4, 2, 1);
+	header(two + 4096, bits64, x86_64, 2, 0), header(two + 8192, bits32, i386, 2, 0);
+	slice(two, 0, x86_64, 4096), slice(two, 1, i386, 8192), try("fat, x86_64 and i386", two, sizeof two);
+	slice(two, 1, x86_64, 8192), try("fat, x86_64 twice", two, sizeof two);
+	slice(two, 1, arm64, 4096 + 2048), try("fat, slices that overlap", two, sizeof two);
+	slice(two, 1, arm64, 1 << 20), try("fat, arm64 past the end", two, sizeof two);
+	slice(two, 1, arm64, 8192), try("fat, arm64 that is i386", two, sizeof two);
+	put32(two + 4, 0, 1), try("fat, of none", two, sizeof two);
+	put32(two + 4, 5000, 1), try("fat, of more than a page has", two, sizeof two);
 	return 0;
 }

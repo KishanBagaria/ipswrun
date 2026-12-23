@@ -199,7 +199,7 @@ iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS
 
 | App | Observed failure or required service |
 | --- | --- |
-| FaceTime, Phone | No window: they wait without end for `com.apple.audio.audiohald`, which `desktop.services` leaves out. With it, `com.apple.server.bluetooth.general.xpc` (without which `coreaudiod` spins), `com.apple.systemkeychain` and the account agents, FaceTime says only that there is no internet connection; Phone was not tried with all of them. `com.apple.audio.AudioComponentRegistrar` stops the run: it starts a service that has only Intel code. |
+| FaceTime, Phone | No window: they wait without end for `com.apple.audio.audiohald`, which `desktop.services` leaves out. With it, `com.apple.server.bluetooth.general.xpc` (without which `coreaudiod` spins), `com.apple.systemkeychain` and the account agents, FaceTime says only that there is no internet connection; Phone was not tried with all of them. |
 | Music, TV | "An unknown error occurred" (−9405 of Music), with `coreaudiod`, `fairplayd` and `fpsd` too. |
 | News | No window, and it does not quit when asked. Cause not found. |
 | Activity Monitor | The CPU load under the list says "NaN". Cause not looked for. |

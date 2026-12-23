@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 49 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 921 sites across 151 files |
-| Structured `// limit(...)` annotations | 480 |
+| Structured `// limit(...)` annotations | 481 |
 | Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2528,6 +2528,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's own count of every task's logical writes, and the I/O telemetry it raises past a limit, are not kept; a kext's writes for the kernel's task are not counted |
 | `divergence` | [`emulator/kextdaemon.go`](emulator/kextdaemon.go) | kext_request's Get Kexts in Collection is answered by the kernel's own record, which has __kernel__ and the codeless kexts and dexts kernelmanagerd loaded and not the kernelcache's own kexts (236 of a Mac's 261 on macOS 27.2), which the host loads without OSKext |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names: those that start as they are loaded start at the login, and the rest on a message, which before the login too finds them in the user's domain |
+| `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | launchd throws away once more what was sent within a millisecond or so of the first time, before its job is inactive; here that waits, as what is sent later does |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | launchd also gives the logged-in user's context a right to send to the exception port of its domain ("exception"), which launchctl sets on the program it starts; launchd keeps no such port here, and the program has none. |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |

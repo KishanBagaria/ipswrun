@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -128,6 +129,7 @@ type service struct {
 	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
 	quiet    bool     // its plist says it is not launching: a message to it never starts the job (see onDemand)
+	failing  string   // the job launchd could not start for it, whose first message is yet to be thrown away (see armFailing)
 }
 
 // registerName is bootstrap_register of a name by an agent of a user's or by a program launchd
@@ -2498,11 +2500,74 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 		if p.exited {
 			return
 		}
-		if _, err := m.start(*g); err != nil {
+		if _, err := m.start(*g); errors.Is(err, errOtherProcessor) {
+			m.serviceNotSpawned(p, g)
+		} else if err != nil {
 			stopf("starting %s for the service %s: %v", g.Executable, name, err)
 		}
 	})
 	return p.appServices[name+g.instance]
+}
+
+// serviceNotSpawned is an Application service bundle of p's whose program is another processor's
+// alone (AudioToolbox's CarbonComponentScannerXPC, Intel's), which posix_spawn refuses
+// (EBADARCH) on a Mac without Rosetta: at the first message, launchd throws away what was sent
+// to it, so that the client is told its connection is interrupted, says its job ended EX_CONFIG,
+// and does not start it again. The service stays, and what is sent to it from then on waits
+// without end. As measured in a virtual machine (macOS 27.3, tests/kernel/system/intelservice.c).
+//
+// limit(divergence): launchd throws away once more what was sent within a millisecond or so of the first time, before its job is inactive; here that waits, as what is sent later does
+func (m *Machine) serviceNotSpawned(p *Process, g *Guest) {
+	p.note("  launchd cannot start %s: Bad CPU type in executable (EX_CONFIG)", g.Executable)
+	var services []*service
+	sent := false
+	for _, provided := range g.Services {
+		s := p.appServices[provided+g.instance]
+		if s == nil {
+			continue
+		}
+		if s.port == nil {
+			s.port = m.newServicePort()
+		}
+		sent = sent || len(s.port.queue) != 0
+		services = append(services, s)
+	}
+	for _, s := range services {
+		if sent {
+			s.port.throwAway()
+			continue
+		}
+		s.failing = g.Executable + g.instance
+		m.armFailing(p, s)
+	}
+}
+
+// armFailing has the first message to a service whose job launchd cannot start thrown away, once
+// for all the services of the job (see serviceNotSpawned).
+func (m *Machine) armFailing(p *Process, s *service) {
+	q := s.port
+	q.onPost = func() {
+		job := s.failing
+		for _, other := range p.appServices {
+			if other.failing == job {
+				other.failing, other.port.onPost = "", nil
+			}
+		}
+		m.deferred = append(m.deferred, q.throwAway)
+	}
+}
+
+// throwAway discards every message that waits at a port.
+func (q *port) throwAway() {
+	for len(q.queue) != 0 {
+		lost := q.queue[0]
+		q.queue = q.queue[1:]
+		q.taken(lost)
+		if lost.moved {
+			release(q)
+		}
+		discard(lost)
+	}
 }
 
 // ownBundle is whether a name is of a service bundle of a process's own domain: one it has

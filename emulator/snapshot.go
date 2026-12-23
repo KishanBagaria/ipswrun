@@ -889,6 +889,7 @@ type snapService struct {
 	Active     bool
 	Hidden     bool
 	Quiet      bool
+	Failing    string
 }
 
 type snapEventJob struct {
@@ -3445,7 +3446,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		sp.AppServices = make(map[string]snapService, len(p.appServices))
 		for name, sv := range p.appServices {
 			if sv != nil {
-				sp.AppServices[name] = snapService{ProviderID: e.procID(sv.provider), PortID: e.portID(sv.port), Active: sv.active}
+				sp.AppServices[name] = snapService{ProviderID: e.procID(sv.provider), PortID: e.portID(sv.port), Active: sv.active, Failing: sv.failing}
 			}
 		}
 	}
@@ -6660,7 +6661,11 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	if len(ps.AppServices) > 0 {
 		p.appServices = make(map[string]*service, len(ps.AppServices))
 		for name, sv := range ps.AppServices {
-			p.appServices[name] = &service{provider: d.proc(sv.ProviderID), port: d.port(sv.PortID), active: sv.Active}
+			s := &service{provider: d.proc(sv.ProviderID), port: d.port(sv.PortID), active: sv.Active, failing: sv.Failing}
+			if s.failing != "" {
+				d.m.armFailing(p, s)
+			}
+			p.appServices[name] = s
 		}
 	}
 	for _, ae := range ps.AIO {

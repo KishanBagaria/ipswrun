@@ -798,6 +798,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			return nil, err
 		}
 	}
+	if refusedProgram(image) == eBADARCH {
+		return nil, fmt.Errorf("guest executable: %w", errOtherProcessor)
+	}
 	path := GuestExe
 	if g.Image != nil {
 		path = canonical(g.Executable)
