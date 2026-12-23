@@ -26,10 +26,11 @@ import (
 type avpPCIeLayout struct {
 	ecam, ecamSize, mem32, mem32Size uint64
 	auxDevice, diskDevice, hidDevice int
+	soundDevice                      int
 }
 
 var avpPCIeAt = map[string]avpPCIeLayout{
-	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8, diskDevice: 7, hidDevice: 0x12},
+	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8, diskDevice: 7, hidDevice: 0x12, soundDevice: 0xb},
 }
 
 // The host bridge's identity (measured: pci106b,1a05, class 060000, revision 0, no
@@ -46,6 +47,7 @@ type pcieHost struct {
 	disk   *virtioBlock            // the machine's disk, where the run was given one
 	hid    *virtioHID              // its keyboard and trackpad (avp_hid.go)
 	net    *virtioNet              // its network card (avp_net.go), where the run has --network
+	sound  *virtioSound            // its sound device (avp_sound.go)
 }
 
 func newPCIeHost(k *kextHost, layout avpPCIeLayout) *pcieHost {
@@ -364,7 +366,7 @@ func (g *avpGIC) message(addr uint64, data uint32) {
 // The virtio-pci transport of a modern virtio device (Virtualization's VirtioDevice): in BAR0,
 // the common configuration at 0, the ISR at 0x1000, the notifications at 0x4000 (4 bytes a
 // queue) and the device's configuration at 0x8000; MSI-X with a vector a queue and one for
-// the configuration, the table at BAR2's 0 and the pending bits at 0x20.
+// the configuration, the table at BAR2's 0 and the pending bits after it.
 const (
 	virtioCommonLen    = 0x38
 	virtioISROff       = 0x1000
@@ -406,11 +408,13 @@ type virtioPCI struct {
 	blk                         *virtioBlock
 	hid                         *virtioHID
 	net                         *virtioNet
+	sound                       *virtioSound
 }
 
 // newVirtioPCI makes the function a virtio device of that type (the PCI IDs 0x1af4 and
-// 0x40 + type, which the device may override), with these features and device configuration.
-func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint32, nq int, barSize uint64) *virtioPCI {
+// 0x40 + type, which the device may override), with that many queues, and capabilities of its own
+// after the transport's.
+func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint32, nq int, barSize uint64, own ...[]byte) *virtioPCI {
 	f := h.newPCIFunction(name, device, 0x1af4, 0x1040+typ, 1, class)
 	f.set16(0x2c, 0x1af4)
 	f.set16(0x2e, 0x40+typ)
@@ -444,10 +448,30 @@ func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint3
 		f.set32(int(c.at)+12, c.size)
 		copy(f.cfg[c.at+16:], c.extra)
 	}
+	at := 0x84
+	for _, c := range own {
+		copy(f.cfg[at:], c)
+		next := (at + len(c) + 3) &^ 3
+		f.cfg[at+1] = byte(next)
+		at = next
+	}
 	f.addBAR(0, barMem64, barSize, v)
-	v.msix = f.addMSIX(0x84, nq+1, 2, 0x20)
-	f.addBAR(2, barMem32, 0x40, pciMSIXBar{v.msix})
+	// The pending bits follow the table, and the BAR is the power of two that holds both, 64
+	// bytes or more (as measured of devices with three and five vectors, macOS 27.3).
+	pba := 16 * uint64(nq+1)
+	bar := uint64(0x40)
+	for bar < pba+8 {
+		bar *= 2
+	}
+	v.msix = f.addMSIX(uint64(at), nq+1, 2, pba)
+	f.addBAR(2, barMem32, bar, pciMSIXBar{v.msix})
 	return v
+}
+
+// setConfig gives the device its configuration, whose length its capability says.
+func (v *virtioPCI) setConfig(config []byte) {
+	v.config = config
+	v.f.set32(0x74+12, uint32(len(config)))
 }
 
 func (v *virtioPCI) stop(format string, args ...any) {
@@ -672,6 +696,9 @@ func (v *virtioPCI) setStatus(s uint8) {
 		if v.net != nil {
 			v.net.fill()
 		}
+		if v.sound != nil {
+			v.sound.reset()
+		}
 		return
 	case s&virtioFeaturesOK != 0 && v.status&virtioFeaturesOK == 0:
 		if v.driverFeatures&^v.deviceFeatures != 0 || v.driverFeatures&virtioFeatVersion1 == 0 {
@@ -835,6 +862,10 @@ func (v *virtioPCI) notify(qi int) {
 	}
 	if v.net != nil {
 		v.net.notified(qi)
+		return
+	}
+	if v.sound != nil {
+		v.sound.notified(qi)
 		return
 	}
 	old := q.usedIdx
@@ -1100,6 +1131,7 @@ func (k *kextHost) attachPCIe(model string, store *utilStore) {
 		h.disk = h.newDisk(path)
 	}
 	h.hid = h.newHIDBridge()
+	h.sound = h.newSoundDevice()
 	if k.m.cfg.Network {
 		// The VM's network card, of the address kept with the machine's identity, or one made
 		// up for the run, as Virtualization makes one for a configuration that names none.

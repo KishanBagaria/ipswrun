@@ -80,6 +80,14 @@ type virtioSnap struct {
 	Role                           uint32
 	HIDAttached                    bool     // the keyboard and trackpad's: its services were attached
 	HIDPending                     [][]byte // and its events that wait for the driver's buffers
+	SoundStreams                   []soundStreamSnap
+}
+
+// soundStreamSnap is a stream of the sound device's: its state, the bytes of its period and of a second.
+type soundStreamSnap struct {
+	State  int
+	Period uint32
+	Second uint64
 }
 
 type pciFunctionSnap struct {
@@ -124,6 +132,14 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 		// limit(snapshot): a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was
 		return nil, fmt.Errorf("cannot snapshot a machine that was given a disk")
 	}
+	if k.pcie != nil && k.pcie.sound != nil {
+		for _, st := range k.pcie.sound.streams {
+			if st.state == soundRunning || len(st.queue) != 0 {
+				// limit(snapshot): a machine that plays or records sound is not snapshotted while it does
+				return nil, fmt.Errorf("cannot snapshot a machine while its sound device has buffers or runs")
+			}
+		}
+	}
 	s.StoreSize, s.StoreFile = store.size, store.file != nil
 	zero := make([]byte, snapStoreChunkSize)
 	for off := uint64(0); off < store.size; off += snapStoreChunkSize {
@@ -164,6 +180,11 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 					}
 					if v.hid != nil {
 						fs.Virtio.HIDAttached, fs.Virtio.HIDPending = v.hid.attached, slices.Clone(v.hid.pending)
+					}
+					if v.sound != nil {
+						for _, st := range v.sound.streams {
+							fs.Virtio.SoundStreams = append(fs.Virtio.SoundStreams, soundStreamSnap{st.state, st.period, st.second})
+						}
 					}
 				}
 			}
@@ -277,6 +298,14 @@ func (k *kextHost) restoreAVP(s *avpSnap) error {
 				}
 				if v.hid != nil {
 					v.hid.attached, v.hid.pending = vs.HIDAttached, slices.Clone(vs.HIDPending)
+				}
+				if v.sound != nil {
+					if len(vs.SoundStreams) != soundStreams {
+						return fmt.Errorf("the snapshot's %s is not the bus's", f.name)
+					}
+					for j, st := range vs.SoundStreams {
+						v.sound.streams[j] = soundStream{state: st.State, period: st.Period, second: st.Second}
+					}
 				}
 			}
 			if f.msix != nil {

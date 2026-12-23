@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 49 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 921 sites across 151 files |
-| Structured `// limit(...)` annotations | 481 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 152 files |
+| Structured `// limit(...)` annotations | 483 |
 | Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -80,6 +80,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | 9 | stopKind |
+| [`emulator/avp_sound.go`](emulator/avp_sound.go) | 4 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bpf.go`](emulator/bpf.go) | 9 | stopKind, unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
@@ -427,6 +428,18 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `pl031.read` | `stopKind` | read |
 | `pl031.write` | `stopKind` | write |
 | `pl031.write` | `stopKind` | write |
+
+</details>
+
+<details>
+<summary><code>emulator/avp_sound.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `virtioSound.answer` | `stopKind` | stream %d is given parameters again while it has buffers, which was not measured |
+| `virtioSound.buffer` | `stopKind` | a buffer of %d bytes for a stream whose period is %d |
+| `virtioSound.buffer` | `stopKind` | a buffer of %d bytes the driver wrote and %d the device may write |
+| `virtioSound.request` | `stopKind` | a request of %d bytes with room for an answer of %d |
 
 </details>
 
@@ -2567,6 +2580,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
+| `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that plays or records sound is not snapshotted while it does |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a snapshot of a virtual Mac whose kernel's drivers had started is not restored with --network, as it has no network card |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
@@ -2597,6 +2611,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | a barrier, which the disk's driver sends where a Mac's virtual disk says it has them (IOStorageFeatures Barrier, measured on macOS 27.2), is carried out as a flush, which keeps it in order with the requests before it; what Virtualization does with one was not measured. |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | a VirtualMac2,1's tree here has an ARM,pl031 node, which a virtual Mac's (macOS 27.2, made by tart) does not; whether Virtualization leaves it in for some configuration was not found |
 | `unmeasured` | [`emulator/avp_rtc.go`](emulator/avp_rtc.go) | what the virtual platform's clock's control register reads, zero here, was not found in the host, which keeps what it was given at its start and takes no write, nor read of a virtual Mac |
+| `unmeasured` | [`emulator/avp_sound.go`](emulator/avp_sound.go) | a buffer larger than the stream's period, one with no room for its status, and a request with none for its answer stop the run: what Virtualization's sound device does with one was not measured |
 | `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | a bpf node's inode and times are not measured; it has those of any device node here |
 | `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | the driver is not told of promiscuous mode (SIOCSIFFLAGS), nor the routing sockets |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |

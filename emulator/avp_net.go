@@ -59,7 +59,7 @@ func (h *pcieHost) newNetworkCard(mac []byte) *virtioNet {
 	v.deviceFeatures = virtioNetFeatMAC | virtioNetFeatStatus | virtioNetFeatMTU | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
 	n := &virtioNet{v: v, mac: mac}
 	v.net = n
-	v.config = make([]byte, virtioNetConfigLen)
+	v.setConfig(make([]byte, virtioNetConfigLen))
 	n.fill()
 	return n
 }

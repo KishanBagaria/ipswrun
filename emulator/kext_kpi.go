@@ -4553,6 +4553,9 @@ func (k *kextHost) nextTimer() (next time.Time) {
 	for _, w := range k.quietWaits {
 		next = earlier(next, w.deadline)
 	}
+	if k.pcie != nil && k.pcie.sound != nil {
+		next = earlier(next, k.pcie.sound.nextTimer())
+	}
 	return next
 }
 
@@ -4578,6 +4581,9 @@ func (k *kextHost) runTimers(now time.Time) time.Time {
 		k.caller = nil
 		k.call(tc.fn, tc.param0, tc.param1)
 		k.caller = prev
+	}
+	if k.pcie != nil && k.pcie.sound != nil {
+		k.pcie.sound.run(now)
 	}
 	k.endTimedWaits(now)
 	if k.callDepth == 0 {
