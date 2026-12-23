@@ -46,6 +46,67 @@ func TestJobLoadedDomains(t *testing.T) {
 	}
 }
 
+// What launchd answers a signal for a job of the caller's session, and what was not measured.
+func TestJobKill(t *testing.T) {
+	const instance = "9E790677-AE35-462C-8A32-6BC25182A075"
+	id := fmt.Sprintf(" %x", parseUUID(instance))
+	agents := map[string]*Job{}
+	for _, label := range []string{"runs", "idle", "ended", "many", "background"} {
+		agents[label] = &Job{Label: label, Agent: true}
+	}
+	agents["background"].Session = "Background"
+	client := &Process{}
+	m := &Machine{procs: []*Process{
+		{plist: agents["runs"]},
+		{plist: agents["ended"], exited: true},
+		{plist: agents["many"], appInstance: id},
+		{plist: agents["background"]},
+		{plist: &Job{Label: "client's", Agent: true, plist: &launchdJob{xpcService: true, application: true}}, appClient: client},
+		{plist: &Job{Label: "app", Agent: true, plist: &launchdJob{submitted: &xpcDictionary{}}}},
+	}}
+	m.cfg.jobsByLabel = func(label string, bundles bool) (*Job, *Job, error) {
+		if label == "daemon" {
+			return &Job{}, nil, nil
+		}
+		return nil, agents[label], nil
+	}
+	const stops = -1
+	aqua := &Process{uid: 501, initialDomain: bootstrapUser}
+	for _, c := range []struct {
+		who   string
+		p     *Process
+		label string
+		want  int64
+	}{
+		{"a user", aqua, "runs", ePERM},
+		{"a user", aqua, "idle", eSRCH},
+		{"a user", aqua, "ended", eSRCH},
+		{"a user", aqua, "many", eSRCH},
+		{"a user", aqua, "many." + instance, ePERM},
+		{"a user", aqua, "many." + strings.ToLower(instance), 113},
+		{"a user", aqua, "idle." + instance, 113},
+		{"a user", aqua, "background", 113},
+		{"a user", aqua, "daemon", 113},
+		{"a user", aqua, "client's", 113},
+		{"a user", aqua, "none", 113},
+		{"a user", aqua, "app", stops},
+		{"an agent in Background", &Process{uid: 501, initialDomain: bootstrapUser, plist: agents["background"]}, "background", ePERM},
+		{"an agent in Background", &Process{uid: 501, initialDomain: bootstrapUser, plist: agents["background"]}, "runs", 113},
+		{"root in the session", &Process{initialDomain: bootstrapUser}, "none", 113},
+		{"root in the session", &Process{initialDomain: bootstrapUser}, "runs", stops},
+		{"a daemon", &Process{initialDomain: bootstrapSystem}, "none", stops},
+		{"another user", &Process{uid: 55, initialDomain: bootstrapUser, domain: &userDomain{}}, "none", stops},
+	} {
+		got, known := m.jobKill(c.p, c.label)
+		if !known {
+			got = stops
+		}
+		if got != c.want {
+			t.Errorf("%s, of %s: %d, want %d", c.who, c.label, got, c.want)
+		}
+	}
+}
+
 func TestJobLoadedBetweenLegacyStarts(t *testing.T) {
 	p := &Process{initialDomain: bootstrapUser}
 	job := &Process{exited: true, plist: &Job{Label: "submitted", Agent: true, legacy: true}}

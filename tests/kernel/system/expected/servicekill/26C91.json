@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "a service once it runs: 1\nagain, signal 9: 1\nagain, signal 15: 1\nagain, signal 0: 22\nagain, signal 32: 22\nagain, signal -1: 22\nno name, signal 9: 22\nno name in another process's domain, signal 9: 1\nin another process's domain, signal 9: 1\nin another process's domain, signal 0: 1\nin the user's domain, signal 9: 113\nonce it has ended: 3\na bundle not started, signal 9: 3\nno such bundle, signal 9: 113\nno such bundle, signal 0: 22\nan instance not started, signal 9: 113\nan instance once it runs: 1\nits bundle, with no instance, signal 9: 3\nonce it has ended: 3\nand two seconds later, signal 9: 3\nan agent that runs: 1\nagain, signal 0: 22\nan agent that does not run, signal 28: 3\nan agent of the Background session, signal 28: 113\na daemon, signal 28: 113\n",
+  "version": "27.3.1"
+}

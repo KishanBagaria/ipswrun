@@ -100,6 +100,7 @@ const (
 	routineJobInstance       = 1010 // in no source; an instance of such a job (OSLaunchdJob createInstance:properties:)
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
 	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
+	routineServiceKill       = 812  // a signal for a service of the process's own domain (xpc_connection_kill), as WebKit asks for one that does not answer
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 	routineUserSession       = 839  // a user's domain made in a session, as cmio.registerassistantservice asks for its assistants' user in Background
 
@@ -725,6 +726,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case routine == routineSetBootstrap && request.uint("type") == 7 && request.uint("handle") == 0:
 		bare = true
 		reply.set("error", int64(113)) // as measured of a user's process asking in its own user's domain
+	case routine == routineServiceKill && (request.uint("type") == 5 || request.uint("type") == 7 && request.uint("handle") == 0):
+		err, known := p.serviceKill(request)
+		if !known {
+			p.unimplemented(fmt.Sprintf("launchd 812 (a signal for a service) with %v: only the build's own agents were measured, asked of from a user's session on a Mac", request), nil)
+			return false
+		}
+		bare = true
+		reply.set("error", err)
 	case routine == routineStartedWith && request.values["self"] == true && (request.uint("type") == 5 && request.uint("handle") == uint64(p.pid) || request.uint("type") == 7 && request.uint("handle") == 0) && len(request.keys) == 3:
 		// xpc_copy_bootstrap(): what a service was started with. As measured natively (macOS
 		// 27.2) of an app's own XPC service, asking as libxpc does (its pid's domain) and of
@@ -2590,6 +2599,82 @@ func (m *Machine) ownBundle(p *Process, name string) bool {
 		stopf("looking for the service bundle %s of %s: %v", name, p.path, err)
 	}
 	return g != nil
+}
+
+// serviceKill is what launchd answers a process that has a signal sent to a service
+// (xpc_connection_kill, routine 812) of its own domain or, of type 7, to a job of the domain it is
+// in: always an error here, as they are Apple's, and a Mac lets nobody have launchd signal one
+// that runs, not Safari its own GPU process either (1). Another process's domain is refused to
+// root too, before the signal is looked at, though root is told of a missing name first. As measured (macOS 27.3 and 27.3.1,
+// tests/kernel/system/servicekill.c). An instance is named by its UUID after the bundle's name.
+// known is false for what was not measured.
+// limit(unmeasured): what launchd answers a signal for a service of the process's own domain (routine 812, type 5) was measured on a Mac, and is taken to be the same on an iPhone
+func (p *Process) serviceKill(request *xpcDictionary) (err int64, known bool) {
+	name := request.string("name")
+	sig, _ := request.values["signal"].(int64)
+	switch {
+	case request.uint("type") == 5 && request.uint("handle") != uint64(p.pid) && (p.uid != 0 || name != ""):
+		return ePERM, true
+	case name == "" || sig < 1 || sig >= numSignals:
+		return eINVAL, true
+	case request.uint("type") != 5:
+		return p.m.jobKill(p, name)
+	}
+	key := name
+	if at := len(name) - 37; at > 0 && name[at] == '.' {
+		if id := parseUUID(name[at+1:]); id != nil {
+			key = fmt.Sprintf("%s %x", name[:at], id)
+		}
+	}
+	s := p.appServices[key]
+	if s != nil && s.provider != nil && !s.provider.exited {
+		return ePERM, true
+	}
+	if s != nil || p.m.ownBundle(p, name) {
+		return eSRCH, true
+	}
+	return 113, true
+}
+
+// jobKill is serviceKill of a job by its label in the session the process is in (see jobLoaded):
+// one of the build's agents that runs may not be signalled, one that does not is no process, and a
+// label the session has no job of, a daemon's or an agent's of another session, is not found. An
+// instance (see instanceService) is a job of its own, <label>.<UUID> in capitals: while one runs
+// the agent itself still does not. As measured from the Aqua session (macOS 27.3.1, the instance of
+// com.apple.neagent) and from the Background one (27.3), and root there of what is not found.
+func (m *Machine) jobKill(p *Process, label string) (err int64, known bool) {
+	if p.domain != nil || !p.inUserDomain() || p.cache != nil && p.cache.Platform.Embedded() ||
+		m.legacyIdle[jobKey(label, true)] != nil || m.legacyProcess(label, true) != nil {
+		return 0, false
+	}
+	job, err := label, int64(eSRCH) // the label of the agent it is of
+	for _, proc := range m.procs {
+		j := proc.plist
+		if j == nil || j.legacy || !j.Agent || j.domain != nil {
+			continue
+		}
+		name := j.Label
+		if id, bad := hex.DecodeString(strings.TrimPrefix(proc.appInstance, " ")); bad == nil && len(id) == 16 {
+			name += "." + uuidText(id)
+		}
+		switch {
+		case name != label:
+		case j.plist != nil && (j.plist.submitted != nil || j.plist.ext != nil):
+			return 0, false // not the build's own job
+		case proc.appClient != nil: // of its client's domain
+		case !proc.exited:
+			job, err = j.Label, ePERM
+		case proc.appInstance != "":
+			return 0, false
+		}
+	}
+	switch {
+	case !m.jobLoaded(p, 7, job):
+		return 113, true
+	case p.uid == 0:
+		return 0, false
+	}
+	return err, true
 }
 
 // namesInstance is whether a lookup's flags say that the UUID it carries names an instance, which

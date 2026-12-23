@@ -478,6 +478,7 @@ notifyactivation	tests/kernel/system	ios	--on-demand com.apple.gamepolicyd -- --
 serviceport	tests/kernel/system	macos,ios	--service com.example.ipswrun.serviceport
 servicecheckin	tests/kernel/system	macos
 servicebootstrap	tests/kernel/system	macos
+servicekill	tests/kernel/system	macos	--on-demand com.apple.pasteboard.1
 grafts	tests/kernel/files	macos
 cryptexes	tests/kernel/files	macos
 rootpolicy	tests/kernel/mach	macos	--root
