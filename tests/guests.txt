@@ -307,6 +307,8 @@ procctl	tests/kernel/proc	macos,ios
 procinfo	tests/kernel/proc	macos
 procs	tests/kernel/proc	macos,ios
 pidinfoperm	tests/kernel/proc	macos,ios	--root
+# kernelproc asks what the kernel's own process is, as bluetoothd does.
+kernelproc	tests/kernel/proc	macos	--root
 # procwatch has its child become /bin/sleep, which an iPhone does not have.
 procwatch	tests/kernel/proc	macos
 # profiles asks for a profile a Mac's kernel has by name, which is no iPhone's.

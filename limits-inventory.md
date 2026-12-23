@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 49 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 152 files |
-| Structured `// limit(...)` annotations | 483 |
+| Structured `// limit(...)` annotations | 484 |
 | Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2624,6 +2624,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.securelevel on iOS is 0 from xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | root without the entitlement is refused a set as the source has it; measured only of a user. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | the kernel's process is said to have started when the machine did, to the microsecond; a real one starts a fraction of a second before |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | the privilege of asking of anyone's is taken to be that of the entitlement com.apple.private.kernel.global-proc-info (PRIV_GLOBAL_PROC_INFO, which a policy grants); a probe with it is killed on a Mac with SIP on |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | vfs.generic.apfs.rosp is 2 on every macOS release, measured on 27.3 only |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |

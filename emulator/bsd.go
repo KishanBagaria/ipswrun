@@ -3323,6 +3323,14 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 		p.write(buf, le32(0)) // PLATFORM_UNKNOWN for kernel_task, measured on macOS 27.2.1
 		return 4
 	}
+	if pid == 0 && (flavor == pidBSDInfo || flavor == pidBSDInfoUnique) {
+		info := p.m.kernelInfo()
+		if flavor == pidBSDInfoUnique {
+			info = append(info, make([]byte, 56)...)
+		}
+		p.write(buf, info)
+		return int64(len(info))
+	}
 	// Where the kernel's program is, it has none (ESRCH, as measured); nothing else of it is answered.
 	if pid == 0 && flavor != pidPathInfo {
 		p.unimplemented(fmt.Sprintf("proc_pidinfo of the kernel, flavor %d", flavor), a)
@@ -3501,6 +3509,20 @@ func (r procRecord) bsdInfo() []byte {
 	info = append(append(info, fixed(r.name, 16)...), fixed(r.name, 32)...)
 	info = append(info, le32(uint32(r.files), r.group, 0, noTerminal, 0, uint32(int32(r.nice)))...)
 	return append(info, le64(uint64(r.started.Unix()), uint64(r.started.Nanosecond()/1000))...)
+}
+
+// kernelInfo is the kernel's own struct proc_bsdinfo: process 0, root's, running, the leader of a
+// session, with no files and no terminal, as measured in a virtual machine on macOS 27.3
+// (tests/kernel/proc/kernelproc.c).
+//
+// limit(unmeasured): the kernel's process is said to have started when the machine did, to the microsecond; a real one starts a fraction of a second before
+func (m *Machine) kernelInfo() []byte {
+	const system, leader, running = 1, 0x20, 2 // PROC_FLAG_SYSTEM, PROC_FLAG_SLEADER, SRUN
+	info := append(le32(system|leader|procInfoLP64, running), make([]byte, 40)...)
+	info = append(append(info, fixed("kernel_task", 16)...), fixed("kernel_task", 32)...)
+	info = append(info, le32(0, 0, 0, noTerminal, 0, 0)...)
+	boot := m.clock.bootTime()
+	return append(info, le64(uint64(boot.Unix()), uint64(boot.Nanosecond()/1000))...)
 }
 
 // listDynKqueues answers PROC_PIDLISTDYNKQUEUES (flavor 27), returning the count of active
