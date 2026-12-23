@@ -619,6 +619,18 @@ func (k *kextHost) functionsReferencing(kern *macho.File, str uint64, most int) 
 	return fns
 }
 
+// namedAt is whether the function that addr is in, of kern's or a kext's, makes the address of the
+// C string s, as functionsNaming finds them.
+func (k *kextHost) namedAt(kern *macho.File, addr uint64, s string) bool {
+	fns := k.functionsNaming(kern, s, 8)
+	for at := addr &^ 3; len(fns) > 0 && at+2048*4 >= addr && k.mapped[at/pageSize] != 0; at -= 4 {
+		if k.u32(at) == 0xD503237F { // pacibsp: the function's start
+			return slices.Contains(fns, at)
+		}
+	}
+	return false
+}
+
 // catalogPlatformExperts puts in the kernel's catalogue what OSKext sends it of the
 // kernelcache's personalities at boot for the platform expert's device: those the kernel
 // itself matches to the root nub (IOService::passiveMatch), with the bundle each is of, which

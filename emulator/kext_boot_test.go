@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/types"
+
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
@@ -254,4 +257,27 @@ func TestVirtualChipName(t *testing.T) {
 			t.Errorf("on %q: %q, want %q", host, got, want)
 		}
 	}
+}
+
+// Only the function that names a string is said to, at any of its instructions: a kext that asks
+// for the ECID in one function and panics in the next has not panicked for want of it.
+func TestNamedAt(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		at := k.mallocZero(2 * pageSize)
+		page := (at + 0xFFF) &^ 0xFFF
+		k.write(page, le32(0xD503237F, 0x90000000, 0x91000000|0x808<<10, 0xD65F03C0)) // adrp x0; add x0, x0, #0x808
+		k.write(page+16, le32(0xD503237F, 0xD503201F, 0xD65F03C0))
+		sub := withCStrings(&macho.File{}, "chip-id", "unique-chip-id")
+		sub.Sections[0].Addr = page + 0x800
+		sub.Sections = append(sub.Sections, &types.Section{SectionHeader: types.SectionHeader{Name: "__text", Seg: "__TEXT_EXEC", Addr: page, Size: 28}})
+		for off, want := range map[uint64]bool{0: true, 12: true, 16: false, 24: false} {
+			if got := k.namedAt(sub, page+off, "unique-chip-id"); got != want {
+				t.Errorf("at +%#x: %v, want %v", off, got, want)
+			}
+		}
+		if k.namedAt(sub, page+12, "chip-id") {
+			t.Error("the function names chip-id, which only ends the string it names")
+		}
+	})
 }

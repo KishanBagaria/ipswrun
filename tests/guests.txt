@@ -471,7 +471,7 @@ watchpaths	tests/kernel/system	ios	--root --on-demand com.apple.bookdatastored -
 queuedirectory	tests/kernel/system	macos,ios	--on-demand com.apple.nsurlsessiond -- --guest-only
 startcalendar	tests/kernel/system	macos,ios	--fast-clock --timeout 90100 --root --on-demand com.apple.usbctelemetryd -- --guest-only
 startinterval	tests/kernel/system	macos,ios	--fast-clock --timeout 86460 --root --on-demand com.apple.corecaptured -- --guest-only
-runatload	tests/kernel/system	macos	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted --mount /private/var/db/com.apple.xpc.launchd=tests/kernel/system/overrides --on-demand com.apple.Kerberos.kdc -- --guest-only DumpPanic distnoted mediaremoted kdc
+runatload	tests/kernel/system	macos	--identity --on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted --mount /private/var/db/com.apple.xpc.launchd=tests/kernel/system/overrides --on-demand com.apple.Kerberos.kdc -- --guest-only DumpPanic distnoted mediaremoted kdc
 runatload	tests/kernel/system	ios	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted -- --guest-only DumpPanic distnoted mediaremoted
 notifyactivation	tests/kernel/system	macos	--on-demand com.apple.gamepolicyd --on-demand com.apple.GamePolicyAgent -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd com.apple.gamepolicy.agent.launch GamePolicyAgent
 notifyactivation	tests/kernel/system	ios	--on-demand com.apple.gamepolicyd -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd

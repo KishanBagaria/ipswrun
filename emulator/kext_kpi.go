@@ -4859,7 +4859,31 @@ func kpiPanic(k *kextHost) {
 			}
 		}
 	}
+	// The call itself, not what follows it: panic does not return, so what follows can be the start
+	// of the next function.
+	if id := k.wantsECID(k.lr() - 4); id != "" {
+		stopf("%s needs the device's own identity to start, and panics without its ECID (/chosen's unique-chip-id), which no restore image has: run with --identity, which makes one up (kext panic(%q)%s)\n%s",
+			id, msg, said, k.backtrace())
+	}
 	stopf("kext panic(%q)%s at %s\n%s", msg, said, k.describeAddr(k.trapPC), k.backtrace())
+}
+
+// wantsECID is the bundle that addr is in the code of, when the machine has no ECID and the
+// function at addr is one that asks for it by its property's name, or "". AppleMobileFileIntegrity
+// makes the device's UDID of it as it starts, and panics where there is none.
+func (k *kextHost) wantsECID(addr uint64) string {
+	if c := &k.m.cfg; c.Identity != nil || c.Cache != nil && c.Cache.Platform.Embedded() {
+		return "" // bootValues gave one
+	}
+	id := k.bundleAt(addr)
+	if id == "" {
+		return ""
+	}
+	sub, err := k.kcFile.GetFileSetFileByName(id)
+	if err != nil || !k.namedAt(sub, addr, "unique-chip-id") {
+		return ""
+	}
+	return id
 }
 
 // ---- kextDriver / kextUserClient adapters for emulator/iokit.go ----
