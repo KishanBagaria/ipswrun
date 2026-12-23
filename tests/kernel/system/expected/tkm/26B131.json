@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "room 0 result 4 count 0 positive 0\nroom 7 result 4 count 7 positive 0\nroom 8 result 0 count 8 positive 1\nroom 9 result 0 count 8 positive 1\nledger v1 1 v2 1\ngrew 1 whole pages 1 released 1 agree 1\n",
-  "version": "27.2.1"
-}

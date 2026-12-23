@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "nonblock 0 linger 20 close 0 waited 1 all 1 partial 0 end 0\nnonblock 1 linger 20 close 0 waited 0 all 1 partial 0 end 0\nnonblock 0 linger 0 close 0 waited 0 all 0 partial 1 end -54\ndrain close 0 waited 1 early 1 all 1 end 0\nshutdown 2 result 0 early 54 ready 1 delayed 0 late 0 queued 1 write -32\nshutdown 0 result 0 early 0 ready 1 delayed 1 late 54 queued 1 write -32\n",
+  "version": "27.3.1"
+}

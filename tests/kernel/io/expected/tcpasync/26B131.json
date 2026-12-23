@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "mode 1\nlisten 0\nconnect 1 code 0 pid zero uid zero status 23\nqueued write 0\naccepted owner 1 async 0\naccept 0\nmode 2\nlisten 0\nconnect 0\nqueued write 0\naccepted owner 0 async 1\naccept 0\nmode 4\nlisten 0\nconnect 1\nqueued write 1 code 0 pid zero uid zero status 23\naccepted owner 0 async 0\naccept 0\nlistener close 0\nwrite and drain 1 code 0 pid zero uid zero status 23\nreply and read 1 code 0 pid zero uid zero status 23\nshutdown and eof 0\nclose pair 0\nmode 3\nlisten 0\nconnect 1 code 0 pid zero uid zero status 23\nqueued write 0\naccepted owner 1 async 1\naccept 0\nlistener close 1 code 0 pid self uid self status 23\nwrite and drain 1 code 0 pid zero uid zero status 23\nreply and read 1 code 0 pid zero uid zero status 23\nshutdown and eof 1 code 0 pid zero uid zero status 23\nclose pair 1\n",
-  "version": "27.2.1"
-}

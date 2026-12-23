@@ -1,7 +1,7 @@
 """Compare a native mapping with a guest mapping across a host write.
 
 From the repo root:
-    python3 tests/kernel/memory/maphost.py ./ipswrun 27.2.1
+    python3 tests/kernel/memory/maphost.py ./ipswrun 27.3.1
     python3 tests/kernel/memory/maphost.py ./ipswrun --device iPhone15,2 27.2.1
 """
 from pathlib import Path

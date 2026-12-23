@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "started with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=\nstarted without: nothing of it; 3 erased after the path, and then ptr_munge=\nbecome with the flag: MallocNanoZone=1 at 2, after 1 erased; then 2 erased, and then ptr_munge=\nbecome without: nothing of it; 3 erased after the path, and then ptr_munge=\n",
+  "version": "27.3.1"
+}

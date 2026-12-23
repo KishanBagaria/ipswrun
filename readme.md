@@ -13,7 +13,7 @@ go build -o ipswrun ./cmd/ipswrun
 codesign --force --sign - --entitlements hypervisor.entitlements ipswrun
 make -C examples bin/guest
 
-./ipswrun 11.0.1,27.2.1 examples/bin/guest
+./ipswrun 11.0.1,27.3.1 examples/bin/guest
 ```
 
 Signing with [`hypervisor.entitlements`](hypervisor.entitlements) enables native execution via Apple's Hypervisor.framework (without downloading `libunicorn`); an unsigned binary falls back to Unicorn automatically.
@@ -25,8 +25,8 @@ The same executable, [`examples/guest.c`](examples/guest.c), reports the system 
 macOS 11.0.1 (20B29)
 loaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking
 sqlite 3.32.3: 1 row(s) in /Users/emu/guest.sqlite
-==> macOS 27.2.1 (26B131)
-macOS 27.2.1 (26B131)
+==> macOS 27.3.1 (26C91)
+macOS 27.3.1 (26C91)
 loaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking
 sqlite 3.54.0: 1 row(s) in /Users/emu/guest.sqlite
 ```
@@ -87,7 +87,7 @@ The first argument chooses the releases, of macOS or iOS as the `--device` runs:
 | `15.0..15.6.1` or `24A335..24G90` | every release between the two inclusive, oldest first (also works with `latest` or beta builds) |
 | `https://…/UniversalMac_15.3_24D60_Restore.ipsw` | the restore image at that URL |
 | `/path/to/UniversalMac_Restore.ipsw` | a local restore image on disk |
-| `11,15.2,27.2.1` | several of the above |
+| `11,15.2,27.3.1` | several of the above |
 
 Releases are built in for macOS ([`macos.tsv`](releases/macos.tsv)), iOS ([`ios.tsv`](releases/ios.tsv)), tvOS ([`tvos.tsv`](releases/tvos.tsv)), visionOS ([`visionos.tsv`](releases/visionos.tsv)) and watchOS ([`watchos.tsv`](releases/watchos.tsv)), resolving with nothing looked up. Newer or older releases come from Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)) or [ipsw.me](https://ipsw.me) (followed only to https URLs on Apple's hosts, and verified against the build). A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14, iOS/tvOS 16 and 17, and OTAs are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
 
@@ -130,7 +130,7 @@ What the guest gets:
 Other guests can be started beside the first to provide Mach services to it, each a process of its own: `--agent` as the same user, `--daemon` as root. [`examples/client.c`](examples/client.c) uses an XPC service and a plain Mach port of [`examples/server.c`](examples/server.c):
 
 ```sh
-./ipswrun --agent com.example.ipswrun.echo,com.example.ipswrun.reverse=examples/bin/server 27.2.1 examples/bin/client
+./ipswrun --agent com.example.ipswrun.echo,com.example.ipswrun.reverse=examples/bin/server 27.3.1 examples/bin/client
 ```
 
 ```
@@ -217,11 +217,11 @@ A guest or daemon that crashes is shown with what its libraries had left for the
 
 ## What is tested
 
-- **Cross-release guest matrix ([`tests/matrix.sh`](tests/matrix.sh)):** Runs the guests in [`examples`](examples) and [`tests/kernel`](tests/kernel) (listed in [`tests/guests.txt`](tests/guests.txt)) across macOS 11.0.1–27.2.1 and iOS 14.0–27.2.1 (`--device=iPhone11,2` and `iPhone15,2`) and diffs against [`examples/expected`](examples/expected) — covering frameworks, SQLite, Foundation, ObjC/Swift runtimes, CommonCrypto/`SecKey`, threads/libdispatch/Swift concurrency, files/locks/xattrs/ACLs/fsevents, Mach/XPC/CFRunLoop, launchd daemons, IOKit/kexts, pipes/PTYs/sockets/kqueue, processes, and signals. `adi` is macOS-only (on iOS the only `adid` is FairPlay's).
-- **Command parity suite ([`tests/commands/run.sh`](tests/commands/run.sh)):** Runs the shell/CLI command lists on macOS 27.2.1 and diffs each against recorded Mac output, tracking known differences in [`tests/commands/known.tsv`](tests/commands/known.tsv).
+- **Cross-release guest matrix ([`tests/matrix.sh`](tests/matrix.sh)):** Runs the guests in [`examples`](examples) and [`tests/kernel`](tests/kernel) (listed in [`tests/guests.txt`](tests/guests.txt)) across macOS 11.0.1–27.3.1 and iOS 14.0–27.2.1 (`--device=iPhone11,2` and `iPhone15,2`) and diffs against [`examples/expected`](examples/expected) — covering frameworks, SQLite, Foundation, ObjC/Swift runtimes, CommonCrypto/`SecKey`, threads/libdispatch/Swift concurrency, files/locks/xattrs/ACLs/fsevents, Mach/XPC/CFRunLoop, launchd daemons, IOKit/kexts, pipes/PTYs/sockets/kqueue, processes, and signals. `adi` is macOS-only (on iOS the only `adid` is FairPlay's).
+- **Command parity suite ([`tests/commands/run.sh`](tests/commands/run.sh)):** Runs the shell/CLI command lists on macOS 27.3.1 and diffs each against recorded Mac output, tracking known differences in [`tests/commands/known.tsv`](tests/commands/known.tsv).
 - **Survey probes ([`tests/survey/run.sh`](tests/survey/run.sh)):** Reproducible `--missing` surveys across Apple frameworks, `/System/Library/LaunchDaemons`, and system binaries.
 - **Host and guest comparisons.** [Check launchd registrations](tests/survey/checkin.py) against a Mac’s login session, [edit a mapped file](tests/kernel/memory/maphost.py) from the host, or [attach a volume to a restored guest](tests/survey/mountwatch.sh) and verify the waiting agent’s event.
-- **Desktop login ([`tests/gui/desktop.sh`](tests/gui/desktop.sh)):** From nothing, makes a data volume for macOS 27.2.1 on `VirtualMac2,1`, a user with Apple's `sysadminctl`, logs them in by themselves, and fails unless the desktop is drawn (wallpaper, menu bar, Dock); the screenshot is left in its output folder: `tests/gui/desktop.sh <ipswrun> <cache> <out>`.
+- **Desktop login ([`tests/gui/desktop.sh`](tests/gui/desktop.sh)):** From nothing, makes a data volume for macOS 27.3.1 on `VirtualMac2,1`, a user with Apple's `sysadminctl`, logs them in by themselves, and fails unless the desktop is drawn (wallpaper, menu bar, Dock); the screenshot is left in its output folder: `tests/gui/desktop.sh <ipswrun> <cache> <out>`.
 - **Go unit & integration tests ([`tests/test-hypervisor.sh`](tests/test-hypervisor.sh)):** Exercises `rangefs`, `dyldcache`, `emulator` (syscalls, Mach/MIG, multi-core, AMX, networking/ICMP, real kext execution), and `cmd/limitsgen` (inventory freshness and doc link/count checks).
 - **tvOS, visionOS and watchOS:** One release each is run with `guest` and `foundation` (`AppleTV5,3` 18.6, `RealityDevice14,1` 27.2.1, `Watch7,1` `--stream-compressed` 26.0, a 4.4 GB download / 18 GB unpacked). Nothing else holds them to a device's output: the kernel answers what it answers on iOS.
 

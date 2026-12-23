@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "com.apple.iokit.matching check-in 1 result 0 fields 1 limit 6 senders 1\ncom.apple.iokit.matching check-in 2 result 37\ncom.apple.iokit.matching check-in 3 result 0 fields 1 limit 6 senders 1 same 1 queued 1\ncom.example.ipswrun.undeclared check-in 1 result 0 fields 1 limit 6 senders 1\ncom.example.ipswrun.undeclared check-in 2 result 37\ncom.example.ipswrun.undeclared check-in 3 result 0 fields 1 limit 6 senders 1 same 1 queued 1\n",
+  "version": "27.3.1"
+}

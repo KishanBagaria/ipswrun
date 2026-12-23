@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "offset 2 error 0 bytes 3 position 2\noffset 5 error 0 bytes 0 position 5\noffset 7 error 0 bytes 0 position 7\noffset 0 error 0 bytes 5 position 0\nfile async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 0/1/0\ndirectory async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 0/1/0\nimage async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 0/1/0\nnull async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 19/0/0\nzero async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 19/0/0\nrandom async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 19/0/0\nurandom async 0/40 nonblock 0/44 null 14/44 clear 0/4 blocking 0/0 cloexec 0/1/0 inherit 0/0 available 19/0/0\nsymlink async 25/40 nonblock 25/44 null 14/44 clear 25/4 blocking 25/0 cloexec 0/1/0 inherit 0/0 available 25/0/0\n",
-  "version": "27.2.1"
-}

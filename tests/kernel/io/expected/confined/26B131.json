@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "fileport held -35 released 0\nrights queued -35 received -35 closed 0\nunaccepted queued -35 listener closed 0\nlock before none/1 after none/1 self/1 merged self/3\nfile initial 0/0 set -9 duplicate -35 alone 0 clear -1\nfile setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1\nfile dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0\nfile fileport -22 send -22\npipe initial 0/0 set -9 duplicate -35 alone 0 clear -1\npipe setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1\npipe dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0\npipe fileport -22 send -22\nqueue initial 3/1 set 0 duplicate 0 alone 0 clear -1\nqueue setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1\nqueue dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0\nqueue fileport -22 send -22\nparent file pipe queue marked plain 0/1 0/1 0/1 2/0 0/0\nfork file pipe queue marked plain -9/-9 -9/-9 -9/-9 -9/-9 0/0\nspawn file pipe queue marked plain -9/-9 -9/-9 -9/-9 -9/-9 0/0\nexec file pipe queue marked plain -9/-9 -9/-9 -9/-9 2/0 0/0\n",
-  "version": "27.2.1"
-}

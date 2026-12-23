@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "directory: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok errno-6 errno-6 errno-6 errno-6 errno-22 errno-22\nsystem directory: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok errno-6 errno-6 errno-6 errno-6 errno-22 errno-22\nsystem file: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok ok ok errno-6 errno-6 errno-22 errno-22\n",
+  "version": "27.3.1"
+}

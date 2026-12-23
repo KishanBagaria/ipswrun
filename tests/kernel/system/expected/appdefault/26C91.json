@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "before Foundation is loaded, bootstrap_look_up: 1102\nbefore Foundation is loaded, a connection: Connection invalid\nafter, bootstrap_look_up: 1102\nafter, a connection: Connection interrupted\n",
+  "version": "27.3.1"
+}

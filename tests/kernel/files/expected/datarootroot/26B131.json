@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "Users: listed as stat says; the same as /Users\nLibrary: listed as stat says; the same as /Library\nprivate: listed as stat says; the same as /private\nusr: mode 40755, owner 0:0, flags 0x88000\nSystem: mode 40755, owner 0:0, flags 0x80000\nSystem/Library: mode 40755, owner 0:0, flags 0x80000\nSystem holds: Library\nSystem/Volumes: No such file or directory\nopen: done\nmkdirat: done\n  stat: mode 40700, owner 0:0, device the root's\n  listed: as stat says\n  stat as /<name>: No such file or directory\nmkdirat again: File exists\nmkdir as /<name>: Read-only file system\nmkdir as nobody: Permission denied\nmkdir in System as nobody: Operation not permitted\nrmdir: done\n  stat: No such file or directory\n",
-  "version": "27.2.1"
-}

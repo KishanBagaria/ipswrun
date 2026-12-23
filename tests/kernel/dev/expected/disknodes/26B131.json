@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "/dev/null: open to write 3, write 1\n/dev/disk0: block 640, owner 0, group 5, device 1,0, I/O size 2048, changed when modified 1, read since 1, born 0\n/dev/rdisk0: character 640, owner 0, group 5, device 1,0, I/O size 65536, changed when modified 1, read since 1, born 0\n/dev/disk0: open to read 3\n  FIODTYPE 0, 2\n  DKIOCGETBLOCKSIZE 0, 512\n  DKIOCGETBLOCKCOUNT 0, some 1\n  DKIOCSETBLOCKSIZE -1 (Operation not permitted)\n  lseek to the end 0\n  flock 0, 0\n  write -1 (Bad file descriptor)\n/dev/rdisk0: open to read 3\n  FIODTYPE 0, 2\n  DKIOCGETBLOCKSIZE 0, 512\n  DKIOCGETBLOCKCOUNT 0, some 1\n  DKIOCSETBLOCKSIZE -1 (Operation not permitted)\n  lseek to the end 0\n  flock 0, 0\n  pread of a block 512\n  pread of a block, not at one -1 (Invalid argument)\n  pread of part of a block -1 (Invalid argument)\n  pread past the end 0\n  read 512, lseek 512\n  write -1 (Bad file descriptor)\nas a user of the group staff alone:\n/dev/rdisk0: open to read -1 (Permission denied)\n/dev/disk0: open to read -1 (Permission denied)\n/dev/rdisk0: open to read and write at once -1 (Invalid argument)\n/dev/rdisk0/: open to read -1 (Not a directory)\n/dev/rdisk0: open as a directory -1 (Not a directory)\n/dev/rdisk0: open to make it -1 (File exists)\n/dev/rdisk0: open to make it as a directory -1 (Invalid argument)\n",
-  "version": "27.2.1"
-}

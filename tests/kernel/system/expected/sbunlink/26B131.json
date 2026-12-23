@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "a link to /: 1 1 0 0\n/: 1 1 1 1\n/Volumes: 0 0 0 0\n/nonexistent: 1 1 1 1\n/tmp: 0 1 1 1\n/private/tmp: 0 0 0 0\n/Library: 1 1 1 1\n/System: 1 1 1 1\n/private/var/db: 1 1 1 1\n/Volumes/../Volumes: 0 1 0 1\n/Volumes/: 0 1 0 1\n",
-  "version": "27.2.1"
-}

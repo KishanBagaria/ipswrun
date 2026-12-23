@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "fork 24 room 25 after close 25 expanded 64\nfork 25 room 50 after close 50 expanded 64\nfork 49 room 50 after close 50 expanded 64\nfork 50 room 100 after close 100 expanded 128\nfork 99 room 100 after close 100 expanded 128\nfork 100 room 150 after close 150 expanded 256\nfork 149 room 150 after close 150 expanded 256\nfork 150 room 200 after close 200 expanded 256\nfork 199 room 200 after close 200 expanded 256\nfork 200 room 250 after close 250 expanded 256\nparent room 256\nspawn room 150 open 1\nspawn cloexec room 150 open 0\nspawn dup2 room 256 open 1\nexec cloexec room 150 open 0\n",
+  "version": "27.3.1"
+}

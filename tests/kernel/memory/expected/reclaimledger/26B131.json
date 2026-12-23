@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "initial 0\nbefore accounting 0\nsampled 16384\nrepeat 16384\nearly accounting 16384\npartial flush 16384\nempty 16384\n",
-  "version": "27.2.1"
-}

@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "empty -35 first 99 7 0 0 second 99 left -35\n0 batch 2 first 2 0 0 0 second 6 left 4\n1 batch 2 first 0 0 0 0 second 6 left 4\n2 batch -40 first 99 7 0 0 second 99 left 4\n3 batch -40 first 5 0 0 0 second 99 left 4\n4 batch -14 first 5 0 0 0 second 99 left 4\n5 batch -14 first 99 7 0 0 second 99 left 4\n6 batch 2 first 5 0 0 0 second 6 left 4\n7 batch 2 first 5 0 16 0 second 6 left 4\n8 batch 2 first 5 0 11 12 second 6 left 4\n9 batch -14 first 99 7 0 0 second 99 left 4\nend 0 first 99 7 0 0 second 99 left 0\nempty -35 first 99 7 0 0 second 99 left -35\n0 batch 1 first 2 0 0 0 second 99 left -35\n1 batch 1 first 0 0 0 0 second 99 left -35\n2 batch -40 first 99 7 0 0 second 99 left -35\n3 batch 1 first 8 0 0 0 second 99 left -35\n4 batch 1 first 8 0 0 0 second 99 left -35\n5 batch -14 first 99 7 0 0 second 99 left -35\n6 batch 1 first 8 0 0 0 second 99 left -35\n7 batch 1 first 8 0 0 0 second 99 left -35\n8 batch 1 first 8 0 11 12 second 99 left -35\n9 batch -14 first 99 7 0 0 second 99 left -35\nend 0 first 99 7 0 0 second 99 left 0\nrights sent 2 got 2 controls 16 0 pipe 1\nrights sent 2 got 2 controls 16 0 pipe 1\ntcp 1 first 2 0 0 0 second 99 left -35\naddress 1\nnamed 1 first 8 0 0 0 second 99 left -35\nskip -1\nflags -14\nzero -22\noversize 1\nbefore oversize 1 first 8 0 0 0 second 99 left -35\ncontrol -14\nbefore fault -35 first 99 7 0 0 second 99 left -35\nlarge 1025\npartial 1 received prefix 1\n",
+  "version": "27.3.1"
+}

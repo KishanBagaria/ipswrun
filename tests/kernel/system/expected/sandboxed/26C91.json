@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "before any profile, of itself: 0 errno 0\nof the first process: 0 errno 0\na copy puts a profile on: 0\nthe copy, of itself: 1 errno 0\nthe copy, of the one it is a copy of: 0 errno 0\na copy of the copy, of itself: 1 errno 0\nof the copy that put a profile on, by its number: 1 errno 0\nof itself still: 0 errno 0\nit puts a profile on: 0\nof itself then: 1 errno 0\nof the first process then: 0 errno 0\n",
+  "version": "27.3.1"
+}

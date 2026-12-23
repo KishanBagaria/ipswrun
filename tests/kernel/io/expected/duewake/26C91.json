@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "4 threads, 5000 waits each on a due timer: 0 without the event, 0 with another\n",
+  "version": "27.3.1"
+}

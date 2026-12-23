@@ -66,16 +66,16 @@ func TestReleasesByName(t *testing.T) {
 		builds[r.Build] = true
 	}
 	// What Apple offers once a release newer than the list is out, and a feed that cannot be read.
-	newer := Release{Version: "27.3", Build: "26D50", URL: "https://example.invalid/UniversalMac_27.3_26D50_Restore.ipsw"}
+	newer := Release{Version: "27.4", Build: "26D50", URL: "https://example.invalid/UniversalMac_27.4_26D50_Restore.ipsw"}
 	const url = "https://example.invalid/UniversalMac_Restore.ipsw"
-	const everything = "20B29 20G165 21A559 21G115 22A380 22G120 23A344 23G93 24A335 24G90 25A354 25G83 26A428 26B131"
-	data, err := os.ReadFile("testdata/index.json") // api.ipsw.me's reply for Macmini9,1 of 2026-11-19, the fields read
+	const everything = "20B29 20G165 21A559 21G115 22A380 22G120 23A344 23G93 24A335 24G90 25A354 25G83 26A428 26C91"
+	data, err := os.ReadFile("testdata/index.json") // api.ipsw.me's reply for Macmini9,1 of 2026-12-24, the fields read
 	if err != nil {
 		t.Fatal(err)
 	}
 	every, err := parseIndex(data)
-	if err != nil || len(every) != 80 || every[0].Build != "20B29" || every[79].Build != "26B131" {
-		t.Fatalf("the index parsed to %d releases (error %v), want 80 from 20B29 to 26B131", len(every), err)
+	if err != nil || len(every) != 82 || every[0].Build != "20B29" || every[81].Build != "26C91" {
+		t.Fatalf("the index parsed to %d releases (error %v), want 82 from 20B29 to 26C91", len(every), err)
 	}
 	// Built in is all the index had that day, in its order; "all" is the ends of each major version.
 	if !slices.Equal(known, every) {
@@ -101,17 +101,17 @@ func TestReleasesByName(t *testing.T) {
 	}{
 		{selector: "15.6.1", want: "24G90"},
 		{selector: "24g90", want: "24G90"},
-		{selector: "27,11.6,26B131", want: "26A428 26B131 26D50 20G165", asks: true},
+		{selector: "27,11.6,26C91", want: "26A428 26C91 26D50 20G165", asks: true},
 		{selector: "11.0.1," + url, want: "20B29 " + url},
 		{selector: "12.6,http://x/a"},
 		{selector: "15.0,,27.0", asks: true},
 		{selector: "1", asks: true},
 		{selector: "sequoia", asks: true},
 		{selector: "15", want: "24A335 24G90", asks: true},
-		{selector: "27.3", want: "26D50", asks: true},
+		{selector: "27.4", want: "26D50", asks: true},
 		{selector: "26d50", want: "26D50", asks: true},
 		{selector: "latest", want: "26D50", asks: true},
-		{selector: "latest,27.3,all", want: "26D50 " + everything, asks: true},
+		{selector: "latest,27.4,all", want: "26D50 " + everything, asks: true},
 		{selector: "all", want: everything + " 26D50", asks: true},
 		// A release neither the list nor the feed names is whichever the index says it is.
 		{selector: "15.2", want: "24C101"},
@@ -127,10 +127,11 @@ func TestReleasesByName(t *testing.T) {
 		{selector: "27.2.2", asks: true, looks: true, noIndex: true},
 		// Without the feed the list still answers for what it has, and says what it went without.
 		{selector: "all", want: everything, asks: true, down: true},
-		{selector: "27", want: "26A428 26B131", asks: true, down: true},
-		{selector: "27.3", asks: true, down: true, looks: true},
+		{selector: "27", want: "26A428 26C91", asks: true, down: true},
+		{selector: "27.4", asks: true, down: true, looks: true},
 		{selector: "latest", asks: true, down: true},
 		{selector: "27.2.1", want: "26B131", down: true},
+		{selector: "27.3.1", want: "26C91", down: true},
 		{selector: "27.2.2", want: "26B140", asks: true, down: true, looks: true},
 	} {
 		asked, looked := 0, 0
@@ -213,7 +214,7 @@ func TestFeed(t *testing.T) {
 	if _, err := parseFeed([]byte("<h1>not found</h1>"), "Macmini9,1"); err == nil {
 		t.Error("a page that is not the feed was accepted")
 	}
-	// Apple's current release is already the last one listed, so it is not listed twice.
+	// A release of the feed's that is already listed is not listed twice.
 	known := parseMacOS(macosText)
 	current, _ := parseFeed(data, "Macmini9,1")
 	if all := withCurrent(known, current); len(all) != len(known) {

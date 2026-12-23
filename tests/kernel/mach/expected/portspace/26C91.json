@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "mask 0xff, next 0, reserved 0 0\n100 new names including one with two rights: 100, table grew: 1\nreleased names: 100, capacity retained: 1\n",
+  "version": "27.3.1"
+}

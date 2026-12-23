@@ -18,7 +18,7 @@ Where guests differ from a Mac or iPhone. Calls that stop the run and name thems
 
 ## What to fix first
 
-1. **Everyday tools on macOS 27.2.1:** the [commands that differ](tests/commands/known.tsv).
+1. **Everyday tools on macOS 27.3.1:** the [commands that differ](tests/commands/known.tsv).
 2. **[Release-binary startup](#empirical-surveys):** iOS sandbox filters, network statistics, the real `AppleKeyStore`, `Sandbox` and `AMFI` kexts.
 
 ## Silent divergences and deliberate exceptions
@@ -92,7 +92,7 @@ Only the restore image's device tree (`IODeviceTree`), `IOPMrootDomain` (macOS),
 - **Driver catalogue.** No boot monitor or DriverKit program runs: a dext the kernel matches (`IOUserDockChannelSerial`, through `kernelmanagerd`) stops the run and holds the platform expert busy until the kernel gives up, after 120 s (source-only), so `storagekitd` and `diskutil list` wait. iOS metadata and inactive DriverKit entries are source-only. `IONetworkStack` faults on a null read on iOS 27.2.1. Device-tree nodes are generic `IOService` instances with incomplete retain counts.
 - **`IOResources`.** Only `IOKit` and `IOBSD` count as published at boot. A resource named only by a waiting personality is assumed to be published by a program. Drivers start on first lookup, lack a plane location and require the exact class or the iOS `IOCoreSurfaceRoot` alias. Stripped iOS `FairPlayIOKit` → `fairplayd` RPC is unverified.
 - **The kernel's own IOKit boot (platform expert, root power domain, NVRAM).** Only on `VirtualMac2,1`, and with `--identity` on other Macs from macOS 15.6. Not on iPhones, whose kernels have no symbols for IOKit's boot functions. Elsewhere no driver of the Mac's own hardware starts and the NVRAM is empty at each start.
-  - The virtual Mac runs macOS 15.6.1 to 27.2.1, only with `--identity` (AMFI needs `unique-chip-id`). macOS 11 has no `VirtualMac2,1`; 12 needs the kernel's zone startup, not run; 13 and 14 are untested; on 15.0 the first entitled process (`powerd`) stops the run, AMFI making entitlements only of a signature it validated.
+  - The virtual Mac runs macOS 15.6.1 to 27.3.1, only with `--identity` (AMFI needs `unique-chip-id`). macOS 11 has no `VirtualMac2,1`; 12 needs the kernel's zone startup, not run; 13 and 14 are untested; on 15.0 the first entitled process (`powerd`) stops the run, AMFI making entitlements only of a signature it validated.
   - Config register 1 (strong identity) answers `ENOENT`, its real value being an Apple-certified key only Apple's Virtualization service has, so `AppleVirtualPlatformIdentityService` does not start and nothing vouches for the device (as iMessage's IDS registration needs).
   - There is no FairPlay device (virtio `106b:1a08`, which `AvpFairPlayDriver` drives on a real one). Its host side is Apple's Virtualization service forwarding to the host's FairPlay, by entitlements only Apple's programs have. So `adid`, which in a virtual machine (`kern.hv_vmm_present` 1) provisions only through it, fails provisioning with `-43004`, and AuthKit gives no anisette (`-8004`), so no Apple ID signs in.
   - Raw reads of a kernel thread's process and credential fields see zeros.
@@ -190,7 +190,7 @@ What [binary surveys](tests/survey/run.sh) of `/bin`, `/sbin`, `/usr/bin`, `/usr
 
 ## Desktop and apps
 
-iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS desktop is tested only on `VirtualMac2,1` with 27.2.1.
+iOS lacks the display and GPU drivers SpringBoard and backboardd need; the macOS desktop is tested only on `VirtualMac2,1` with 27.3.1.
 
 - **Host requirements.** WindowServer requires an Apple silicon Mac running macOS 15.2 or later and `--missing`. Access to graphics devices prevents snapshots.
 - **Login.** The login needs individually selected jobs ([`tests/gui/desktop.services`](tests/gui/desktop.services)) and Setup Assistant marked done; without `/var/db/.AppleSetupDone`, Setup Assistant is requested and does not start. Wildcard activation stops in a driver. Without `--restore-disk --identity`, `opendirectoryd` crashes looking up the data volume's `IOMedia`. There is no `/dev/console`.

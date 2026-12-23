@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "wire ceilings 1\nnarrow 34 preserved 1\nregion 0 count 0 pages 0 tag 0 ledger 1 1\nlimit 0\ntoo much 35\nfirst 0\nregion 0 count 1 pages 2 tag 24 ledger 1 1\nnested 0\nregion 0 count 2 pages 2 tag 24 ledger 1 1\nrelease 0\nregion 0 count 1 pages 1 tag 24 ledger 1 1\nagain 0\nregion 0 count 1 pages 1 tag 24 ledger 1 1\nunmapped 1 1\nhole lock 12\nhole unlock 12\n",
+  "version": "27.3.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "room 0 peek 0: 0, flags 0x80 name 0 family 0, queued 0 poll 0 payload -1\nroom 0 peek 1: 0, flags 0x82 name 0 family 0, queued 0 poll 0 payload -1\nroom 8 peek 0: -35, flags 0 name 128 family 0, queued 0 poll 0 payload -1\nempty write 0, queued 16 poll 1 payload 0\nroom 0 peek 1: 0, flags 0x92 name 16 family 1, queued 16 poll 1 payload 0\nroom 8 peek 1: 0, flags 0x82 name 16 family 1, queued 16 poll 1 payload 0\nroom 0 peek 0: 0, flags 0x90 name 16 family 1, queued 0 poll 0 payload -1\nempty send 0, queued 16 poll 1 payload 0\nroom 8 peek 0: 0, flags 0x80 name 16 family 1, queued 0 poll 0 payload -1\nempty sendmsg 0, queued 16 poll 1 payload 0\ndata send 3, queued 35 poll 1 payload 3\nzero read 0, queued 19 poll 1 payload 3\nroom 0 peek 1: 0, flags 0x92 name 16 family 1, queued 19 poll 1 payload 3\nroom 0 peek 0: 0, flags 0x90 name 16 family 1, queued 0 poll 0 payload -1\nroom 8 peek 0: -35, flags 0 name 128 family 0, queued 0 poll 0 payload -1\nempty queue recvfrom 0 name 0\nroom 15 empty writev -55, queued 0 poll 0 payload -1\nroom 16 empty writev 0, queued 16 poll 1 payload 0\nroom 8 peek 0: 0, flags 0x80 name 16 family 1, queued 0 poll 0 payload -1\nroom 0 peek 1: -54, flags 0 name 128 family 0, queued 0 poll 1 payload 0\nroom 0 peek 0: -54, flags 0 name 128 family 0, queued 0 poll 0 payload -1\nroom 0 peek 0: 0, flags 0x80 name 0 family 0, queued 0 poll 0 payload -1\n",
+  "version": "27.3.1"
+}

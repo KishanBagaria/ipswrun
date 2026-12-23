@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "untouched reusable +0 -0\npopulate internal +65536 -0 reusable +0 -0 peak 1\nreusable internal +0 -65536 reusable +65536 -0 peak 1\nrepeat internal +0 -0 reusable +0 -0 peak 1\nread internal +0 -0 reusable +0 -0 peak 1\nwrite internal +0 -0 reusable +0 -0 peak 1\nreuse internal +16384 -0 reusable +0 -16384 peak 1\nrepeat internal +0 -0 reusable +0 -0 peak 1\nunmap tail internal +0 -0 reusable +0 -32768 peak 1\nunmap head internal +0 -16384 reusable +0 -16384 peak 1\n",
-  "version": "27.2.1"
-}

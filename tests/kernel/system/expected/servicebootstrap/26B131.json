@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "a bundle looked up: 0 with 0 fields\nagain, with no dictionary: 0 with 0 fields\na bundle not looked up: 0 with 0 fields\nno such bundle: 113\nanother process's domain: 1\nthe user's domain: 113\n",
-  "version": "27.2.1"
-}

@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "same file 1, distinct file 1\nmatching directory entries 2\nalias 35, other 0\nprocess lock via alias 1\nafter alias close 2\nopen file lock via alias 1\nlink identity 1, distinct target 1\nlink 35, target 0\nlink range 0\nlink query 1\nmatching root link 1\n",
+  "version": "27.3.1"
+}

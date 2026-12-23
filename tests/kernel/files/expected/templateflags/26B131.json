@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "/usr/lib/dyld: 0x80020\n/private/var: 0x100000\n/private/var/db: 0x100000\n/private/var/tmp: 0\n/private: 0x108000\n/Library: 0x100000\n/Library/Apple: 0x80000\n/Volumes: 0x8000\n/private/etc/group: 0x20\n/private/etc/passwd: 0x20\n/private/etc/hosts: 0\n",
-  "version": "27.2.1"
-}

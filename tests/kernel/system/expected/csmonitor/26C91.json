@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "format 0x80600002 IU\nmonitor 2 need 4 read 4 tail 1\nby number 2 read 4\nshort 12 read 0 unchanged 1\n",
+  "version": "27.3.1"
+}

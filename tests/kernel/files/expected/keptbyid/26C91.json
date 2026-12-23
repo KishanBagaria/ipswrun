@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "/sub/deep by fsgetpath: /sub/deep\n/sub/deep by /.vol: found\n/sub by fsgetpath: /sub\n/sub by /.vol: found\n/link by fsgetpath: /link\n/link by /.vol: found\n/file by fsgetpath: /file\n/file by /.vol: found\n by fsgetpath: \n by /.vol: found\nmoved: /moved/deep\nremoved: No such file or directory\n",
+  "version": "27.3.1"
+}

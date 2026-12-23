@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "zero: 0 carry 0\none: 0 carry 0\nnow: 0 carry 0\nmax: 0 carry 0\nformat 80e00005 S,bt_params\nwrite -1/1\nparams 0: 0 errno 0 length 24\nparams 1: 0 errno 0 length 1 00\nparams 8: 0 errno 0 length 8 00 00 00 00 00 00 00 00\nparams 128: 0 errno 0 length 24 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n",
+  "version": "27.3.1"
+}

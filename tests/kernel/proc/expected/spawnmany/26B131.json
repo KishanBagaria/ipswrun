@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "300 of 300 started, 300 ended with the status they gave\none ended and not waited for (0): proc_pid_rusage 0, a resident size: 1\nwaited for: 1, the most it had resident: 1\n",
-  "version": "27.2.1"
-}

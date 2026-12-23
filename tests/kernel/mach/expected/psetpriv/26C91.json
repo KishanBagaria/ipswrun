@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "default 0 valid 1\nwrong host 4\nwrong set 4\nnull set 4\ndefault set 4\ntasks via name 4\nflavor 0 via name 4\nflavor 1 via name 4\nflavor 2 via name 4\nflavor 3 via name 4\nflavor 4 via name 4\n",
+  "version": "27.3.1"
+}

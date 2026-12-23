@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "classless 1 IOClass 1 registry name 1 provider 0 name 0 path 1 wrong path 0\nall 0 absent 0 present 1\nexists mixed 1 missing 0\nproperties exact 1 wrong 0 both 1 partial 0\nalternatives either 1 neither 0\ncombined both 1 missing 0 wrong 0\nall 1 absent 0 present 1\nexists mixed 1 missing 0\nproperties exact 1 wrong 0 both 1 partial 0\nalternatives either 1 neither 0\ncombined both 1 missing 0 wrong 0\n",
-  "version": "27.2.1"
-}

@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "size: errno 0 length 8 unchanged 1\ndiscard: errno 0 length 0 unchanged 1\nno length: errno 12 length 0 unchanged 1\nzero: errno 12 length 0 unchanged 1\nshort: errno 12 length 0 unchanged 1\nexact: errno 0 length 8 unchanged 0 value Darwin\nempty: errno 2 length 8 unchanged 1\nnull: errno 2 length 8 unchanged 1\nembedded NUL: errno 0 length 8 unchanged 0 value Darwin\ntrailing dot: errno 0 length 8 unchanged 0 value Darwin\ntwo dots: errno 2 length 8 unchanged 1\nlimit minus one: errno 0 length 8 unchanged 0 value Darwin\nlimit: errno 63 length 8 unchanged 1\n",
+  "version": "27.3.1"
+}

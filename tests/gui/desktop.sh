@@ -1,13 +1,13 @@
 #!/bin/bash
-# desktop.sh <runner> <cache> <out>: from nothing, a virtual Mac (VirtualMac2,1) on macOS 27.2.1
-# (26B131) with a user who logs in at its login window, typing their password there, and a
+# desktop.sh <runner> <cache> <out>: from nothing, a virtual Mac (VirtualMac2,1) on macOS 27.3.1
+# (26C91) with a user who logs in at its login window, typing their password there, and a
 # screenshot of the desktop they get (wallpaper, menu bar, Dock) in <out>/desktop.png, taken once
 # the desktop has been still for 45 seconds. It fails if the menu bar is not drawn on both sides
 # (the front app's menus on the left, the clock and the other status items on the right) or a
 # process of the desktop is not running at the end or ended while the guest ran.
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
-#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
+#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26C91
 #   <out>     a folder for the data volume (<out>/volume, made anew), each step's log and the picture
 #
 # Each step is one run on the same data volume, with the restore image's system disk, Preboot and
@@ -25,7 +25,7 @@ if [ $# -ne 3 ]; then
 fi
 runner=$1 cache=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
-release=27.2.1
+release=27.3.1
 user=demo password=demo
 
 mkdir -p "$out"

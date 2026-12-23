@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "the assets' folder: 01, class A\nwhat is not there in it: 00, class A\nthe older assets' folder, of the same mark: 01, class A\nApple's folder, of an empty mark: 01, the system's class\nwhat is not there in it: 00, the system's class\nthe updates' folder: 01, class B\nthe analytics' folder: 01, class C\nthe updates' folder again: 01, class B\n",
+  "version": "27.3.1"
+}

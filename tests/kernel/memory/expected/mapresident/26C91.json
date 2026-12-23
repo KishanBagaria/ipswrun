@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "anon 80 80 80\nanon touched 87 87 80\nfile 01 01 01 01 00\nread 03 01 01 01 00\nalias store 03 07 01 01 00\nwriter 07\nsync 03 03 01 01 00\nmodified 07\nfsync 01\nreread 03\npwrite 03 03 05 01 00\nread back 03 03 07 01 00\nfsync again 03 03 01 01 00\ndirty last 03 03 01 05 00\nsynced last 03 03 01 01 00\ntruncate 03 00 00 00 00\n",
+  "version": "27.3.1"
+}

@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "on opening without control 0\nafter taking control 1, other device 0\nterminal bytes 4, self 1, next untouched 1\nkdebug includes self 0, with own pid as argument 0\nkind 3 estimates room 1, short buffer returns 0 with ENOMEM 1\nkind 7 estimates room 1, short buffer returns 0 with ENOMEM 1\n",
-  "version": "27.2.1"
-}

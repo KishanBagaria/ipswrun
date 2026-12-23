@@ -1,11 +1,11 @@
 #!/bin/bash
-# clocks.sh <runner> <cache> <out>: a virtual Mac (VirtualMac2,1) on macOS 27.2.1 (26B131) saved as
+# clocks.sh <runner> <cache> <out>: a virtual Mac (VirtualMac2,1) on macOS 27.3.1 (26C91) saved as
 # a snapshot with its kernel extensions, and restored to start the drivers of its two clocks of the
 # day (ApplePL031RTC, AppleVirtualPlatformRTC), which read their registers where the restored
 # device tree puts them. A device the restored kernel is not given stops the run.
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
-#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
+#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26C91
 #   <out>     a folder for the snapshot, the guest and each run's log (made anew)
 #
 # Takes about a minute. Needs an Apple silicon Mac.
@@ -32,9 +32,9 @@ run() {
 		--backend hypervisor --cache "$cache" --timeout 120 "$@" </dev/null 2>&1 | tail -c 1000000 >"$out/$log"
 }
 
-run save.log --warm-kext iosurface --save-snapshot "$out/snapshot" 27.2.1 ||
+run save.log --warm-kext iosurface --save-snapshot "$out/snapshot" 27.3.1 ||
 	{ echo "clocks.sh: saving the snapshot failed (see $out/save.log)" >&2; exit 1; }
-run restore.log --snapshot "$out/snapshot" 27.2.1 "$out/clocks" ||
+run restore.log --snapshot "$out/snapshot" 27.3.1 "$out/clocks" ||
 	{ echo "clocks.sh: the restored run failed (see $out/restore.log)" >&2; exit 1; }
 for clock in ApplePL031RTC AppleVirtualPlatformRTC '2 clocks'; do
 	grep -a -q -x "$clock" "$out/restore.log" || { echo "clocks.sh: no \"$clock\" (see $out/restore.log)" >&2; exit 1; }

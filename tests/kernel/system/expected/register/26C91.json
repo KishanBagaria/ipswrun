@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "with a port: register 0\n  again 1101\n  itself: lookup 0, a port\n  itself: check-in 1103, no port\n  a child: lookup 0, a port\n  a child: check-in 1100, no port\n  a child: register 1100\n  once its port is gone: lookup 1102, no port\nno port: register 0\n  again 1101\n  with a port 1101\n  itself: lookup 0, no port\n  itself: check-in 1103, no port\n  a child: lookup 0, no port\n  a child: check-in 1100, no port\n  a child: register 1100\n",
+  "version": "27.3.1"
+}

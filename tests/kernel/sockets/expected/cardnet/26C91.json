@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "en0 link: flags 0x8863 type 6 name en0 address of 6 bytes\nen0 inet6: a link-local address, prefix length 64, scope is en0's 1\nen0 inet: the address leased\n  netmask 255.255.255.0 broadcast .255\nDHCP message type 5\nlease time 3600\noption 1: 255.255.255.0\noption 3: .1\noption 6: .1\noption 54: .1\nother options: 0\nlease lasts 3600 seconds\nname servers: 1\nname server .1\nthe name server is reachable: 0x20002\nroute to 192.168.64.200: flags 0x941 addrs 0x37 mtu 1500 expire set\n  0x1: .0\n  0x2: link of type 6, name \n  0x4: of length 7, family 255\n  0x10: link of type 6, name en0\n  0x20: the address leased\nroute to 17.1.1.1: flags 0x40010843 addrs 0x37 mtu 1500 expire none\n  0x1: 0.0.0.0\n  0x2: .1\n  0x4: of length 0, family 0\n  0x10: link of type 6, name en0\n  0x20: the address leased\n",
+  "version": "27.3.1"
+}

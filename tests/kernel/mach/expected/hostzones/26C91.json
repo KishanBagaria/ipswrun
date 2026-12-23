@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "memory on task 22\nzones on task 22\nnamed on task 22\nnamed on host 22\nempty on host 22\nlargest on task 22\nlargest on host 22\nlogged on task 5\nlogged on host 5\nrecords on task 5\nrecords on host 5\nmemory on host 0\npaired 1 ports 1 redacted 1 managed 1 wired 1 pte 1\nzones on host 0\npaired 1\n",
+  "version": "27.3.1"
+}

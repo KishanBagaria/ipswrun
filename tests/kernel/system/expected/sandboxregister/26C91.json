@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "allow: 0 port 1 0 port 1\ndeny: 1100 port 0 1100 port 0\nglobal: 0 port 1 1100 port 0\nlocal: 1100 port 0 1100 port 0\nglobal prefix: 0 port 1 1100 port 0\nlocal prefix: 1100 port 0 1100 port 0\n",
+  "version": "27.3.1"
+}

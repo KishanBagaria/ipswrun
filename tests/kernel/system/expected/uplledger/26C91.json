@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "first upl 1 included 1\nother fd upl 0 included 1\ngrow upl 0 included 1\ncross upl 2 included 1\nrepeat upl 0 included 1\nshrink upl 0 included 1\nretained upl 0 included 1\ndiscarded upl 1 included 1\ntruncate upl 1 included 1\nopen trunc upl 1 included 1\nftruncate upl 1 included 1\n",
+  "version": "27.3.1"
+}

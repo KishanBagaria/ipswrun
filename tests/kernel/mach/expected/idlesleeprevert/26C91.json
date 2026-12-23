@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "open: 0\nrevert: 0, 1 out: 1\nnone out: 0xe00002c2\nroom for two: 0xe00002c2, 2 out\none in: 0xe00002c2\nopen as a user: 0\nrevert: 0xe00002c1, 1 out: 7\nnone out: 0xe00002c2\nroom for two: 0xe00002c2, 2 out\none in: 0xe00002c2\n",
+  "version": "27.3.1"
+}

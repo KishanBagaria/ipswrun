@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "file rw                      arg 1: r=0 errno=0\nfile rw                      arg 0: r=0 errno=0\nfile rw                      arg 5: r=0 errno=0\nfile ro                      arg 1: r=0 errno=0\nfile wo                      arg 1: r=0 errno=0\ndir                          arg 1: r=0 errno=0\npipe                         arg 1: r=-1 errno=9\n/dev/null                    arg 1: r=-1 errno=19\nsystem file ro               arg 1: r=-1 errno=9\nbad fd                       arg 1: r=-1 errno=9\n0444 file ro                 arg 1: r=-1 errno=9\nrw fd after chmod 0444       arg 1: r=-1 errno=9\n",
-  "version": "27.2.1"
-}

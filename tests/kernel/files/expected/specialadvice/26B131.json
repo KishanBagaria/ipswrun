@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "regular speculative 0 past EOF 0 position 3\nfifo read allocate 9/-7 invalid 9/-7 null 9 advice 0 negative 22 speculative 0 negative 22 overflow 84 null 14\nfifo write allocate 45/0 invalid 22/-7 null 14 advice 0 negative 22 speculative 0 negative 22 overflow 84 null 14\nsymlink allocate 9/-7 invalid 9/-7 null 9 advice 22 negative 22 speculative 22 negative 22 overflow 84 null 14\nterminal allocate 45/0 invalid 22/-7 null 14 advice 25 negative 22 speculative 25 negative 22 overflow 84 null 14\nnull allocate 45/0 invalid 22/-7 null 14 advice 19 negative 22 speculative 19 negative 22 overflow 84 null 14\ndirectory allocate 9/-7 invalid 9/-7 null 9 advice 22 negative 22 speculative 22 negative 22 overflow 84 null 14\nqueue allocate 9/-7 invalid 9/-7 null 9 advice 9 negative 9 speculative 9 negative 9 overflow 9 null 9\npipe allocate 9/-7 invalid 9/-7 null 9 advice 9 negative 9 speculative 9 negative 9 overflow 9 null 9\n",
-  "version": "27.2.1"
-}

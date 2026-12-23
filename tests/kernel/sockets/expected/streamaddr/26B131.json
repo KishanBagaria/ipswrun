@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "invalid fd -14\nlocal\ndestination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14\nempty -35 len64\npeek 1 a len0 untouched1\nnull address 1 a len64\nnull length 1 b untouched1\nbad length -14 b\nbad length alone -14 b\nreadonly -14 c len64\nbad address 1 d len0\neof 0 len0\ntcp4\ndestination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14\nempty -35 len64\npeek 1 a len0 untouched1\nnull address 1 a len64\nnull length 1 b untouched1\nbad length -14 b\nbad length alone -14 b\nreadonly -14 c len64\nbad address 1 d len0\npartial timeout -14 e len64\neof 0 len0\ntcp6\ndestination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14\nempty -35 len64\npeek 1 a len0 untouched1\nnull address 1 a len64\nnull length 1 b untouched1\nbad length -14 b\nbad length alone -14 b\nreadonly -14 c len64\nbad address 1 d len0\npartial timeout -14 e len64\neof 0 len0\n",
-  "version": "27.2.1"
-}

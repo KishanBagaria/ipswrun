@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "OSKernelCPUType table 1 direct 1 bytes 0 size 4\nIODeviceMemory table 0 direct 0 bytes 0xe00002be size 4096\nIOInterruptControllers table 0 direct 0 bytes 0xe00002be size 4096\nIOInterruptSpecifiers table 0 direct 0 bytes 0xe00002be size 4096\n",
+  "version": "27.3.1"
+}

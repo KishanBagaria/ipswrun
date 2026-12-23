@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "member: 0 errno 0 expected group 1 mode 600\noutside: -1 errno 1 expected group 1 mode 600\nprimary: 0 errno 0 expected group 1 mode 600\nset bits: 0 errno 0 expected group 1 mode 6600\nrepeat: 0 errno 0 expected group 1 mode 600\nset again: 0 errno 0 expected group 1 mode 6600\nchange: 0 errno 0 expected group 1 mode 600\nchmod: 0 errno 0 expected group 1 mode 6600\nwrite: 1 errno 0 expected group 1 mode 600\npwrite: 1 errno 0 expected group 1 mode 600\nsame size: 0 errno 0 expected group 1 mode 6600\ngrow: 0 errno 0 expected group 1 mode 6600\nshrink: 0 errno 0 expected group 1 mode 6600\nclone: 0 errno 0 expected group 1 mode 600\n",
-  "version": "27.2.1"
-}

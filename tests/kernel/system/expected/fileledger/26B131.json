@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "task_vm_info balances 1 peaks 1\nanon internal credit 262144 debit 0 peak 1 external credit 0 debit 0 peak 1\nread internal credit 0 debit 0 peak 1 external credit 262144 debit 0 peak 1\nsame internal credit 16384 debit 0 peak 1 external credit 0 debit 16384 peak 1\nrepeat internal credit 0 debit 0 peak 1 external credit 0 debit 0 peak 1\nunmap file internal credit 0 debit 16384 peak 1 external credit 0 debit 245760 peak 1\nunmap anon internal credit 0 debit 262144 peak 1 external credit 0 debit 0 peak 1\n",
-  "version": "27.2.1"
-}

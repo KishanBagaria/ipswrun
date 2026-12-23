@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "bad pointers 14 14 14 25\ndev 45 null 25\nname '' path 22 fd 22 unchanged 1\nname '.' path 2 fd 2 unchanged 1\nname '..' path 2 fd 2 unchanged 1\nname '/' path 2 fd 2 unchanged 1\nname 'a/b' path 2 fd 2 unchanged 1\nname '/dev/disk1' path 2 fd 2 unchanged 1\nselector 1 err 2\nselector 2 err 2\nselector 4 err 22\nselector 4294967296 err 22\nselector 18446744073709551615 err 22\ndata 0 only xid cleared 1\nextensions null 14 empty 1\n",
+  "version": "27.3.1"
+}

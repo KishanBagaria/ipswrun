@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "held 0 result -35\nheld size 6\ndenied held 0 result -13\ndenied 0 result -13\ndenied size 6\nlock 10 size 0 mode 0 write -9 truncate -22 competing -35\nlock 20 size 0 mode 0 write -9 truncate -22 competing -35\nlock 30 size 0 mode 0 write -9 truncate -22 competing -35\nnew 200 result 0\ndirectory 0 result -21\ndirectory 1 result -21\ndirectory 100000 result -21\nlink 100 result -62\nlink itself result 0 length 4 target size 6\nlink conflict 200020 result -35\nlink again 200020 result 0\nfifo 0 result -45\nfifo 2 result -45\nnull 0 result 0\nnull 1 result 0\nzero 2 result 0\nwaiting size 6\nunlinked status 0\n",
+  "version": "27.3.1"
+}

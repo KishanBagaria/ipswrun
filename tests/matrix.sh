@@ -100,6 +100,16 @@ while IFS=$'\t' read -r version build _; do
 	fi
 	releases+=("$version $build")
 done <<<"$release_list"
+# A version given that no release listed has would be run on nothing, and pass.
+for prefix in ${prefixes[@]+"${prefixes[@]}"}; do
+	case "
+$release_list" in *"
+$prefix"*) ;; *)
+		echo "$0: no release listed is $prefix (see $executable --releases)" >&2
+		exit 2
+		;;
+	esac
+done
 
 # run_one runs $guest against one release and leaves its verdict, and what to show with it, in
 # $out/$build.verdict. Each release has its own cache directory, which several runs can share.

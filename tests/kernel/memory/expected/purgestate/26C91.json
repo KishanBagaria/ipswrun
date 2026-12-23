@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "shared 0 deny -4 flags -4 kernel -4\npages 80 80 80\npages 87 80 80\nreadonly -2\nvolatile 0\npages 87 87 87\nsplit 1 1\nempty 1\npages 80 80 80\nresident 0 0 0\nvolatile again 2\nstate 2 bytes 0 0 0\npages 87 87 87\nkeep 2\nwire 0\nempty wired 0\npages 87 80 80\nwired bytes 21 0\ndebug 2\nrearm 0\ndebug state 2 byte 0\nshared 1 deny -4 flags -4 kernel -4\npages 80 80 80\npages 87 80 80\nreadonly -2\nvolatile 0\npages 87 87 87\nsplit 1 1\nempty 1\npages 80 80 80\nresident 0 0 0\nvolatile again 2\nstate 2 bytes 0 0 0\npages 87 87 87\nkeep 2\nwire 0\nempty wired 0\npages 87 80 80\nwired bytes 21 0\ndebug 2\nrearm 0\ndebug state 2 byte 0\nlong 0 80 80 87\nguard -1 14 80 80 00\n",
+  "version": "27.3.1"
+}

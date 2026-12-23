@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "bound to en0: 0, says en0's 1\nreceiver bound to en0: 0\nto the loopback from en0's: sent 1, taken 1\nexample.com (older): addresses of the older domain some, of the newer none\nexample.com (either): addresses of the older domain some, of the newer none\nnothing.invalid (either): nodename nor servname provided, or not known\n",
+  "version": "27.3.1"
+}

@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "image: SystemVersion.plist\nsymlink: .SystemVersionPlatform.plist\ndata: original\nlinked: original\nstat alias: alias\nstat original: original\nlist: original\nsurvivor: alias\ndescriptor: alias\nrenamed: moved\nremoved: errno 2\n",
-  "version": "27.2.1"
-}

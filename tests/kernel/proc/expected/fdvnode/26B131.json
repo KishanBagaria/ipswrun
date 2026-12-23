@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "file 176 flags 10003 status 0 offset 4 type 1 guard 0 vnode 1 stat 1 prefix 1\nshared 176 flags 10003 status 3 offset 2 type 1 guard 0 vnode 1 stat 1 prefix 1\ncopy 176 flags 10003 status 1 offset 2 type 1 guard 0 vnode 1 stat 1 prefix 1\nunlinked 176 flags 10003 status 2 offset 2 type 1 guard 0 vnode 1 stat 1 prefix 1\ndirectory 176 flags 1 status 0 offset 0 type 1 guard 0 vnode 2 stat 1 prefix 1\ndevice 176 flags 1 status e offset 0 type 1 guard 3 vnode 4 stat 1 prefix 1\nguarded descriptor flags 3\nexact 176 errno 0\nshort 0 errno 12\nnull 0 errno 14\npipe 0 errno 9\nnegative 0 errno 9\nmissing 0 errno 3\nshort missing 0 errno 12\nclosed 0 errno 9\n",
-  "version": "27.2.1"
-}

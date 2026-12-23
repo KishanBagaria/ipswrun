@@ -1,6 +1,6 @@
 #!/bin/bash
 # apps.sh <runner> <cache> <out> [app...]: Apple's apps used at the keyboard and the trackpad of
-# a virtual Mac (VirtualMac2,1) on macOS 27.2.1 (26B131), each in a run of its own that logs the
+# a virtual Mac (VirtualMac2,1) on macOS 27.3.1 (26C91), each in a run of its own that logs the
 # user in and opens the app from the desktop: Finder, TextEdit, System Settings, Terminal,
 # Calculator, Safari, Preview, Mail, Maps, Weather, Messages, Books, Voice Memos, Activity
 # Monitor, FaceTime, Phone, Music and TV (all, or those named: finder, textedit, settings,
@@ -8,7 +8,7 @@
 # facetime, phone, music, tv).
 #
 #   <runner>  an ipswrun built and signed with hypervisor.entitlements
-#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26B131
+#   <cache>   the restore image's cache (--cache), e.g. ~/Library/Caches/ipswrun/matrix/26C91
 #   <out>     a folder: <out>/base is the data volume desktop.sh makes, made once and kept
 #             (remove it for a new one); <out>/<app> has each app's run: its log, its pictures
 #             (*.png, taken at each step) and its data volume, a copy of the base (--data-base),
@@ -21,11 +21,12 @@
 # still running at the end, and none of its processes ended otherwise; and what it was to write
 # is on the data volume (TextEdit's document, Terminal's file, Finder's folder); a process that
 # ended by a signal is named. The pictures are the rest: look at them. Places on the display are
-# fractions of a 1920x1080 one. Seen on 26B131: Calculator does its sum (12+30=42), Finder opens
+# fractions of a 1920x1080 one. Seen on 26C91: Calculator does its sum (12+30=42), Finder opens
 # a folder and makes and names one, System Settings shows its panes and finds Keyboard's
 # settings by a word typed in its search field, Terminal runs a command
 # and shows what it says, TextEdit saves what was typed under the name typed in its save panel,
-# Preview opens a PDF and finds a word in it, and Messages starts a new message; after
+# Preview opens a PDF and finds a word in it, Safari shows http://example.com (whether it
+# does is seen in its picture alone), and Messages starts a new message; after
 # Calculator is quit another app opens, and Calculator again. Activity Monitor finds a process
 # by its name. FaceTime and Phone ask for an Apple Account, and Music and TV welcome their user
 # before a window of theirs. The others show their window and
@@ -191,8 +192,9 @@ for app in "${apps[@]}"; do
 +90 shot 3-quit"
 		;;
 	preview)
-		# A PDF of the system's, opened by its path in Finder.
-		name=Preview then=quit length=85
+		# A PDF of the system's, opened by its path in Finder. The search field takes up to 15
+		# seconds to open.
+		name=Preview then=quit length=99
 		steps="+0 move 0.4 0.4
 +0.5 click
 +2 cmdshift g
@@ -201,10 +203,10 @@ for app in "${apps[@]}"; do
 +14 cmd o
 +45 shot 1-opened
 +46 cmd f
-+48 type warranty
-+52 shot 2-found
-+53 cmd q
-+70 shot 3-quit"
++62 type warranty
++66 shot 2-found
++67 cmd q
++84 shot 3-quit"
 		;;
 	mail)
 		# No account: Mail asks for one, and shows its window behind.
@@ -341,7 +343,7 @@ for app in "${apps[@]}"; do
 	' "$((${timeout%.*} + 300))" "$runner" --device VirtualMac2,1 --identity --restore-disk --root --missing \
 		--backend hypervisor --cpus 1 --data-base "$out/base/volume" --data "$dir/data" --cache "$cache" \
 		--timeout "$timeout" "${services[@]}" --on-demand com.apple.Virtualization.AppleVirtualPlatformHIDBridge \
-		--input "$dir/input" --screenshot "$dir/end.png" ${flags[@]+"${flags[@]}"} --json 27.2.1 system:/bin/sleep 3000 </dev/null \
+		--input "$dir/input" --screenshot "$dir/end.png" ${flags[@]+"${flags[@]}"} --json 27.3.1 system:/bin/sleep 3000 </dev/null \
 		| head -c 200000000 >"$dir/run.json"; } 2>&1 | tail -c 5000000 >"$dir/stderr"
 	# What ipswrun said, as it would without --json, after what was said beside it.
 	log=$dir/log

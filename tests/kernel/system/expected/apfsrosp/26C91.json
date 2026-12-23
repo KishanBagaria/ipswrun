@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "read into 2: -1 errno 12 length 0 value 0\nread into 4: 0 errno 0 length 4 value 2\nread into 8: 0 errno 0 length 4 value 2\nlength: 0 errno 0 length 4 value 0\nnumbers: 0 errno 0\nformat: 0 kind 0x84c00002 I\nread by numbers: 0 errno 0 length 4 value 2\nwrite: -1 errno 1\n",
+  "version": "27.3.1"
+}

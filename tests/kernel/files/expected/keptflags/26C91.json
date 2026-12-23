@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "file: 0x8\nalias: 0x8\nlink: 0x8000\nsubdir: 0x1\ncleared\nfile: 0\nalias: 0\nlink: 0\nsubdir: 0\n",
+  "version": "27.3.1"
+}

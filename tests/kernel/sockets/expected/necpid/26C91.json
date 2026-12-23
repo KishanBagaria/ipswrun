@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "null -22 -22 width -22 -22 short -22\ntype -2 input -14 output -14 untouched 1\nget 0 executable 1 length 32 nonzero 1 tail 1\nagain 0 same 1\nset null -80 self -80\n",
+  "version": "27.3.1"
+}

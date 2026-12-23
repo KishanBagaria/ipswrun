@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "new null 14 22/-7 0/0 22/0 0/4096 0/0\nread null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nevents null 9 9/-7 9/-7 9/-7 9/-7 9/-7\ndirectory null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nmode 0 link read null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nmode 1 link write null 14 22/-7 1/0 1/0 1/0 1/0\nmode 2 link both null 14 22/-7 1/0 1/0 1/0 1/0\nfifo read null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nfifo both null 14 22/-7 45/0 45/0 45/0 45/0\nnull read null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nnull write null 14 22/-7 45/0 45/0 45/0 45/0\nzero null 14 22/-7 45/0 45/0 45/0 45/0\nqueue null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nsocket null 9 9/-7 9/-7 9/-7 9/-7 9/-7\npipe read null 9 9/-7 9/-7 9/-7 9/-7 9/-7\npipe write null 9 9/-7 9/-7 9/-7 9/-7 9/-7\nslave null 14 22/-7 45/0 45/0 45/0 45/0\nmaster null 14 22/-7 45/0 45/0 45/0 45/0\nfile copyout 14/-7 14/-7\ndevice copyout 45/-7 45/-7\n",
+  "version": "27.3.1"
+}

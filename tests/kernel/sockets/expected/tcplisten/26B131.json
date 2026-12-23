@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "mode 0 setup 0 port 1 listen 0 repeat 0 v4 0 accept 0 mapped 1 v6 -61\nmode 1 setup -49 port 1 listen 0 repeat 0 v4 0 accept 0 mapped 1 v6 -61\nmode 2 setup -47 port 1 listen 0 repeat 0 v4 -61 v6 0 accept 0 mapped 0\nmode 3 setup -49 port 1 listen 0 repeat 0 v4 -61 v6 0 accept 0 mapped 0\nlow v4 listen -1 port 0\nlow v4 connect -1 port 0\nlow v4 port-zero -1 port 0\nlow v6 listen -1 port 0\nlow v6 connect -1 port 0\nlow v6 port-zero -1 port 0\nlive 0 client -22 server -22 after -22 peer -22\nlive 1 client -22 server -22 after -22 peer -22\nlive 2 client -22 server -22 after 0 peer -22\npoll 16 repeat 0 accept -35 reconnect -61\nlive 3 client -22 server -22 after -22 peer -22\nlive 4 client -22 server -22 after 0 peer -22\npoll 16 repeat 0 accept -35 reconnect -61\nlive 5 client -22 server -22 after 0 peer -22\npoll 16 repeat 0 accept -35 reconnect -61\n",
-  "version": "27.2.1"
-}

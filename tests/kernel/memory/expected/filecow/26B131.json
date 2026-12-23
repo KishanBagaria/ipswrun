@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "first touch write c7\nread 03\nsame byte c7\ncopy inaccessible c7\ncopy read-only c7\nkernel same byte c7\nread-only 03\nwrite enabled 03\nchanged c7\nrestored c7\n",
-  "version": "27.2.1"
-}

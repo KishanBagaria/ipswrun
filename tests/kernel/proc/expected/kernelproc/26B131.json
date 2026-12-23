@@ -1,7 +1,0 @@
-{
-  "build": "26B131",
-  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
-  "exit_code": 0,
-  "output": "flavor 3: 136 errno 0\n  flags 0x31 status 2 xstatus 0 pid 0 ppid 0 uid 0 gid 0 ruid 0 rgid 0 svuid 0 svgid 0 rfu 0\n  kernel_task kernel_task files 0 pgid 0 pjobc 0 tdev 0xffffffff tpgid 0 nice 0\n  started as the machine did, or up to a second before: yes\nflavor 18: 192 errno 0\n  flags 0x31 status 2 xstatus 0 pid 0 ppid 0 uid 0 gid 0 ruid 0 rgid 0 svuid 0 svgid 0 rfu 0\n  kernel_task kernel_task files 0 pgid 0 pjobc 0 tdev 0xffffffff tpgid 0 nice 0\n  started as the machine did, or up to a second before: yes\n  0  0  0  0  0  0  0\n",
-  "version": "27.2.1"
-}

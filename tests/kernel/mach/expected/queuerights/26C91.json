@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "send 19 normal receive 0 no-senders before 0 after 1\nsend 20 normal receive 0 no-senders before 0 after 1\nsend 17 normal receive 0 no-senders before 0 after 1\nsend 19 small receive 0x10004004 no-senders before 0 after 1\nsend 20 small receive 0x10004004 no-senders before 0 after 1\nsend 17 small receive 0x10004004 no-senders before 0 after 1\n",
+  "version": "27.3.1"
+}
