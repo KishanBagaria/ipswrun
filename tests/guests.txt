@@ -505,6 +505,7 @@ deadrefs	tests/kernel/mach	macos,ios
 oldpktinfo	tests/kernel/sockets	macos,ios
 defunctok	tests/kernel/sockets	macos
 tokennotthere	tests/kernel/system	macos
+tokenprefix	tests/kernel/system	macos
 tokenhtml	tests/kernel/system	macos
 tokenpreboot	tests/kernel/system	macos
 inspectport	tests/kernel/mach	macos,ios

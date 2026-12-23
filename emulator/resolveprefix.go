@@ -31,8 +31,9 @@ const (
 const resolveRefused = "/.resolve/refused"
 
 // notFollowing are the calls that take the last name of a path for itself where it is a link,
-// of those measured; following, those that go where it leads.
-var notFollowing, following = map[string]bool{"lstat64": true, "readlink": true}, map[string]bool{"stat64": true, "open": true, "access": true}
+// of those measured; following, those that go where it leads (the sandbox's call that issues a token
+// for a file, one of __mac_syscall's, by its library's name).
+var notFollowing, following = map[string]bool{"lstat64": true, "readlink": true}, map[string]bool{"stat64": true, "open": true, "access": true, "sandbox_extension_issue": true}
 
 // unprefixed is a string a system call was given, without the prefix that says how it is to be
 // looked for if it has one; what the prefix refuses of the path is what the call is answered

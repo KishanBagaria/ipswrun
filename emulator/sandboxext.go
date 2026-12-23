@@ -526,6 +526,17 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	name, ended := p.text(class, 255)
 	named, short := p.text(subject, 1024)
 	path := string(named)
+	if ended && short {
+		// The path after /.nofollow or /.resolve/<flags> is what the token is of, and is refused
+		// as of any call (tests/kernel/system/tokenprefix.c, macOS 27.3.1).
+		calling := p.calling
+		p.calling = "sandbox_extension_issue"
+		path = p.unprefixed(path)
+		p.calling = calling
+		if p.prefixRefused != 0 {
+			return -p.prefixRefused
+		}
+	}
 	switch {
 	case !ended, !short:
 		return -eNAMETOOLONG
