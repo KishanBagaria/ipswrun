@@ -1758,7 +1758,15 @@ func (p *Process) setupCommpage() {
 			page[0x90] = 0                                             // USER_TIMEBASE_NONE: mach_absolute_time is a trap, not the counter
 			page[0x91] = 0                                             // nor does the counter keep mach_continuous_time
 			page[0x10C] = 0                                            // no TPRO: dyld falls back to mprotect
-			if flag := p.m.diagnostic; flag != nil {                   // as the machine's diagnosticd last set it
+			// A virtual Mac has none of what the chip has for memory that is written and run in turn
+			// (0xD0, 0x10C to 0x11F): zeros, as measured (macOS 27.3, VirtualMac2,1). JavaScriptCore
+			// of macOS 27.3.1 uses the chip's register for it (JCTL_EL0) where 0x10D is not 0.
+			// limit(diverge): on any other device 0x10D is the host's (1), and JCTL_EL0, which only a program with com.apple.private.verified-jit asks for, faults.
+			if strings.HasPrefix(p.os["model"], "VirtualMac") {
+				clear(page[0xD0:0xE0])
+				clear(page[0x10C:0x120])
+			}
+			if flag := p.m.diagnostic; flag != nil { // as the machine's diagnosticd last set it
 				le.PutUint32(page[commPageDiagnostic:], *flag)
 			} else {
 				// XNU initializes atm_diagnostic_config to 0 at boot (osfmk/atm/atm.c);
