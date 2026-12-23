@@ -86,10 +86,11 @@ type rangeReader struct {
 	loaded      []*extent        // in-memory extents, oldest first (when disk == nil)
 	inflight    []*inflightFetch // ranges currently being fetched over HTTP
 	held        int64
-	lastEnd     int64 // where the previous read ended
-	offline     bool  // refuse any network fetch; serve only cached bytes
-	chunkSize   int64 // parallelChunk, smaller in tests
-	workers     int   // parallelWorkers, fewer in tests
+	lastEnd     int64   // where the previous read ended
+	reads       []Range // what was read (see Reads)
+	offline     bool    // refuse any network fetch; serve only cached bytes
+	chunkSize   int64   // parallelChunk, smaller in tests
+	workers     int     // parallelWorkers, fewer in tests
 	requests    atomic.Int64
 	bytes       atomic.Int64
 	streamDone  atomic.Int64 // compressed bytes read by the member being streamed
@@ -423,6 +424,7 @@ func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 		ahead := firstPass && off == r.lastEnd && len(p) <= smallRead
 		if firstPass {
 			r.lastEnd = end
+			r.reads = joinRange(r.reads, Range{Off: off, Len: end - off})
 			firstPass = false
 		}
 		for _, rem := range remaining {

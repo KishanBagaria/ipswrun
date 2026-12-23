@@ -237,6 +237,8 @@ go get github.com/KishanBagaria/ipswrun@main
 - With no `Run.Home` or `Run.Data` the device is new, and what it kept is removed as the machine is closed.
 - Runs may go on at the same time in one process. On Hypervisor.framework and KVM they share the process's one VM and its memory, and a run waits when others have all the virtual CPUs the host allows.
 - The program needs cgo, and on macOS to be signed with [`hypervisor.entitlements`](hypervisor.entitlements) for native execution. Without that it needs `Run.Unicorn`, which `emulator.EnsureUnicorn` downloads.
+- A program that runs the same guest again and again starts it sooner with the image's `KeepDecoded`, called before the run: large system files are then kept on disk as they are once decompressed. `Prefetch` downloads the parts that `Reads` said an earlier run read (one without `KeepDecoded`), several at once, where otherwise a guest waits for each. `FreeMemory`, once the guest has started, lets go of what only starting took; `debug.FreeOSMemory` then returns it to the system.
+- Hypervisor.framework runs no guest while the process takes a CPU profile (`pprof.StartCPUProfile`). A run that is started then fails; one that is going on stands still until the profile ends.
 
 ## How it works
 

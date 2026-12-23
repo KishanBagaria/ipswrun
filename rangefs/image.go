@@ -51,6 +51,9 @@ type Image struct {
 	otaChunks      []otaChunk // payloadv2 chunks in order; empty for an IPSW
 	otaVol         *otaVolume
 	opened         []*os.File // inflated members, closed by Close
+	decodedMu      sync.Mutex
+	decoded        map[string]*decodedFile // by disk image and inode; nil unless KeepDecoded
+	decodedDir     string                  // where they are kept
 }
 
 // Open reads the archive directory and build manifest of the restore image at location, which may
@@ -172,6 +175,25 @@ func unwrapAEA(source io.ReaderAt, size int64, cacheDir string, offline bool) (i
 	return reader, reader.Size(), nil
 }
 
+// FreeMemory lets go of what is kept in memory of the image only so as not to decode it again: up to some
+// 500 MB after a run has started its daemons, when little more of the image is read.
+func (m *Image) FreeMemory() {
+	m.volumeMu.Lock()
+	var aeas []*aeaReader
+	for _, v := range m.volumes {
+		if v.aea != nil {
+			aeas = append(aeas, v.aea)
+		}
+	}
+	m.volumeMu.Unlock()
+	for _, aea := range aeas {
+		aea.mu.Lock() // which one that is fetching holds, for as long as that takes
+		aea.cache.Purge()
+		aea.spare, aea.dataBuf = nil, nil
+		aea.mu.Unlock()
+	}
+}
+
 // Close releases any local image file, disk cache file, and inflated member files opened for this image.
 func (m *Image) Close() error {
 	var errs []error
@@ -187,6 +209,7 @@ func (m *Image) Close() error {
 		errs = append(errs, m.file.Close())
 		m.file = nil
 	}
+	errs = append(errs, m.closeDecoded())
 	if m.remote != nil {
 		errs = append(errs, m.remote.Close())
 	}
@@ -467,6 +490,7 @@ func (m *Image) image(name string) (*apfsVolume, error) {
 	if source, size, err = unwrapAEA(source, size, m.cacheDir, m.offline); err != nil {
 		return nil, err
 	}
+	aea, _ := source.(*aeaReader)
 	disk := io.NewSectionReader(source, 0, size)
 	var diskErr error
 	if size >= 512 {
@@ -493,7 +517,7 @@ func (m *Image) image(name string) (*apfsVolume, error) {
 	if err != nil {
 		return nil, err
 	}
-	v.disk, v.diskErr = disk, diskErr
+	v.disk, v.diskErr, v.member, v.aea = disk, diskErr, name, aea
 	return v, nil
 }
 
@@ -679,6 +703,9 @@ func (m *Image) Stat(vol, path string) (Entry, error) {
 	out.Volume, out.ObjectID, out.Links = vol, entry.ID, links
 	out.Mode, out.UID, out.GID = uint32(info.RawMode)&0o7777, info.UID, info.GID
 	out.Flags, out.Times = info.Flags, [4]int64{info.Accessed, info.Modified, info.Changed, info.Created}
+	if f := out.File; f != nil && info.Flags&flagCompressed != 0 {
+		f.reader = m.decodedOf(v.member, entry.ID, f.size, f.reader)
+	}
 	return out, nil
 }
 

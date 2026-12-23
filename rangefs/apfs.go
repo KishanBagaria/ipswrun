@@ -15,6 +15,8 @@ import (
 
 type apfsVolume struct {
 	*apfs.Reader
+	member          string     // the restore image's disk image it is in
+	aea             *aeaReader // what decrypts that, if it is encrypted
 	info            SystemVolumeInfo
 	disk            *io.SectionReader // whole media, before selecting the APFS partition
 	diskErr         error             // the APFS partition may be usable on its own

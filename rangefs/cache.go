@@ -248,7 +248,10 @@ func writeFileAtomic(dir, pattern, path string, b []byte) error {
 
 // put appends the parts of b (the remote bytes at off) that no process has cached yet to the packed
 // data file, and records each one's (off, fileOff, len) entry in the index.
-func (c *diskCache) put(off int64, b []byte) error {
+func (c *diskCache) put(off int64, b []byte) error { return c.store(off, b, false) }
+
+// store is put, which with again also stores what is cached already, in its place: it was damaged.
+func (c *diskCache) store(off int64, b []byte, again bool) error {
 	if err := c.lock(syscall.LOCK_EX); err != nil {
 		return err
 	}
@@ -267,33 +270,31 @@ func (c *diskCache) put(off int64, b []byte) error {
 	if c.index.Size() == 0 {
 		buf = appendIndexHeader(buf, c.size)
 	}
-	gaps := make([]span, 0, 4)
-	for pos, end := off, off+int64(len(b)); pos < end; {
-		s, next := findSpan(c.spans, pos, end)
-		if s.end > pos {
-			pos = s.end
-			continue
-		}
-		next = min(next, end)
-		if _, err := c.dataFile.WriteAt(b[pos-off:next-off], fileOff); err != nil {
-			return err
-		}
-		buf = appendIndexRecord(buf, pos, fileOff, next-pos)
-		gaps = append(gaps, span{off: pos, end: next, fileOff: fileOff})
-		fileOff += next - pos
-		pos = next
+	missing := []byteRange{{start: off, end: off + int64(len(b))}}
+	if !again {
+		missing = gaps(c.spans, off, off+int64(len(b)))
 	}
-	if len(gaps) == 0 {
+	if len(missing) == 0 {
 		return nil
 	}
+	stored := make([]span, 0, len(missing))
+	for _, g := range missing {
+		if _, err := c.dataFile.WriteAt(b[g.start-off:g.end-off], fileOff); err != nil {
+			return err
+		}
+		buf = appendIndexRecord(buf, g.start, fileOff, g.end-g.start)
+		stored = append(stored, span{off: g.start, end: g.end, fileOff: fileOff})
+		fileOff += g.end - g.start
+	}
 	if _, err := f.Write(buf); err != nil {
+		_ = f.Truncate(c.index.Size()) // half a record would put those after it out of place
 		return err
 	}
 	if c.index, err = f.Stat(); err != nil {
 		c.index = nil
 	}
-	for _, g := range gaps {
-		c.spans = insertSpan(c.spans, g)
+	for _, s := range stored {
+		c.spans = insertSpan(c.spans, s)
 	}
 	return nil
 }
@@ -320,6 +321,21 @@ func (c *diskCache) read(p []byte, pos int64) (int, int64) {
 		}
 		c.spans = slices.DeleteFunc(c.spans, func(x span) bool { return x == s })
 	}
+}
+
+// gaps are the parts of [off, end) that no span covers.
+func gaps(spans []span, off, end int64) (missing []byteRange) {
+	for off < end {
+		s, next := findSpan(spans, off, end)
+		if s.end > off {
+			off = s.end
+			continue
+		}
+		next = min(next, end)
+		missing = append(missing, byteRange{start: off, end: next})
+		off = next
+	}
+	return missing
 }
 
 // insertSpan inserts s into a sorted slice of disjoint spans, trimming any overlapped portions of

@@ -57,16 +57,21 @@ func (r *rangeReader) inflated(member *zip.File) (*os.File, error) {
 	})
 }
 
+// chunks appends to ranges the parts, of at most a chunk each, that a range is fetched in.
+func (r *rangeReader) chunks(ranges []byteRange, all byteRange) []byteRange {
+	for pos := all.start; pos < all.end; pos += r.chunkSize {
+		ranges = append(ranges, byteRange{start: pos, end: min(pos+r.chunkSize, all.end)})
+	}
+	return ranges
+}
+
 // openStream reads [offset, end) in order. A span longer than one chunk is fetched by
 // fetchOrdered, chunks in parallel, into a pipe; a shorter one is a single rangeBody.
 func (r *rangeReader) openStream(client *http.Client, offset, end int64) io.ReadCloser {
 	if end-offset <= r.chunkSize || r.workers <= 1 {
 		return r.open(r.ctx, client, offset, end)
 	}
-	var ranges []byteRange
-	for pos := offset; pos < end; pos += r.chunkSize {
-		ranges = append(ranges, byteRange{start: pos, end: min(pos+r.chunkSize, end)})
-	}
+	ranges := r.chunks(nil, byteRange{start: offset, end: end})
 	ctx, cancel := context.WithCancel(r.ctx)
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
