@@ -951,3 +951,68 @@ func TestSharedUlockOrderAcrossProcesses(t *testing.T) {
 		t.Fatalf("wake = %d, first %d, second %d", got, first.current.state, second.current.state)
 	}
 }
+
+// Leave a signal pending to model repeated posts between every turn.
+// The signal should get through a long queue, and every ordinary
+// thread should still advance in FIFO order.
+func TestHandlerUnderContention(t *testing.T) {
+	const sig = 30
+	m := &Machine{}
+	a, b := &Process{m: m}, &Process{m: m}
+	m.procs = []*Process{a, b}
+	for range 24 {
+		a.threads = append(a.threads, &thread{of: a, ready: runnableSeq.Add(1)})
+	}
+	target := &thread{of: b, ready: runnableSeq.Add(1)}
+	b.threads = []*thread{target}
+	b.sigactions[sig].handler = codeAddr
+	b.sendSignal(pendingSignal{sig: sig})
+	for i, ordinary := range a.threads {
+		p, th := m.next()
+		if p != b || th != target {
+			t.Fatalf("turn %d: signal delayed behind ordinary threads", i)
+		}
+		m.running, b.current = b, target
+		p, th = m.next()
+		if p != a || th != ordinary {
+			t.Fatalf("turn %d: signal skipped ordinary thread", i)
+		}
+		m.running, a.current = a, th
+	}
+}
+
+func TestHandlerRequiresRunnableRecipient(t *testing.T) {
+	const sig = 30
+	m := &Machine{}
+	p := &Process{m: m}
+	m.procs = []*Process{p}
+	ordinary := &thread{of: p}
+	target := &thread{of: p, ready: 1, darwinBG: true}
+	p.threads = []*thread{ordinary, target}
+	p.pending = []pendingSignal{{sig: sig, to: target}}
+	p.sigactions[sig].handler = codeAddr
+	check := func(reason string) {
+		t.Helper()
+		if _, got := m.next(); got != ordinary {
+			t.Fatalf("scheduled a %s recipient", reason)
+		}
+	}
+	target.suspendCount = 1
+	check("suspended")
+	target.suspendCount = 0
+	target.state = parked
+	check("parked")
+	target.state = runnable
+	target.deaf = true
+	check("deaf")
+	target.deaf = false
+	target.sigmask = 1 << (sig - 1)
+	check("masked")
+	target.sigmask = 0
+	m.sfi.Paused, m.sfi.Resume[1] = true, time.Second
+	check("forced idle")
+	m.sfi = forcedIdle{}
+	if _, got := m.next(); got != target {
+		t.Fatal("eligible recipient was skipped")
+	}
+}

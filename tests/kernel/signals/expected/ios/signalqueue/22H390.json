@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "syscalls 0 process 0 blocked 0 handled 1\nsyscalls 0 process 0 blocked 1 handled 1\nsyscalls 0 process 1 blocked 0 handled 1\nsyscalls 0 process 1 blocked 1 handled 1\nsyscalls 1 process 0 blocked 0 handled 1\nsyscalls 1 process 0 blocked 1 handled 1\nsyscalls 1 process 1 blocked 0 handled 1\nsyscalls 1 process 1 blocked 1 handled 1\n",
+  "version": "18.7.12"
+}

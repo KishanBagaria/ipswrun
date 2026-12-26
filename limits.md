@@ -7,7 +7,7 @@ Where guests differ from a Mac or iPhone. Calls that stop the run and name thems
 | Rank | Gap | Impact | Scope |
 | --- | --- | --- | --- |
 | 1 | [Daemon activation](#daemons-on-demand) | Frameworks silently lose services unless selected with `--on-demand`. Both platforms hit `AppleKeyStore` failures starting `tccd`. | Per daemon |
-| 2 | Signal latency | A runnable target can still wait behind other threads. Sampling resolution depends on the backend's preemption interval. | Scheduler |
+| 2 | Signal latency | Bursts of signals compete for turns. CPU sampling depends on backend preemption. | Scheduler |
 | 3 | [Socket domains](#networking) | Missing non-IP protocols, and raw IP beyond the loopback. Unknown domains return `EAFNOSUPPORT`. | Air-gapped by default |
 | 4 | [Drivers and hardware](#the-io-registry) | Most devices lack NVRAM, HID and `AppleKeyStore`. Display, sensors, MobileGestalt and other kexts remain incomplete. | Depends on image and hardware |
 | 5 | Multiple CPUs | Syscalls, traps and faults share one lock. Guests see one performance level. | No multicore Unicorn or P/E topology |

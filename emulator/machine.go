@@ -87,6 +87,7 @@ type Machine struct {
 	fse          fsEvents                 // who watches the files' changes (see fsevents.go)
 	turnOf       *thread                  // the thread that has the engine, and since when: see turn in cputimers.go
 	turnSince    time.Time
+	signalTurn   bool                           // a signal handler just took a turn ahead of the run queue
 	xattrs       map[hostFile]map[string][]byte // the extended attributes of the home's and mounts' files (see metadata.go)
 	ioMain       *port                          // what IOKit's searches are sent to, once a process has asked for it
 	ioPower      *port                          // the port of the kernel's service for the system's power, once a process has it (power.go)
@@ -1257,6 +1258,40 @@ func (m *Machine) live() []*Process {
 	return out
 }
 
+// XNU sets a BSD AST on the recipient and kicks its processor if it
+// is running. A queued recipient in a guest with only one or two CPUs
+// can otherwise wait a full quantum for every peer in front of it.
+// limit(diverge): The scheduler can advance one pending handler between ordinary turns, without modeling XNU's dynamic priorities.
+// Keep the ordinary cursor in place so a signal flood cannot starve it.
+func (m *Machine) nextHandler(ordinary *thread) (*Process, *thread) {
+	if m.signalTurn || ordinary == nil {
+		m.signalTurn = false
+		return nil, nil
+	}
+	var process *Process
+	var target *thread
+	for _, p := range m.procs {
+		if len(p.pending) == 0 || p.exited || p.stopped || p.inKextRPC {
+			continue
+		}
+		for _, s := range p.pending {
+			t := s.to
+			if t == nil || t.runningOn != nil || p.sigactions[s.sig].handler <= sigIgnore ||
+				!s.takes(t) || !p.dispatchable(t) {
+				continue
+			}
+			if t == ordinary {
+				return nil, nil
+			}
+			if target == nil || t.ready < target.ready {
+				process, target = p, t
+			}
+		}
+	}
+	m.signalTurn = target != nil
+	return process, target
+}
+
 // next is the thread whose turn it is once the running one gave its turn up: of all that can
 // run, in any process, the one that has been able to longest, the one that just gave its turn
 // up while it still could going behind the rest. That is a Mac's run queue for threads of one
@@ -1278,6 +1313,9 @@ func (m *Machine) next() (*Process, *thread) {
 				process, first = p, t
 			}
 		}
+	}
+	if p, t := m.nextHandler(first); t != nil {
+		return p, t
 	}
 	return process, first
 }

@@ -434,12 +434,16 @@ func (m *Machine) mcNextRunnableLocked() (*Process, *thread) {
 		for i := range tn {
 			ti := (tStart + i) % tn
 			if t := p.threads[ti]; p.dispatchable(t) && t.runningOn == nil {
+				if owner, target := m.nextHandler(t); target != nil {
+					return owner, target
+				}
 				p.mcRRThread = (ti + 1) % tn
 				m.mcRRProc = (idx + 1) % n
 				return p, t
 			}
 		}
 	}
+	m.signalTurn = false
 	return nil, nil
 }
 

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
-| Structured `// limit(...)` annotations | 504 |
+| Structured `// limit(...)` annotations | 505 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2451,6 +2451,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Local sockets use XNU's default SB_MAX (8 MiB), measured on macOS. A smaller mbuf pool can reduce this cap, unmeasured on iOS. |
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Until the queued writes are expanded into mbufs, EVFILT_WRITE uses only the byte limit. SO_SNDLOWAT expands them before checking space. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
+| `diverge` | [`emulator/machine.go`](emulator/machine.go) | The scheduler can advance one pending handler between ordinary turns, without modeling XNU's dynamic priorities. |
 | `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout leaves vouchers and auxiliary data unchanged. |
 | `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | A guest store racing a write to the same byte through a descriptor is kept over the write even when it came first; a store of the byte the file already held is not told from none, and the write wins. |
 | `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Host edits are sampled at BSD calls and preemption points. Unchanged size and timestamps can hide edits. Conflicting unsynced stores to the same byte favor the guest. |

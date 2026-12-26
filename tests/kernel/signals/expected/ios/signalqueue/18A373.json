@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "syscalls 0 process 0 blocked 0 handled 1\nsyscalls 0 process 0 blocked 1 handled 1\nsyscalls 0 process 1 blocked 0 handled 1\nsyscalls 0 process 1 blocked 1 handled 1\nsyscalls 1 process 0 blocked 0 handled 1\nsyscalls 1 process 0 blocked 1 handled 1\nsyscalls 1 process 1 blocked 0 handled 1\nsyscalls 1 process 1 blocked 1 handled 1\n",
+  "version": "14.0"
+}

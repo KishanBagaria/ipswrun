@@ -1,0 +1,8 @@
+syscalls 0 process 0 blocked 0 handled 1
+syscalls 0 process 0 blocked 1 handled 1
+syscalls 0 process 1 blocked 0 handled 1
+syscalls 0 process 1 blocked 1 handled 1
+syscalls 1 process 0 blocked 0 handled 1
+syscalls 1 process 0 blocked 1 handled 1
+syscalls 1 process 1 blocked 0 handled 1
+syscalls 1 process 1 blocked 1 handled 1

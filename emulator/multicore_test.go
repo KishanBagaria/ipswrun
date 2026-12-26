@@ -538,3 +538,21 @@ func TestPsynchRWResetOwed(t *testing.T) {
 		t.Fatalf("rdlock owed the lock: ret=%#x state=%v, want it let in", got, p.current.state)
 	}
 }
+
+func TestHandlerRespectsMulticoreRoundRobin(t *testing.T) {
+	m := &Machine{cpus: 2}
+	p, q := &Process{m: m}, &Process{m: m}
+	m.procs = []*Process{p, q}
+	first, second := &thread{of: p}, &thread{of: p}
+	other, running, target := &thread{of: q}, &thread{of: q, runningOn: &vmVCPU{}}, &thread{of: q}
+	p.threads = []*thread{first, second}
+	q.threads = []*thread{other, running, target}
+	q.sigactions[30].handler = codeAddr
+	q.pending = []pendingSignal{{sig: 30, to: running}, {sig: 30, to: target}}
+	for i, want := range []*thread{target, first, target, other, target, second, target} {
+		owner, got := m.mcNextRunnableLocked()
+		if got != want || owner != want.of {
+			t.Fatalf("turn %d: advanced the ordinary cursor or double-scheduled a recipient", i)
+		}
+	}
+}
