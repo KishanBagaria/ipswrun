@@ -53,11 +53,11 @@ type udp struct {
 	far       uint16
 	farOlder  bool
 	tracked   bool // flow tracking has started (see recordOverhead)
-	waiting   []udpDatagram
-	failed    int64    // what went wrong, to be said once: nobody had the port it is connected to
-	reuse     bool     // SO_REUSEADDR
-	share     bool     // SO_REUSEPORT
-	necpUUID  [16]byte // SO_NECP_CLIENTUUID: the NECP client it was given to, or nothing
+	udpQueue
+	failed   int64    // what went wrong, to be said once: nobody had the port it is connected to
+	reuse    bool     // SO_REUSEADDR
+	share    bool     // SO_REUSEPORT
+	necpUUID [16]byte // SO_NECP_CLIENTUUID: the NECP client it was given to, or nothing
 	// The options that are kept and said back and do nothing more here: SO_BROADCAST,
 	// SO_DONTROUTE, SO_KEEPALIVE, SO_NOWAKEFROMSLEEP, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and
 	// IPV6_TCLASS, by level and number.
@@ -215,17 +215,6 @@ func (u *udp) getpeername(p *Process, _ *socket, a []uint64) int64 {
 }
 
 func (u *udp) stat(p *Process, _ *socketFD) []byte { return p.udpStat(u) }
-
-// soreadable and filt_soread compare sb_cc (including addresses
-// and control data) with the low-water mark. EVFILT_READ reports
-// only the payload, even for a readable zero-length datagram.
-func (u *udp) queuedBytes() (total, payload int64) {
-	for _, d := range u.waiting {
-		payload += int64(len(d.data))
-		total += int64(d.overhead + len(d.stamp) + len(d.contStamp) + len(d.beside))
-	}
-	return total + payload, payload
-}
 
 func (u *udp) readThreshold(asked int64) int64 {
 	if u.failed != 0 {
@@ -879,7 +868,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		if result >= 0 {
 			if !older {
 				u.info.Headroom = udpRoomIPv6
-			} else if u.info.LastOutIf != 1 || u.info.Headroom == udpRoomExternal {
+			} else if u.info.LastOutIf != 1 {
 				u.info.Headroom = udpRoomIPv4
 			}
 			u.info.LastOutIf = 1
@@ -940,20 +929,9 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	}
 	r := to[0]
 	ru := r.udpProto()
-	// How much a Mac's holds is by what its kernel keeps a datagram in, which is 16 to 32
-	// bytes more than the datagram, as measured of two sizes: what fits by the larger is
-	// taken, what does not by the smaller is lost, and between the two the run stops.
-	least, most := uint64(len(data))+16, uint64(len(data))+32
-	for _, d := range ru.waiting {
-		least, most = least+uint64(len(d.data))+16, most+uint64(len(d.data))+32
-	}
-	switch {
-	case r.cantReceive || least > uint64(ru.takes): // lost, and the sender is not told: as measured
+	if r.cantReceive {
 		p.m.nstatDatagram(s, r, len(data))
 		return int64(len(data))
-	case most > uint64(ru.takes), len(ru.waiting) >= 1000, uint64(len(ru.waiting)+1)*256 > uint64(ru.takes): // a Mac told to hold 4096 kept 17 to 22 small ones, and 171 told 32768
-		p.udpStops(s, "a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them", nil)
-		return -eNOSYS
 	}
 	// Its kind of service, or its class: what was beside the send (one int, of the kind IP_TOS
 	// or IPV6_TCLASS) or else what the socket was told. One of the older domain sent something
@@ -980,7 +958,19 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	}
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, u.hops())
 	p.m.nstatDatagram(s, r, len(data))
-	ru.waiting = append(ru.waiting, udpDatagram{headroom: u.info.Headroom, overhead: ru.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
+	packet := udpDatagram{
+		headroom: u.info.Headroom, overhead: ru.recordOverhead(p.m), data: data, port: u.port,
+		older: older, stamp: stamp, contStamp: contStamp, beside: rest,
+	}
+	if fits, known := ru.packetFits(p.m, packet); !known {
+		p.udpStops(s, "a receive queue needing an unknown UDP mbuf charge", nil)
+		return -eNOSYS
+	} else if !fits {
+		// A full socket loses the packet. The sender still succeeded.
+		return int64(len(data))
+	}
+	packet.data = append([]byte(nil), data...)
+	ru.enqueuePacket(packet)
 	p.m.socketAsked(p, r)
 	// udp_input wakes on every successful append, even below SO_RCVLOWAT.
 	// The network stack delivers SIGIO with zero PID and UID.
@@ -1069,7 +1059,7 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 	p.put(op, d.data[:n])
 	op.done = int64(n)
 	if op.flags&messagePeek == 0 {
-		u.waiting = u.waiting[1:]
+		u.removePacket(p.m)
 		p.socketChanged(s)
 	}
 	from := d.from
@@ -1340,6 +1330,8 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 				p.socketChanged(f.sock)
 			}
 			return le32(uint32(failed)), 0, true
+		case optionDatagramCount:
+			return le32(uint32(len(u.waiting))), 0, true
 		case optionToRead: // how long the one is that waits first
 			if len(u.waiting) > 0 {
 				return le32(uint32(len(u.waiting[0].data))), 0, true
@@ -1748,18 +1740,22 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		u.share = value != 0
 	case a[1] == levelSocket && a[2] == optionNoSignal:
 		f.noSigpipe = value != 0
-	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize) && value == 0, a[1] == levelSocket && a[2] == optionSendSize && int32(value) < 0: // 0 of both and -1 of the first were measured
-		return -eINVAL
-	case a[1] == levelSocket && a[2] == optionSendSize && int32(value) > 0:
-		u.info.SendResized = true
-		u.sends = min(value, udpMost)
-		low := [2]uint64{levelSocket, optionSendLeast}
-		u.kept[low] = min(u.kept[low], u.sends)
-	case a[1] == levelSocket && a[2] == optionReceiveSize && int32(value) > 0 && len(u.waiting) == 0:
-		u.info.ReceiveResized = true
-		u.takes = min(value, udpMost)
-		low := [2]uint64{levelSocket, optionReceiveLeast}
-		u.kept[low] = min(u.kept[low], u.takes)
+	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize):
+		// sbreserve leaves a live queue in place even when shrinking
+		// below its occupancy. Only subsequent appends check sbspace.
+		if int32(value) <= 0 {
+			return -eINVAL
+		}
+		high, resized, option := &u.takes, &u.info.ReceiveResized, uint64(optionReceiveLeast)
+		if a[2] == optionSendSize {
+			high, resized, option = &u.sends, &u.info.SendResized, optionSendLeast
+		}
+		if value > udpMost && *high == udpMost {
+			return -eNOBUFS
+		}
+		*high, *resized = min(value, udpMost), true
+		low := [2]uint64{levelSocket, option}
+		u.kept[low] = min(u.kept[low], *high)
 	case a[1] == levelSocket && (a[2] == optionReceiveLeast || a[2] == optionSendLeast):
 		// SO_RCVLOWAT and SO_SNDLOWAT (tests/kernel/sockets/udpleast.c, as measured): kept and
 		// said back, no more than the size it goes with; none and less are EINVAL.
@@ -1857,7 +1853,7 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 		s.cantReceive = true
 		u := s.udpProto()
 		s.selecting[0] = false
-		u.waiting, u.takes, u.gives[1] = nil, 0, 0
+		u.udpQueue, u.takes, u.gives[1] = udpQueue{}, 0, 0
 		u.kept[[2]uint64{levelSocket, optionReceiveLeast}] = 0
 	}
 	if how != 0 {
@@ -1902,7 +1898,7 @@ func (p *Process) udpClosed(s *socket) {
 		u.host = nil
 	}
 	p.m.udpDropPort(s)
-	u.waiting = nil
+	u.udpQueue = udpQueue{}
 }
 
 // necpSocketUUID is setsockopt of the NECP client a socket of the internet is given to
@@ -2097,7 +2093,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			continue
 		}
 		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
-		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
+		o.enqueuePacket(udpDatagram{overhead: o.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
 		p.m.socketAsked(p, r)
 		// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
 		r.networkWake(p.m, true, false)

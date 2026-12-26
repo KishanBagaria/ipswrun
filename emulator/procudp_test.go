@@ -4,10 +4,9 @@ import "testing"
 
 func TestSnapshotUDPPCBInfo(t *testing.T) {
 	want := udpPCBInfo{Headroom: udpRoomIPv6, Generation: 12, Anonymous: true, FromAny: true, SendResized: true, ReceiveResized: true}
-	u := &udp{info: want, waiting: []udpDatagram{
-		{data: make([]byte, 257), older: true, overhead: 16, headroom: udpRoomNone},
-		{data: make([]byte, 257), older: true, overhead: 32, headroom: udpRoomIPv4},
-	}}
+	u := &udp{info: want}
+	u.enqueuePacket(udpDatagram{data: make([]byte, 257), older: true, overhead: 16, headroom: udpRoomNone})
+	u.enqueuePacket(udpDatagram{data: make([]byte, 257), older: true, overhead: 32, headroom: udpRoomIPv4})
 	e := snapEncoder{pairIDs: make(map[*socketPair]uint32)}
 	s := &socket{proto: u, pair: &socketPair{id: 1}, privileged: true, selecting: [2]bool{true, false}}
 	saved := e.encodeSocket(s, 1)
@@ -28,7 +27,9 @@ func TestSnapshotUDPPCBInfo(t *testing.T) {
 
 func TestUDPQueueMemory(t *testing.T) {
 	m := Machine{mbufs: layoutFor(288, 288)}
-	u := udp{waiting: []udpDatagram{{overhead: 16, older: true}, {overhead: 32, older: true, data: []byte("a")}}}
+	var u udp
+	u.enqueuePacket(udpDatagram{overhead: 16, older: true})
+	u.enqueuePacket(udpDatagram{overhead: 32, older: true, data: []byte("a")})
 	if n, ok := m.udpQueueMemory(&u); !ok || n != 3072 {
 		t.Fatalf("queued empty IPv4 and tracked IPv4 charges = %d, %t", n, ok)
 	}
@@ -38,7 +39,8 @@ func TestUDPQueueMemory(t *testing.T) {
 		{overhead: 16, from: make([]byte, 16)},
 		{overhead: 0},
 	} {
-		u.waiting = []udpDatagram{d}
+		u.udpQueue = udpQueue{}
+		u.enqueuePacket(d)
 		if _, ok := m.udpQueueMemory(&u); ok {
 			t.Fatal("unmeasured UDP allocation accepted")
 		}

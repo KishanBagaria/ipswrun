@@ -6287,9 +6287,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 		}
 	case "udp":
 		if u := sk.UDP; u != nil {
-			wait := make([]udpDatagram, len(u.Waiting))
-			for i, dg := range u.Waiting {
-				wait[i] = d.m.fromSnapUDPDatagram(dg)
+			queue := udpQueue{waiting: make([]udpDatagram, 0, len(u.Waiting))}
+			for _, dg := range u.Waiting {
+				queue.enqueuePacket(d.m.fromSnapUDPDatagram(dg))
 			}
 			m4 := make(map[ipv4McastKey]bool, len(u.Mcast4))
 			for k, v := range u.Mcast4 {
@@ -6300,14 +6300,14 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				m6[ipv6McastKey{addr: k.Addr, ifindex: k.Ifindex}] = v
 			}
 			info := u.Info
-			if info.Headroom == udpRoomUnknown && u.Sent {
+			if info.Headroom == udpRoomUnknown && u.Sent && info.LastOutIf != 1 {
 				info.Headroom = udpRoomExternal
 			}
 			s.proto = &udp{
 				info:    info,
 				tracked: u.Tracked,
 				six:     u.Six, only: u.Only, mapped: u.Mapped, port: u.Port, any: u.Any, connected: u.Connected,
-				far: u.Far, farOlder: u.FarOlder, waiting: wait, failed: u.Failed,
+				far: u.Far, farOlder: u.FarOlder, udpQueue: queue, failed: u.Failed,
 				reuse: u.Reuse, share: u.Share, necpUUID: u.NecpUUID, kept: maps.Clone(u.Kept),
 				mcast4: m4, mcast6: m6,
 				sends: u.Sends, takes: u.Takes, gives: u.Gives,

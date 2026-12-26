@@ -112,7 +112,7 @@ func testSocketRestart(t *testing.T, backend Backend) {
 				if u.port != s.udpProto().port || len(u.waiting) != 2 || string(u.waiting[0].data) != "first" || string(u.waiting[1].data) != "second" {
 					t.Error("lost listener or datagrams")
 				}
-				u.waiting = nil
+				u.udpQueue = udpQueue{}
 				r.exit(next, "clean")
 				if len(r.activationDue) != 0 {
 					t.Error("empty socket rescheduled job")

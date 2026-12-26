@@ -2257,7 +2257,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpSend` | `unimplemented` | a datagram between the two Internet domains to a socket that asked to be told more beside it |
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
 | `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
-| `Process.udpSend` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
+| `Process.udpSend` | `unimplemented` | a receive queue needing an unknown UDP mbuf charge |
 | `Process.udpSend` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
@@ -2477,7 +2477,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/process.go`](emulator/process.go) | on any other device 0x10D is the host's (1), and JCTL_EL0, which only a program with com.apple.private.verified-jit asks for, faults. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
-| `diverge` | [`emulator/procudp.go`](emulator/procudp.go) | Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf. |
 | `diverge` | [`emulator/protection.go`](emulator/protection.go) | the machine's boot is the host's, before the runs that went before and the data volume's making, so a last unmount after the volume's mount is said as the mount's time; a Mac's is always before it. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
@@ -2504,6 +2503,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0. |
 | `diverge` | [`emulator/udp.go`](emulator/udp.go) | Before the first send ::1 always reports lo0 here. A Mac sometimes returned no interface. |
+| `diverge` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf. |
 | `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
@@ -2829,7 +2829,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/procs.go`](emulator/procs.go) | whether a user that may read its user's tasks, and has no entitlement to look at them, may look at them |
-| `unmeasured` | [`emulator/procudp.go`](emulator/procudp.go) | UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | of what is not of an APFS volume (anything of /dev, a descriptor of no path), of a request whose addresses are not the guest's, and on iOS, this request stops. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop. |
@@ -2870,6 +2869,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | with no card, IP_ADD_MEMBERSHIP of no interface joins on the loopback, where the source finds no interface (EADDRNOTAVAIL) unless a route to the group goes by it |
+| `unmeasured` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/wire.go`](emulator/wire.go) | a reply goes to all where the request asked for one (the broadcast flag) and to the machine's address and hardware address where it did not, from RFC 2131; only the first was measured |

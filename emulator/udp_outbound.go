@@ -44,7 +44,7 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 					port = uint16(fromName[2])<<8 | uint16(fromName[3])
 				}
 				stamp, contStamp, rest := m.udpBeside(u, 0, 64)
-				u.waiting = append(u.waiting, udpDatagram{
+				u.enqueuePacket(udpDatagram{
 					overhead:  u.recordOverhead(m),
 					data:      payload,
 					port:      port,
