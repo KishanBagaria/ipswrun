@@ -502,6 +502,7 @@ type Process struct {
 	vaultPassed      bool // the call being answered is one a user may make of a data vault (see describe)
 
 	regions                                     []*region // sorted by start
+	sharedFileRegions                           int       // regions through which this process can observe a host write
 	mapped                                      map[uint64]pageSource
 	endResident                                 uint64 // its resident size as its memory was given back, once it ended (see ended.go)
 	dirs                                        taskDirectories
@@ -988,6 +989,9 @@ func (p *Process) addRegion(r *region) *region {
 	p.regions = slices.Insert(p.regions, i, r)
 	if r.shared != nil {
 		r.shared.retain()
+		if r.shared.file != nil {
+			p.sharedFileRegions++
+		}
 	}
 	return r
 }
@@ -2097,9 +2101,7 @@ func (p *Process) step() bool {
 	// the host's: so the clock's alarm stops the engine instead, as Unicorn's timer would.
 	p.resume = false
 	p.quiet = false // it has the turn: what it waits for after is not what it waited for before
-	if len(p.m.mappedFiles) != 0 {
-		p.m.pollMapped(p.m.clock.now())
-	}
+	p.pollMapped()
 	limit, settling := p.m.runLimit(), !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
@@ -2246,9 +2248,8 @@ func (p *Process) interrupt(number uint32) {
 		// be counted, or to be so no longer, is started again as it now is to be run.
 		counted := p.counted()
 		p.cpu.spun = 0
-		now := p.m.clock.now()
-		p.m.pollMapped(now)
-		if counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
+		p.pollMapped()
+		if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
 			p.yield, p.cpu.looked = true, now
 		} else if counted && p.cpu.counting && p.turnUp() {
 			p.yield = true

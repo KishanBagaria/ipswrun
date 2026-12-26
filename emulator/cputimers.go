@@ -56,7 +56,7 @@ const linger = 100 * time.Millisecond
 // counted says whether the process is run so many instructions at a time.
 func (p *Process) counted() bool {
 	c, now := &p.cpu, p.m.clock.now()
-	if p.timed() || len(p.m.mappedFiles) != 0 {
+	if p.timed() || p.sharedFileRegions != 0 {
 		c.until = now.Add(linger)
 		return true
 	}

@@ -5855,6 +5855,18 @@ func (d *snapDecoder) decode() error {
 		}
 	}
 
+	// Regions were restored before their shared objects were bound
+	// to host files. Rebuild the count that addRegion maintains.
+	if len(m.mappedFiles) != 0 {
+		for _, p := range d.procs {
+			for _, r := range p.regions {
+				if r.shared != nil && r.shared.file != nil {
+					p.sharedFileRegions++
+				}
+			}
+		}
+	}
+
 	// kextHost (if saved).
 	if sm.HasKext && sm.Kext != nil {
 		k, err := d.decodeKext(sm.Kext)

@@ -274,6 +274,9 @@ func testSnapshotMappedChangeTime(t *testing.T, backend Backend) {
 		onMain(func() {
 			defer restored.Close()
 			q := restored.Main()
+			if q.sharedFileRegions != 2 {
+				t.Errorf("%s: restored %d shared file regions, want 2", mode, q.sharedFileRegions)
+			}
 			if mode == "copy" {
 				if _, err := os.Stat(filepath.Join(upper, "reader")); !os.IsNotExist(err) {
 					t.Errorf("copied a read-only mapping into the writable layer: %v", err)

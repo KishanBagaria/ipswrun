@@ -492,6 +492,49 @@ func TestMappedFileHostChanges(t *testing.T) {
 	})
 }
 
+// A process with a shared file needs to be preemptible, but its
+// mapping alone must not start instruction counting in another task.
+func TestMappedFileCounting(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, err := p.m.newProcess(p.exePath, p.exe, GuestExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.stopped = true
+		path := filepath.Join(t.TempDir(), "shared")
+		host, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path}, host: host})
+		at := sysMmap(p, []uint64{0, 3 * pageSize, protRead, mapShared, n, 0})
+		p.closeFD(n)
+		if at < 0 || !p.counted() {
+			t.Fatalf("mapping %d did not enable preemption", at)
+		}
+		addr := uint64(at)
+		p.unmap(addr+pageSize, addr+2*pageSize)
+		if p.sharedFileRegions != 2 {
+			t.Errorf("partial unmap left %d regions", p.sharedFileRegions)
+		}
+		p.stopped, q.stopped = true, false
+		if q.counted() {
+			t.Error("idle owner's mapping started counting unrelated instructions")
+		}
+		p.stopped = false
+		if !q.counted() {
+			t.Error("runnable competitor no longer preempts")
+		}
+		q.stopped = true
+		p.unmap(addr, addr+3*pageSize)
+		p.cpu.until = time.Time{} // skip the linger after the last mapping
+		if p.sharedFileRegions != 0 || p.counted() {
+			t.Error("unmapped process still counted")
+		}
+	})
+}
+
 // A thread waiting on a byte may be the machine's only runnable
 // thread. No syscall, timer or competing thread can end its turn.
 func TestMappedFileSpin(t *testing.T) {

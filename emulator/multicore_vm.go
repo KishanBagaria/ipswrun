@@ -639,9 +639,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 				return
 			}
 		}
-		if len(m.mappedFiles) != 0 {
-			m.pollMapped(m.clock.now())
-		}
+		p.pollMapped()
 		now := m.clock.now()
 		limit, settling := m.runLimit(), m.procs[0].exited
 		if !now.Before(limit) || m.mcTimedOut.Load() {
@@ -659,7 +657,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		}
 		var quantumMicros uint64
 		switch {
-		case p.timed() || len(m.mappedFiles) != 0:
+		case p.timed() || p.sharedFileRegions != 0:
 			quantumMicros = min(uint64(vmQuantumMicros), remMicros)
 		case runnable:
 			quantumMicros = min(uint64(5000), remMicros)

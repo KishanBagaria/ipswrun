@@ -297,8 +297,9 @@ func (mf *mappedFile) touch(modified bool) {
 // vfs_cluster.c). A guest can wait for a changed byte without entering
 // the kernel. Check at preemption points and in loops of Mach traps,
 // at most once per look interval across all CPUs (maphost.py).
-func (m *Machine) pollMapped(now time.Time) {
-	if len(m.mappedFiles) != 0 && now.Sub(m.mappedChecked) >= look {
+func (p *Process) pollMapped() {
+	m := p.m
+	if p.sharedFileRegions != 0 && m.clock.now().Sub(m.mappedChecked) >= look {
 		m.refreshMapped()
 	}
 }

@@ -98,6 +98,11 @@ func (s *sharedMemory) release() { s.releaseBy(nil) }
 // reference remains. The last user can be a Mach memory entry port or
 // a kernel mapping, as well as a region in a process's address space.
 func (s *sharedMemory) releaseBy(p *Process) {
+	// A process gives up a region (addRegion). References held by
+	// ports, the kernel and descriptors go through release with nil.
+	if p != nil && s.file != nil {
+		p.sharedFileRegions--
+	}
 	s.refs--
 	if s.refs <= 0 {
 		s.free()
