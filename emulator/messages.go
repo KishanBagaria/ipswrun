@@ -93,7 +93,7 @@ func sysRecvmsg(p *Process, a []uint64) int64 {
 // for a fileglob pointer in place of every 32-bit descriptor, but the
 // length charged to the socket is still the original control length.
 func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
-	b, errno := p.copyRights(h)
+	b, errno := p.copyControl(h)
 	if errno != 0 {
 		return nil, errno
 	}
@@ -102,7 +102,7 @@ func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
 
 // sockargs copies the control bytes before sosend can wait. unp_internalize
 // resolves the descriptor numbers only when the protocol gets the record.
-func (p *Process) copyRights(h messageHeader) ([]byte, int64) {
+func (p *Process) copyControl(h messageHeader) ([]byte, int64) {
 	if h.beside == 0 {
 		return nil, 0
 	}

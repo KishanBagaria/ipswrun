@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 919 sites across 153 files |
 | Structured `// limit(...)` annotations | 504 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -209,7 +209,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
-| [`emulator/udp.go`](emulator/udp.go) | 24 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 23 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 7 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -666,10 +666,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.startDatagram` | `unimplemented` | sendmsg_x that has to wait |
 | `datagrams.enqueue` | `unimplemented` | a local datagram queue needing the kernel's mbuf layout |
 | `datagrams.enqueue` | `unimplemented` | a local datagram source address over 224 bytes with unknown mbuf layout |
 | `datagrams.getsockopt` | `unimplemented` | getsockopt of a local datagram option that was not measured |
-| `datagrams.sendMessage` | `unimplemented` | sendmsg_x that has to wait |
 | `datagrams.setsockopt` | `unimplemented` | local datagram send timeout beyond the emulated clock range |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
 
@@ -2237,7 +2237,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (24)</summary>
+<summary><code>emulator/udp.go</code> (23)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -2252,18 +2252,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpKeeps` | `unimplemented` | setsockopt of the range a port is chosen from, in a way that was not measured |
 | `Process.udpKeeps` | `unimplemented` | setsockopt with a value that is not four bytes |
 | `Process.udpPacketOptions` | `unimplemented` | sendmsg with an unmeasured control message |
-| `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
-| `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
-| `Process.udpSend` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
-| `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
-| `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSendGroup` | `unimplemented` | a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more |
 | `Process.udpSendGroup` | `unimplemented` | sendmsg to a group with something beside the bytes |
 | `Process.udpTo` | `unimplemented` | *(dynamic)* |
+| `Process.udpTransmit` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
+| `Process.udpTransmit` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
+| `Process.udpTransmit` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
+| `Process.udpTransmit` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
+| `Process.udpTransmit` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |
 | `udp.getsockopt` | `unimplemented` | getsockopt of an option |
 | `udp.ioctl` | `unimplemented` | an ioctl |
-| `udp.trySend` | `unimplemented` | a send that waited |
 | `udp.udpBindAddress` | `unimplemented` | bind to an address of the newer Internet domain that was not measured |
 
 </details>

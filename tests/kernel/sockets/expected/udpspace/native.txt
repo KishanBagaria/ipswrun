@@ -1,0 +1,66 @@
+4 to one 15 nb flags0 = -40 bound0 signal0
+4 to batch 15 nb flags0 = -40 bound0 signal0
+4 to one 16 nb flags0 = -35 bound0 signal0
+4 to batch 16 nb flags0 = -35 bound0 signal0
+4 to one 17 nb flags0 = -35 bound0 signal0
+4 to batch 17 nb flags0 = -35 bound0 signal0
+4 to one 18 nb flags0 = -35 bound0 signal0
+4 to batch 18 nb flags0 = -35 bound0 signal0
+4 to one 19 nb flags0 = 3 bound1 signal0 abc 0/27=24
+4 to batch 19 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 to one 18 timeout flags0 = -35 bound0 signal0
+4 to one 18 timeout flags20000 = -35 bound0 signal0
+waiting 3/0 3/0 4 to one 18 resize flags0 = -35 bound0 signal0
+waiting 3/0 3/0 4 to one 18 wake flags80 = 3 bound1 signal0 Zbc 0/27=24
+waiting 3/0 3/0 4 to one 18 shrink flags0 = -40 bound0 signal0
+waiting 3/0 3/0 4 to one 18 interrupt flags0 = -4 bound0 signal30
+4 peer one 15 nb flags0 = -40 bound1 signal0
+4 peer batch 15 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 peer one 16 nb flags0 = -35 bound1 signal0
+4 peer batch 16 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 peer one 17 nb flags0 = -35 bound1 signal0
+4 peer batch 17 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 peer one 18 nb flags0 = -35 bound1 signal0
+4 peer batch 18 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 peer one 19 nb flags0 = 3 bound1 signal0 abc 0/27=24
+4 peer batch 19 nb flags0 = 1 bound1 signal0 abc 0/27=24
+4 peer one 18 timeout flags0 = -35 bound1 signal0
+4 peer one 18 timeout flags20000 = -35 bound1 signal0
+waiting 3/0 3/0 4 peer one 18 resize flags0 = -35 bound1 signal0
+waiting 3/0 3/0 4 peer one 18 wake flags80 = 3 bound1 signal0 Zbc 0/27=24
+waiting 3/0 3/0 4 peer one 18 shrink flags0 = -40 bound1 signal0
+waiting 3/0 3/0 4 peer one 18 interrupt flags0 = -4 bound1 signal30
+waiting 3/0 3/0 4 peer one 18 shutdown flags0 = -32 bound1 signal13
+6 to one 15 nb flags0 = -40 bound0 signal0
+6 to batch 15 nb flags0 = -40 bound0 signal0
+6 to one 16 nb flags0 = -35 bound0 signal0
+6 to batch 16 nb flags0 = -35 bound0 signal0
+6 to one 17 nb flags0 = -35 bound0 signal0
+6 to batch 17 nb flags0 = -35 bound0 signal0
+6 to one 18 nb flags0 = -35 bound0 signal0
+6 to batch 18 nb flags0 = -35 bound0 signal0
+6 to one 19 nb flags0 = 3 bound1 signal0 abc 41/36=24
+6 to batch 19 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 to one 18 timeout flags0 = -35 bound0 signal0
+6 to one 18 timeout flags20000 = -35 bound0 signal0
+waiting 3/0 3/0 6 to one 18 resize flags0 = -35 bound0 signal0
+waiting 3/0 3/0 6 to one 18 wake flags80 = 3 bound1 signal0 Zbc 41/36=24
+waiting 3/0 3/0 6 to one 18 shrink flags0 = -40 bound0 signal0
+waiting 3/0 3/0 6 to one 18 interrupt flags0 = -4 bound0 signal30
+6 peer one 15 nb flags0 = -40 bound1 signal0
+6 peer batch 15 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 peer one 16 nb flags0 = -35 bound1 signal0
+6 peer batch 16 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 peer one 17 nb flags0 = -35 bound1 signal0
+6 peer batch 17 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 peer one 18 nb flags0 = -35 bound1 signal0
+6 peer batch 18 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 peer one 19 nb flags0 = 3 bound1 signal0 abc 41/36=24
+6 peer batch 19 nb flags0 = 1 bound1 signal0 abc 41/36=24
+6 peer one 18 timeout flags0 = -35 bound1 signal0
+6 peer one 18 timeout flags20000 = -35 bound1 signal0
+waiting 3/0 3/0 6 peer one 18 resize flags0 = -35 bound1 signal0
+waiting 3/0 3/0 6 peer one 18 wake flags80 = 3 bound1 signal0 Zbc 41/36=24
+waiting 3/0 3/0 6 peer one 18 shrink flags0 = -40 bound1 signal0
+waiting 3/0 3/0 6 peer one 18 interrupt flags0 = -4 bound1 signal30
+waiting 3/0 3/0 6 peer one 18 shutdown flags0 = -32 bound1 signal13

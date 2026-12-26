@@ -140,9 +140,6 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 	}
 	waits := f.flags&flagNonblock == 0 && flags&(messageDontWait|messageNBIO) == 0
 	how := flags&^messageNBIO | messageDontWait
-	if f.sock.udpProto() != nil {
-		how &^= messageDontWait
-	}
 	for i := uint64(0); i < count; i++ {
 		at := a[1] + manyHeader*i
 		h, _, size, r := p.batchHeader(at)
@@ -153,10 +150,10 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 					h.beside = 0
 				}
 			}
-			if d, ok := f.sock.proto.(*datagrams); ok {
+			if _, local := f.sock.proto.(*datagrams); local || f.sock.udpProto() != nil {
 				// sendit_x checks only the payload against sb_hiwat before
 				// appending the controls and handing the list to sosend_list.
-				r = d.sendMessage(p, f, h, flags, true)
+				r = p.sendDatagramMessage(f, h, flags, true)
 			} else {
 				r = f.sock.proto.sendmsg(p, f, h, []uint64{a[0], at, how})
 			}

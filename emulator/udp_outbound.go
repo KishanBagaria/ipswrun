@@ -247,10 +247,10 @@ func (p *Process) udpConnectHost(s *socket, rawAddr []byte) int64 {
 	return -failed
 }
 
-func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int64 {
+func (p *Process) udpOutboundSend(s *socket, data, rawAddr []byte) int64 {
 	u := s.udpProto()
 	var sa unix.Sockaddr
-	if addr == 0 && u.host == nil {
+	if rawAddr == nil && u.host == nil {
 		// A saved external peer must never resolve to the guest's
 		// loopback just because the host descriptor did not survive.
 		if !p.m.cfg.Network {
@@ -261,8 +261,7 @@ func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int
 			return err
 		}
 	}
-	if addr != 0 {
-		rawAddr := p.read(addr, size)
+	if rawAddr != nil {
 		if !p.udpOutboundCheck(s, rawAddr, "a send") {
 			return -eNOSYS
 		}

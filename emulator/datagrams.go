@@ -77,18 +77,22 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 
 func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
 	f.sock.lastPID = p.pid
-	n, _ := d.sendRecord(p, &pipeOp{f: f, data: data, room: uint64(len(data)), flags: flags}, false)
+	n, _ := p.sendDatagramRecord(&pipeOp{f: f, data: data, room: uint64(len(data)), flags: flags}, false)
 	if written && n > 0 { // FWASWRITTEN in XNU sys_generic.c, unlike send(2)
 		f.flags |= flagWritten
 	}
 	return n
 }
 
-func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
+func (*datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	return p.sendDatagramTo(f, a)
+}
+
+func (p *Process) sendDatagramTo(f *socketFD, a []uint64) int64 {
 	if a[3]&messageSkipFilter != 0 {
 		return -ePERM
 	}
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	size := uint32(a[5])
 	if errno := streamDestination(p, a[4], size); errno != 0 {
 		return errno
@@ -97,19 +101,22 @@ func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
 	if a[4] != 0 {
 		op.from = p.read(a[4], uint64(size))
 	}
-	n, _ := d.sendRecord(p, op, false) // Without controls the record cannot wait.
+	n, _ := p.sendDatagramRecord(op, false) // Without controls the record cannot wait.
 	return n
 }
 
 func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
-	return d.sendMessage(p, f, h, a[2], false)
+	return p.sendDatagramMessage(f, h, a[2], false)
 }
 
-func (d *datagrams) sendMessage(p *Process, f *socketFD, h messageHeader, flags uint64, many bool) int64 {
+// sendit saves the iovec, destination and control data before sosend
+// can wait. The payload itself stays in guest memory until there is
+// space. Local datagrams and UDP share these rules (udpspace.c).
+func (p *Process) sendDatagramMessage(f *socketFD, h messageHeader, flags uint64, many bool) int64 {
 	if flags&messageSkipFilter != 0 {
 		return -ePERM
 	}
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
 		return errno
 	}
@@ -123,12 +130,17 @@ func (d *datagrams) sendMessage(p *Process, f *socketFD, h messageHeader, flags 
 	if h.name != 0 {
 		op.from = p.read(h.name, uint64(h.nameSize))
 	}
-	control, errno := p.copyRights(h)
+	control, errno := p.copyControl(h)
 	if errno != 0 {
 		return errno
 	}
 	op.beside = control
-	if n, ok := d.sendRecord(p, op, many && d.to != nil); ok {
+	return p.startDatagram(op, many)
+}
+
+func (p *Process) startDatagram(op *pipeOp, many bool) int64 {
+	s := op.f.(*socketFD).sock
+	if n, ok := p.sendDatagramRecord(op, many && sendsAtOnce(s)); ok {
 		return n
 	}
 	if many {
@@ -139,7 +151,7 @@ func (d *datagrams) sendMessage(p *Process, f *socketFD, h messageHeader, flags 
 	}
 	waiter := p.current
 	waiter.pipeOp, op.timed = op, waiter
-	p.wait(waitPipe, f.sock.pair.id, d.sendDeadline(p), result{})
+	p.wait(waitPipe, s.pair.id, p.datagramSendDeadline(s), result{})
 	waiter.expired = func() result {
 		waiter.pipeOp = nil
 		return result{x0: eAGAIN, carry: true}
@@ -147,11 +159,17 @@ func (d *datagrams) sendMessage(p *Process, f *socketFD, h messageHeader, flags 
 	return 0
 }
 
-func (d *datagrams) sendDeadline(p *Process) time.Time {
-	if d.sendTimeout == 0 {
+func (p *Process) datagramSendDeadline(s *socket) time.Time {
+	var timeout time.Duration
+	if u := s.udpProto(); u != nil {
+		timeout = u.gives[0]
+	} else {
+		timeout = s.proto.(*datagrams).sendTimeout
+	}
+	if timeout == 0 {
 		return time.Time{}
 	}
-	return p.m.clock.now().Add(d.sendTimeout)
+	return p.m.clock.now().Add(timeout)
 }
 
 func (d *datagrams) sendLimit() int {
@@ -488,9 +506,13 @@ func (p *Process) datagramClosed(s *socket) {
 	d.discardQueue(p)
 }
 
+func (*datagrams) trySend(p *Process, op *pipeOp) (int64, bool) {
+	return p.tryDatagramSend(op)
+}
+
 // A change elsewhere on the pair is not a write wakeup. In particular,
 // increasing SO_SNDBUF alone does not wake an existing sbwait.
-func (d *datagrams) trySend(p *Process, op *pipeOp) (int64, bool) {
+func (p *Process) tryDatagramSend(op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	if s.gone {
 		return -eBADF, true
@@ -498,9 +520,9 @@ func (d *datagrams) trySend(p *Process, op *pipeOp) (int64, bool) {
 	if op.had == int(s.told[1]) {
 		return 0, false
 	}
-	n, ok := d.sendRecord(p, op, false)
+	n, ok := p.sendDatagramRecord(op, false)
 	if !ok {
-		op.timed.deadline = d.sendDeadline(p)
+		op.timed.deadline = p.datagramSendDeadline(s)
 	}
 	return n, ok
 }
@@ -508,10 +530,18 @@ func (d *datagrams) trySend(p *Process, op *pipeOp) (int64, bool) {
 // sosendcheck rejects each part above the high-water mark, but waits
 // for space if only their sum exceeds it. MSG_DONTWAIT alone still
 // waits here. sendit_x passes the already gathered list to sosend_list.
-func (d *datagrams) sendRecord(p *Process, op *pipeOp, batch bool) (int64, bool) {
+func (p *Process) sendDatagramRecord(op *pipeOp, batch bool) (int64, bool) {
 	f := op.f.(*socketFD)
 	s := f.sock
-	limit := uint64(d.sendLimit())
+	u := s.udpProto()
+	d, _ := s.proto.(*datagrams)
+	var limit uint64
+	var connected bool
+	if u != nil {
+		limit, connected = uint64(u.sends), u.connected
+	} else {
+		limit, connected = uint64(d.sendLimit()), d.to != nil
+	}
 	switch {
 	case op.flags&messageOOB != 0:
 		return -eOPNOTSUPP, true
@@ -526,10 +556,15 @@ func (d *datagrams) sendRecord(p *Process, op *pipeOp, batch bool) (int64, bool)
 			p.sendSignal(pendingSignal{sig: sigPipe, status: sigPipe, pid: p.pid, uid: p.uid, to: to})
 		}
 		return -ePIPE, true
-	case d.reset:
+	case u != nil && u.failed != 0:
+		errno := u.failed
+		u.failed = 0
+		p.socketChanged(s)
+		return -errno, true
+	case d != nil && d.reset:
 		d.reset = false
 		return -eCONNRESET, true
-	case len(op.from) == 0 && d.to == nil:
+	case len(op.from) == 0 && !connected:
 		return -eDESTADDRREQ, true
 	case op.room > limit || !batch && uint64(len(op.beside)) > limit:
 		return -eMSGSIZE, true
@@ -547,6 +582,9 @@ func (d *datagrams) sendRecord(p *Process, op *pipeOp, batch bool) (int64, bool)
 		} else {
 			data = append(data, p.read(part.addr, part.size)...)
 		}
+	}
+	if u != nil {
+		return p.udpTransmit(f, data, op.flags, op.from, op.beside), true
 	}
 	with, errno := p.internalizeRights(op.beside, nil)
 	if errno != 0 {

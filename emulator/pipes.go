@@ -66,8 +66,8 @@ type pipeOp struct {
 	room uint64    // how much there is room for in all
 	data []byte    // of a write: what is still to go in, and
 	done int64     // how much has
-	// Of a timed TCP send or receive, or a noncanonical terminal read:
-	// who waits, and how far it had got when its time last began again.
+	// Of a socket send or receive, or a noncanonical terminal read:
+	// who waits, and the progress or write wakeup at the last wait.
 	timed *thread
 	had   int
 	// Of a socket's (see sockets.go): that it sends, and how it was asked to.
@@ -88,7 +88,7 @@ type pipeOp struct {
 	setting []byte // and of settings that wait to be set: what they are (with which request, in flags)
 	// Of a message (sendmsg, recvmsg; see messages.go): the descriptors to go with what is
 	// sent; where the receiver's message is described, and what came beside the bytes.
-	// Of a datagram's receive (see datagrams.go): whom it was from, and how it was marked.
+	// Of a datagram (see datagrams.go): the address sent to or received from and its flags.
 	from       []byte
 	named      bool
 	marks      uint32
@@ -104,9 +104,19 @@ type pipeWaiter interface {
 	tryOp(p *Process, op *pipeOp) (int64, bool)
 }
 
-func isPipeOpID(f fd, id uint64) bool {
-	pf, ok := f.(*pipeFD)
-	return ok && pf.pipe != nil && id == pf.pipe.id
+// The thread keeps its kernel stack during these waits. thread_info
+// reports TH_STATE_WAITING without TH_FLAGS_SWAPPED (udpspace.c).
+func (op *pipeOp) keepsStack(id uint64) bool {
+	if op == nil {
+		return false
+	}
+	switch f := op.f.(type) {
+	case *pipeFD:
+		return f.pipe != nil && id == f.pipe.id
+	case *socketFD:
+		return op.sending && f.sock.udpProto() != nil && id == f.sock.pair.id
+	}
+	return false
 }
 
 // pipeFD is an open end (or both ends, for a FIFO) of a pipe.

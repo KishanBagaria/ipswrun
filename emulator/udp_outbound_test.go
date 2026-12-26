@@ -44,8 +44,8 @@ func TestUDPMixedPorts(t *testing.T) {
 					}
 				}
 				before := u.port
-				p.write(dataAddr, tcpName(false, uint16(peer.LocalAddr().(*net.UDPAddr).Port)))
-				if got := p.udpOutboundSend(r, []byte{1}, dataAddr, 16); got != 1 {
+				dest := tcpName(false, uint16(peer.LocalAddr().(*net.UDPAddr).Port))
+				if got := p.udpOutboundSend(r, []byte{1}, dest); got != 1 {
 					t.Errorf("host send: %d", got)
 					return
 				}
