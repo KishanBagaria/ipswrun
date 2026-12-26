@@ -1567,7 +1567,7 @@ func TestSnapshotUDPQueueAccounting(t *testing.T) {
 	u := &udp{kept: map[[2]uint64]uint32{}}
 	for _, size := range []int{0, 3} {
 		d := udpDatagram{data: make([]byte, size), overhead: u.recordOverhead(m)}
-		u.waiting = append(u.waiting, fromSnapUDPDatagram(toSnapUDPDatagram(d)))
+		u.waiting = append(u.waiting, m.fromSnapUDPDatagram(toSnapUDPDatagram(d)))
 	}
 	if total, payload := u.queuedBytes(); total != 51 || payload != 3 {
 		t.Fatalf("restored UDP queue = %d bytes, %d payload, want 51 and 3", total, payload)

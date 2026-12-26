@@ -879,7 +879,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		if result >= 0 {
 			if !older {
 				u.info.Headroom = udpRoomIPv6
-			} else if u.info.LastOutIf != 1 {
+			} else if u.info.LastOutIf != 1 || u.info.Headroom == udpRoomExternal {
 				u.info.Headroom = udpRoomIPv4
 			}
 			u.info.LastOutIf = 1

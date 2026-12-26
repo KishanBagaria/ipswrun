@@ -95,6 +95,7 @@ const (
 	udpRoomNone
 	udpRoomIPv4
 	udpRoomIPv6
+	udpRoomExternal // reserved space depends on the host route
 )
 
 const (
@@ -118,11 +119,15 @@ func (l mbufLayout) udpDataCharge(n int, older bool, room udpHeadroom) (int, boo
 		reserve = udpIPv4Header + loopHeader
 	case udpRoomIPv6:
 		reserve = udpIPv6Header + loopHeader
-	default:
+	case udpRoomUnknown:
 		// Small packets fit even with the largest loopback reservation.
 		if n > l.mhlen-udpIPv6Header-loopHeader {
 			return 0, false
 		}
+	default:
+		// A non-loopback interface may need more space even for
+		// a short datagram. The previous reservation is unknown.
+		return 0, false
 	}
 	size := n + reserve
 	capacity, charge := l.dataBuffer(size)
@@ -144,6 +149,21 @@ func (l mbufLayout) udpDataCharge(n int, older bool, room udpHeadroom) (int, boo
 	return charge, true
 }
 
+// The overhead contains the source address and, when requested by the
+// kernel alone, the destination. Explicit options are in d.beside.
+func udpHiddenDestination(overhead int) (int, bool) {
+	switch overhead {
+	case 16, 28: // sockaddr_in or sockaddr_in6
+		return 0, true
+	case 32: // IPv4 address and IP_RECVDSTADDR
+		return 16, true
+	case 48, 60: // mapped or native IPv6 with IPV6_PKTINFO
+		return 32, true
+	default:
+		return 0, false
+	}
+}
+
 // sbconcat_mbufs adds the address separately. ip_savecontrol and
 // ip6_savecontrol pack the requested options and any hidden destination
 // into the same control mbuf while they fit in MLEN.
@@ -155,16 +175,11 @@ func (l mbufLayout) udpCharge(d udpDatagram) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	control := len(d.stamp) + len(d.contStamp) + len(d.beside)
-	switch d.overhead {
-	case 32: // IPv4 address and IP_RECVDSTADDR
-		control += 16
-	case 48, 60: // mapped or native IPv6 with IPV6_PKTINFO
-		control += 32
-	case 16, 28:
-	default:
+	destination, ok := udpHiddenDestination(d.overhead)
+	if !ok {
 		return 0, false
 	}
+	control := len(d.stamp) + len(d.contStamp) + len(d.beside) + destination
 	if control > l.mlen {
 		return 0, false
 	}

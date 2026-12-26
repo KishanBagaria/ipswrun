@@ -83,10 +83,38 @@ static void controls(int kind) {
 	finish(p);
 }
 
+static void mixtures(int first, int bytes) {
+	struct pair endpoints[] = {openpair(1, 0), openpair(2, 0)};
+	int s = socket(AF_INET6, SOCK_DGRAM, 0);
+	int order[] = {first, !first, !first, first, first};
+	printf("sendto %s bytes %d", first ? "mapped" : "v6", bytes);
+	for (unsigned i = 0; i < sizeof order / sizeof *order; i++) {
+		struct pair p = endpoints[order[i]];
+		struct sockaddr *a = (void *)&p.to;
+		if (sendto(s, data, bytes, 0, a, a->sa_len) != bytes) {perror("sendto");exit(13);}
+		struct pollfd fd = {p.receiver, POLLIN, 0};
+		if (poll(&fd, 1, 1000) != 1) exit(14);
+		struct buffer b = info(p.receiver);
+		printf(" %u/%u", b.count, b.memory);
+		if (recv(p.receiver, data, sizeof(data), 0) != bytes) exit(15);
+	}
+	for (int i = 0; i < 2; i++) {
+		close(endpoints[i].receiver);
+		close(endpoints[i].sender);
+	}
+	close(s);
+	putchar('\n');
+}
+
 int main(void) {
+	for (int i = 0; i < 2; i++) {
+		mixtures(i, 237);
+		mixtures(i, 257);
+	}
+
 	int sizes[] = {0, 1, 28, 29, 32, 33, 48, 49, 80, 81, 236, 237, 240, 241, 256, 257,
 		288, 289, 1996, 1997, 1999, 2000, 2016, 2017, 2048, 2049, 4044, 4045, 4064,
-		4065, 4096, 4097, 8192, 16353, 65507};
+		4065, 4096, 4097, 8192, 16336, 16337, 16353, 16356, 16357, 32768, 49152, 65507};
 	for (int k = 0; k < 3; k++) {
 		for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
 			struct pair p = openpair(k, 0);

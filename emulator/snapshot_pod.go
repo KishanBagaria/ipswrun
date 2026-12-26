@@ -104,7 +104,13 @@ func toSnapUDPDatagram(d udpDatagram) snapUDPDatagram {
 	}
 }
 
-func fromSnapUDPDatagram(d snapUDPDatagram) udpDatagram {
+func (m *Machine) fromSnapUDPDatagram(d snapUDPDatagram) udpDatagram {
+	// Older saves included SOFLOW metadata even on kernels without it.
+	// Socket options explicitly requested at arrival live in Beside.
+	if d.Headroom == udpRoomUnknown && d.Overhead > 28 && m.localMbufs().withoutFlows {
+		hidden, _ := udpHiddenDestination(d.Overhead)
+		d.Overhead -= hidden
+	}
 	return udpDatagram{
 		headroom: d.Headroom,
 		overhead: d.Overhead,

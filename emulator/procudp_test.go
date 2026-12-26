@@ -103,3 +103,67 @@ func TestUDPSavedDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyUDPDestinations(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		m := &Machine{mbufs: layoutFor(224, 80)}
+		m.mbufs.withoutFlows = legacy
+		d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}}
+		d.decodeSocket(&snapSocket{ID: 1, ProtoKind: "udp", UDP: &snapUDP{Sent: true, Waiting: []snapUDPDatagram{
+			{Overhead: 32, Older: true, Data: []byte{1}},
+			{Overhead: 48, Older: true, Data: []byte{2}},
+			{Overhead: 60, Data: []byte{3}},
+			{Overhead: 16, Older: true, Beside: make([]byte, 16), Data: []byte{4}},
+		}}})
+		u := d.sockets[1].udpProto()
+		if u.info.Headroom != udpRoomExternal {
+			t.Fatal("forgot previous external send")
+		}
+		bytes, memory := int64(176), 3072
+		if legacy {
+			bytes, memory = 96, 2304
+		}
+		if got, payload := u.queuedBytes(); got != bytes || payload != 4 {
+			t.Fatalf("legacy=%t: bytes %d/%d", legacy, got, payload)
+		}
+		if got, ok := m.udpQueueMemory(u); !ok || got != memory {
+			t.Fatalf("legacy=%t: charge %d known=%t", legacy, got, ok)
+		}
+	}
+}
+
+func TestUDPReturnToLoopback(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.m.mbufs = layoutFor(288, 288)
+		recv := uint64(sysSocket(p, []uint64{domainInternet, 2, 0}))
+		send := uint64(sysSocket(p, []uint64{domainInternet, 2, 0}))
+		r := p.fds[recv].(*socketFD)
+		w := p.fds[send].(*socketFD)
+		p.write(dataAddr, tcpName(false, 50001))
+		if got := r.sock.proto.bind(p, r.sock, []uint64{recv, dataAddr, 16}); got != 0 {
+			t.Errorf("bind = %d", got)
+			return
+		}
+		// A previous non-loopback send left an unknown interface header.
+		out := w.sock.udpProto()
+		out.info.Headroom, out.info.LastOutIf, out.sent = udpRoomExternal, 2, true
+		for _, n := range []int{1, 257} {
+			if got := p.udpSend(w, make([]byte, n), 0, dataAddr, 16, nil); got != int64(n) {
+				t.Errorf("send %d: %d", n, got)
+				return
+			}
+		}
+		q := r.sock.udpProto().waiting
+		if len(q) != 2 || q[0].headroom != udpRoomExternal || q[1].headroom != udpRoomIPv4 {
+			t.Errorf("wrong reservation after returning to loopback: %d packets", len(q))
+			return
+		}
+		if _, ok := p.m.mbufs.udpCharge(q[0]); ok {
+			t.Error("inferred unknown outside reservation")
+		}
+		if got, ok := p.m.mbufs.udpCharge(q[1]); !ok || got != 3584 {
+			t.Errorf("second packet charge: %d %t", got, ok)
+		}
+	})
+}

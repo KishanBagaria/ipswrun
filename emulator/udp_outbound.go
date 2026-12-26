@@ -167,6 +167,7 @@ func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int
 		u.refreshLocal(p.m, s, o)
 	}
 	u.sent, u.info.LastOutIf = true, p.m.outsideIndex()
+	u.info.Headroom = udpRoomExternal
 	o.start()
 	return n
 }
