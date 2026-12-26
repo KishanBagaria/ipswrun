@@ -1,0 +1,5 @@
+IPv4 TCP: refused, established, 5 bytes out, 2 back, FINs and time wait
+IPv6 TCP: refused, established, 5 bytes out, 2 back, FINs and time wait
+IPv4 UDP: addresses, outgoing interface, pending error until SO_ERROR
+IPv6 UDP: addresses, outgoing interface, pending error until SO_ERROR
+mapped UDP: addresses, outgoing interface, pending error until SO_ERROR

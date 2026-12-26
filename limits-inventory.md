@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 928 sites across 152 files |
-| Structured `// limit(...)` annotations | 489 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 928 sites across 153 files |
+| Structured `// limit(...)` annotations | 492 |
 | Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -91,6 +91,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
+| [`emulator/conninfo.go`](emulator/conninfo.go) | 1 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
 | [`emulator/csmonitor.go`](emulator/csmonitor.go) | 1 | stopKind |
@@ -200,7 +201,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 35 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 34 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 7 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
@@ -611,6 +612,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.connectInitial` | `unimplemented` | connectx of an unmeasured socket protocol or connection state |
 | `Process.connectInitial` | `unimplemented` | connectx on an outbound UDP socket |
 | `Process.connectInitial` | `unimplemented` | connectx scoped to an external interface |
+
+</details>
+
+<details>
+<summary><code>emulator/conninfo.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.tcpConnInfo` | `unimplemented` | SIOCGCONNINFO without TCP connection history |
 
 </details>
 
@@ -1631,7 +1641,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.nstatCounts` | `unimplemented` | network counts outside isolated unicast UDP or idle TCP |
+| `Process.nstatCounts` | `unimplemented` | network counts outside unicast UDP and TCP on loopback |
 
 </details>
 
@@ -2112,7 +2122,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (35)</summary>
+<summary><code>emulator/tcp.go</code> (34)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -2141,7 +2151,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpTrySend` | `unimplemented` | a send of more than a TCP socket holds to one that is closed |
 | `Process.tcpWhere` | `unimplemented` | <what> of a TCP link-local address outside lo0 |
 | `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an unmeasured mapped or scoped address |
-| `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket that was not measured |
 | `tcp.listen` | `unimplemented` | listen after an external TCP connect failed before its handshake |
 | `tcp.listen` | `unimplemented` | listen after an external TCP connection shut down in both directions |
@@ -2484,6 +2493,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number. |
+| `diverge` | [`emulator/tcpinfo.go`](emulator/tcpinfo.go) | Loopback acknowledges each delivered segment immediately. RTT, packet counts, congestion and receive windows can differ with delayed ACKs, coalescing and buffer growth on a Mac. |
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | Time constraints affect policy and priority reporting. The guest scheduler does not enforce deadlines, budgets or real-time preemption. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Kept work queue requests are served by the next turn's threads, not by the returning thread itself, and without the constrained and cooperative pools' admission checks. |
@@ -2491,6 +2501,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0. |
+| `diverge` | [`emulator/udp.go`](emulator/udp.go) | Before the first send ::1 always reports lo0 here. A Mac sometimes returned no interface. |
 | `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
@@ -2796,6 +2807,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Socket attribution follows XNU uipc_socket.c and ntstat.c without a native system-wide subscription. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |
+| `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | The nstat TCP count layout and timers follow ntstat.c. The live subscription test uses only isolated guest sockets. |
 | `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | UDP counts follow XNU udp_usrreq.c, udp6_usrreq.c and udp6_output.c. Native tests do not subscribe to traffic. |
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the kernel of a device whose NVRAM is not known is told it is as a Mac15,9's, which it does not start without; a guest is not. |
 | `unmeasured` | [`emulator/nvram.go`](emulator/nvram.go) | the sizes of the two kinds of variables in a Mac's flash NVRAM are another project's reading of it. |

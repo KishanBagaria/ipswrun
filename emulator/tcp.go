@@ -79,10 +79,12 @@ const (
 
 type tcp struct {
 	baseProto
-	state     tcpState
-	listening bool
-	backlog   int
-	pending   []*socket
+	state              tcpState
+	flow               tcpFlow
+	anonymous, fromAny bool // INP_ANONPORT and INP_INADDR_ANY, as in udpPCBInfo
+	listening          bool
+	backlog            int
+	pending            []*socket
 	// six is a socket of the newer Internet's domain (AF_INET6), only one told to have nothing
 	// to do with the older (IPV6_V6ONLY), and mapped one of the newer domain whose name or
 	// connection is of the older, which it then says as ::ffff:127.0.0.1.
@@ -648,6 +650,7 @@ func (p *Process) tcpAutoPort(t *tcp) (uint16, int64) {
 	if port == 0 {
 		return 0, -eADDRNOTAVAIL
 	}
+	t.anonymous = true
 	return port, 0
 }
 
@@ -897,12 +900,14 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	}
 	waits := f.flags&flagNonblock == 0
 	t.lone = loneNot
+	t.fromAny = !placed
 	if !placed {
 		t.linkLocal = where == toLinkLocal
 	}
 	t.any, t.mapped = false, t.six && older // it is at this machine's own address from now on, as measured, refused or not
 	if to == nil {
-		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
+		t.state, t.far, s.cantSend, s.cantReceive = tcpRefused, port, true, true
+		p.m.tcpNewFlow(t, where == toLinkLocal, false)
 		*tried += uint32(truth(!placed))
 		s.networkWake(p.m, true, true)
 		p.tcpChanged(s)
@@ -935,6 +940,8 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		et.linger[1] = 12000
 	}
 	t.state, t.far, s.peer = tcpConnected, port, end
+	p.m.tcpNewFlow(t, et.linkLocal, false)
+	p.m.tcpNewFlow(et, t.linkLocal, true)
 	*tried, *made = *tried+uint32(truth(!placed)), *made+2
 	with.pending = append(with.pending, end)
 	to.networkWake(p.m, true, false)
@@ -1128,6 +1135,7 @@ func (p *Process) tcpFlush(s *socket) {
 			break
 		}
 		n := min(room, len(t.out))
+		t.delivered(pt, n)
 		peer.data = append(peer.data, t.out[:n]...)
 		peer.networkWake(p.m, true, false) // more has come to the one
 		s.networkWake(p.m, false, true)    // and the other has room again: its own write tells it so, as measured
@@ -1140,6 +1148,9 @@ func (p *Process) tcpFlush(s *socket) {
 	if len(t.out) == 0 && t.ending && !t.ended {
 		// limit(diverge): loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK.
 		t.ended, t.finDeaf = true, t.deaf
+		if t.host == nil {
+			pt.flow.RxPackets++
+		}
 		peer.networkWake(p.m, true, false)
 		if t.deaf && len(pt.out) != 0 && t.host == nil {
 			// The FIN advertises the freed receive window immediately.
@@ -1252,6 +1263,7 @@ func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
 	if !u.Inline {
 		u.Byte, data = data[n-1], data[:n-1]
 	}
+	t.delivered(peer.tcpProto(), n)
 	peer.data = append(peer.data, data...)
 	peer.networkWake(p.m, true, false)
 	s.networkWake(p.m, false, true)
@@ -1684,47 +1696,8 @@ func (*tcp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 		f.setNonblock(p, a[2])
 	case ioctlAtMark:
 		p.write(a[2], le32(uint32(truth(f.sock.tcpProto().urgent.AtMark))))
-	case 0xc0407398: // SIOCGCONNINFO (struct so_cinforeq64), as measured on macOS 27.2.1
-		t := f.sock.tcpProto()
-		b := append([]byte(nil), p.read(a[2], 64)...)
-		ifIndex := uint32(1)
-		if t.host != nil {
-			ifIndex = p.m.outsideIndex()
-		}
-		var flags uint32
-		if t.state == tcpConnected {
-			flags = 0x82 // CIF_CONNECTED | CIF_PREFERRED
-		}
-		src := t.local
-		if src == nil {
-			src = t.named(t.port, t.any, false, t.linkLocal)
-		}
-		dst := t.distant
-		if dst == nil && t.state == tcpConnected {
-			dst = t.named(t.far, false, false, f.sock.peer.tcpProto().linkLocal)
-		}
-		le.PutUint32(b[4:], flags)
-		le.PutUint32(b[8:], ifIndex)
-		le.PutUint32(b[12:], uint32(t.failed))
-		if srcPtr, srcLen := le.Uint64(b[16:]), le.Uint32(b[24:]); srcPtr != 0 && int(srcLen) >= len(src) {
-			p.write(srcPtr, src)
-		}
-		le.PutUint32(b[24:], uint32(len(src)))
-		if dstPtr, dstLen := le.Uint64(b[32:]), le.Uint32(b[40:]); dstPtr != 0 && int(dstLen) >= len(dst) {
-			p.write(dstPtr, dst)
-		}
-		le.PutUint32(b[40:], uint32(len(dst)))
-		le.PutUint32(b[44:], 1) // CIAUX_TCP
-		info, said := tcpInfo(t, 0x200)
-		if !said {
-			p.unimplemented("ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known", a)
-			return -eNOSYS
-		}
-		if auxPtr, auxLen := le.Uint64(b[48:]), le.Uint32(b[56:]); auxPtr != 0 && int(auxLen) >= len(info) {
-			p.write(auxPtr, info)
-		}
-		le.PutUint32(b[56:], uint32(len(info)))
-		p.write(a[2], b)
+	case 0xc0407398: // SIOCGCONNINFO
+		return p.tcpConnInfo(f.sock, a)
 	default:
 		p.unimplemented("ioctl of a TCP socket that was not measured", a)
 		return -eNOSYS
@@ -1868,47 +1841,6 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
-// tcpInfo is what TCP says of a socket (TCP_INFO, 424 bytes, and TCP_CONNECTION_INFO, 112), and
-// whether it can be said: of a socket just made and of one that listens, what a Mac says of
-// each, which is the same every time (macOS 27.2.1: the state, the segment a socket of its
-// domain begins with, ten of them to send at first, and the kernel's numbers for the rest);
-// of a connection the host carries, what the host says of its own socket where the host is a
-// Mac. A connection within the machine has no sequence numbers, windows or times to say.
-func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
-	whole := option == 0x200
-	if t.host != nil {
-		// The host's socket is there from the connect on, and is asked while the connection is
-		// on its way as after. A Mac goes on saying it of a connection that has ended or was
-		// reset, and says it of a socket whose connect was refused or had no route (measured on
-		// macOS 27.2.1: the state is then 0), so what the host said as its socket was closed is
-		// kept.
-		said := t.host.said[truth(!whole)]
-		if !t.host.gone {
-			t.host.raw.Control(func(fd uintptr) { said = hostTCPInfo(int(fd), int(option), map[bool]int{true: 424, false: 112}[whole]) })
-		}
-		return said, said != nil
-	}
-	if t.state != tcpFresh && t.state != tcpListening {
-		return nil, false // a connection within the machine
-	}
-	listens, segment := uint32(truth(t.state == tcpListening)), uint32(512)
-	if t.six {
-		segment = 1024
-	}
-	if !whole {
-		b := make([]byte, 112)
-		for at, v := range map[int]uint32{0: listens, 4: 2, 16: segment, 20: 0x3fffc000, 24: 10 * segment, 48: tcpInitialRTTVar} {
-			le.PutUint32(b[at:], v)
-		}
-		return b, true
-	}
-	b := make([]byte, 424)
-	for at, v := range map[int]uint32{0: 0x200 | listens, 12: segment, 16: segment, 28: tcpInitialRTTVar, 36: 0x3fffc000, 40: 10 * segment, 60: listens, 296: 1, 300: 1, 416: ^uint32(0), 420: ^uint32(0)} {
-		le.PutUint32(b[at:], v)
-	}
-	return b, true
-}
-
 // tcpOption is what getsockopt says of an option that is more than a number, and whether it
 // is one: SO_LINGER's two numbers, the two times a socket waits at most as seconds and
 // millionths in 16 bytes, and the options of its packets (IP_OPTIONS), of which there are
@@ -1926,7 +1858,7 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 	case a[1] == levelSocket && a[2] == optionNecpClientUUID && t.state == tcpFresh: // the client's, or sixteen bytes of nothing, as measured
 		return append([]byte(nil), t.necpUUID[:]...), true
 	case a[1] == levelTCP && (a[2] == 0x200 || a[2] == 0x106): // TCP_INFO, TCP_CONNECTION_INFO
-		return tcpInfo(t, a[2])
+		return p.m.tcpInfo(s, a[2])
 	}
 	return nil, false
 }

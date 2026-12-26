@@ -170,6 +170,7 @@ type Machine struct {
 	rips                 []*socket            // the raw sockets of the Internet, ICMP's datagram sockets among them (see rawip.go)
 	udpGeneration        uint64
 	udpLast              uint16                   // the last port the kernel chose for one
+	tcpSecret            [32]byte                 // per-boot secret for tcp_new_isn
 	tcpLast              uint16                   // the last port the kernel chose
 	tcpLow, udpLow       uint16                   // the last port below 1024 it chose, of each
 	fifoPipes            map[hostFile]*pipe       // the named pipes that are open, by the file that names each (see fifos.go)

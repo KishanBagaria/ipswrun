@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 )
 
@@ -68,9 +67,12 @@ func TestNstatGuestSources(t *testing.T) {
 		if r, carry, stop := q.trap(number(t, "connect"), uint64(tcpFD), dataAddr, 16); stop != "" || !carry || r != eCONNREFUSED {
 			t.Fatalf("connect: %d, carry %t, stop %q", r, carry, stop)
 		}
-		p.write(dataAddr, append(append(le64(7), le32(1004, 24)...), le64(^uint64(0))...))
-		if _, _, stop := p.trap(number(t, "write"), fd, dataAddr, 24); !strings.Contains(stop, "outside isolated unicast UDP") {
-			t.Fatalf("poll including TCP: %q", stop)
+		send(1004, 1)
+		// A refused SYN has gone back to CLOSED. No payload crossed
+		// the loopback and there is no round trip sample.
+		if n := p.result(t, "read", fd, dataAddr, 160); n != 144 || p.u64(dataAddr+16) != 1 ||
+			!bytes.Equal(p.read(dataAddr+32, 108), make([]byte, 108)) || p.u32(dataAddr+140) != 4000 {
+			t.Fatalf("refused TCP counts: %d bytes, %x", n, p.read(dataAddr, 144))
 		}
 		send(1004, 2)
 		if n := p.result(t, "read", fd, dataAddr, 160); n != 144 || p.u64(dataAddr+48) != 1 || p.u64(dataAddr+56) != 4 {

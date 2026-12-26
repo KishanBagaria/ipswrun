@@ -14,6 +14,7 @@ func (m *Machine) makeJobTCP(p *Process, port uint16, spec jobSocket) (*socketFD
 	if spec.wildcard {
 		where = toAny
 	}
+	t.anonymous = port == 0
 	if port == 0 {
 		port = m.tcpChosen()
 		if port == 0 {

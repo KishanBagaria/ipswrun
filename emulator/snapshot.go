@@ -462,6 +462,9 @@ type snapDatagrams struct {
 }
 
 type snapTCP struct {
+	Flow         tcpFlow
+	Anonymous    bool
+	FromAny      bool
 	LinkLocal    bool
 	State        tcpState
 	Listening    bool
@@ -1529,6 +1532,7 @@ type snapshotMachine struct {
 	UDPPorts       map[uint16][]uint32
 	UDPGeneration  uint64
 	UDPLast        uint16
+	TCPSecret      [32]byte
 	TCPLast        uint16
 	TCPLow         uint16
 	UDPLow         uint16
@@ -2190,6 +2194,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		UDPGeneration:     m.udpGeneration,
 		UDPLast:           m.udpLast,
 		TCPLast:           m.tcpLast,
+		TCPSecret:         m.tcpSecret,
 		TCPLow:            m.tcpLow,
 		UDPLow:            m.udpLow,
 		VnodeWatched:      m.vnodeWatched,
@@ -3130,6 +3135,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			pending[i] = e.sockID(ps)
 		}
 		ss.TCP = &snapTCP{
+			Flow: pr.flow, Anonymous: pr.anonymous, FromAny: pr.fromAny,
 			State: pr.state, Listening: pr.listening, Backlog: pr.backlog, PendingIDs: pending,
 			Six: pr.six, Only: pr.only, Mapped: pr.mapped, LinkLocal: pr.linkLocal, Lone: pr.lone,
 			Hops: pr.hops, Class: pr.class, Hopped: pr.hopped, Stamps: pr.stamps, Service: pr.service,
@@ -4592,6 +4598,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		udpGeneration:        s.state.UDPGeneration,
 		udpLast:              s.state.UDPLast,
 		tcpLast:              s.state.TCPLast,
+		tcpSecret:            s.state.TCPSecret,
 		tcpLow:               s.state.TCPLow,
 		udpLow:               s.state.UDPLow,
 		vnodeWatched:         s.state.VnodeWatched,
@@ -6077,6 +6084,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	case "tcp":
 		if t := sk.TCP; t != nil {
 			tp := &tcp{
+				flow: t.Flow, anonymous: t.Anonymous, fromAny: t.FromAny,
 				state: t.State, listening: t.Listening, backlog: t.Backlog,
 				six: t.Six, only: t.Only, mapped: t.Mapped, linkLocal: t.LinkLocal, lone: t.Lone,
 				hops: t.Hops, class: t.Class, hopped: t.Hopped, stamps: t.Stamps, service: t.Service,

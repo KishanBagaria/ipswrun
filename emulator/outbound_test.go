@@ -205,7 +205,7 @@ func TestOutboundRefused(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" { // a Mac says what TCP has of it all the same, in the state of one closed
 		for _, option := range []uint64{0x200, 0x106} {
-			if said, has := tcpInfo(st, option); !has || said[0] != 0 {
+			if said, has := o.m.tcpInfo(s, option); !has || said[0] != 0 {
 				t.Errorf("of a refused connection TCP says (option %#x) %v, %x", option, has, said)
 			}
 		}
@@ -228,7 +228,7 @@ func TestOutboundOnItsWay(t *testing.T) {
 	arrived := st.state
 	st.state = tcpConnecting // the loopback is never caught on its way
 	for _, option := range []uint64{0x200, 0x106} {
-		if said, has := tcpInfo(st, option); !has || len(said) == 0 {
+		if said, has := o.m.tcpInfo(s, option); !has || len(said) == 0 {
 			t.Errorf("of a connection on its way TCP says (option %#x) %v, %d bytes", option, has, len(said))
 		}
 	}
@@ -253,7 +253,7 @@ func TestOutboundReset(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" { // a Mac goes on saying what TCP has of it, in the state of one closed
 		for _, option := range []uint64{0x200, 0x106} {
-			if said, has := tcpInfo(st, option); !has || said[0] != 0 {
+			if said, has := o.m.tcpInfo(s, option); !has || said[0] != 0 {
 				t.Errorf("of a reset connection TCP says (option %#x) %v, %x", option, has, said)
 			}
 		}

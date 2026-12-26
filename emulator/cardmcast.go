@@ -122,6 +122,7 @@ func (p *Process) cardSendGroup(f *socketFD, via *kextIfnet, group []byte, port 
 		frame = append(append(frame, ip...), udpPart...)
 	}
 	p.m.cardSend(via, frame)
+	u.info.LastOutIf = via.index
 
 	comes := u.kept[[2]uint64{0, optionIPMulticastLoop}] != 0
 	if u.six {

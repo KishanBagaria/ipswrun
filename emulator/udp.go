@@ -72,7 +72,7 @@ type udp struct {
 	// distant also retains local mapped peers whose low IPv4 bytes differ from 127.0.0.1.
 	host           *outboundDgram
 	local, distant []byte
-	sent           bool // a datagram has gone out by it (see udpConnInfo)
+	sent           bool // the host has sent a datagram (see recordOverhead)
 	ephemeral      bool // bound to INADDR_ANY / in6addr_any with port 0 (OS-chosen ephemeral port)
 	// older is a socket of the newer Internet that was told an option of the older way to be
 	// told things beside a datagram (see optionIPv6OldPktInfo): it is of that way from then on.
@@ -332,6 +332,9 @@ func (m *Machine) udpHold(s *socket, port uint16, any bool) {
 	m.udpPorts[port] = append(m.udpPorts[port], s)
 	u := s.udpProto()
 	u.port, u.any = port, any
+	if !any {
+		u.info.LastOutIf = 1
+	}
 }
 
 // udpPlaced gives a socket that has no port one, at every address: what sending and connecting
@@ -700,6 +703,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 // explicitly bound. Keep the port, queued datagrams and pending errors.
 func (u *udp) disconnect() {
 	u.connected, u.any, u.mapped, u.distant = false, true, false, nil
+	u.info.LastOutIf = 0
 }
 
 // udpConnect is connect: from then on it sends to that port and takes only what comes from
@@ -749,7 +753,10 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	// in, for who may have its port too. And what had gone wrong before is said now, once,
 	// connected though it is: as measured.
 	if u.any {
-		u.info.FromAny = true
+		// in6_pcbladdr returns the route's interface. udp_connect
+		// passes NULL for the IPv4 outif, also for mapped peers.
+		// limit(diverge): Before the first send ::1 always reports lo0 here. A Mac sometimes returned no interface.
+		u.info.FromAny, u.info.LastOutIf = true, uint32(truth(!older))
 		u.any, u.mapped = false, u.six && older
 	}
 	if to127Zero {
@@ -777,7 +784,7 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 // wrong before being said first. A datagram to a port nobody has is sent all the same, and
 // a connected socket finds at its next send or receive that it was refused (ECONNREFUSED),
 // once.
-func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, beside []byte) int64 {
+func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, beside []byte) (result int64) {
 	s, u := f.sock, f.sock.udpProto()
 	if flags&messageSkipFilter != 0 {
 		return -ePERM
@@ -864,6 +871,13 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	if older && len(data) > udpLongest {
 		return -eMSGSIZE
 	}
+	// The unicast send below is on lo0 even when a connected
+	// socket receives ECONNREFUSED for it afterwards.
+	defer func() {
+		if result >= 0 {
+			u.info.LastOutIf = 1
+		}
+	}()
 	// udp6_output accepts a zero UDP length for jumbograms. They
 	// never reached the loopback receiver in udpflags.c.
 	if !older && len(data) > 65535-8 {
@@ -1138,9 +1152,7 @@ func (u *udp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	case 0:
 		return -eNXIO
 	case 0xc0407398: // SIOCGCONNINFO (struct so_cinforeq64)
-		if answer, ok := p.udpConnInfo(u, a); ok {
-			return answer
-		}
+		return p.udpConnInfo(u, a[2])
 	}
 	if answer, ok := p.interfaceIoctl(u.six, uint32(a[1]), a[2]); ok {
 		return answer
@@ -2048,6 +2060,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 		return errno, true
 	}
 	p.m.nstatMulticast(s)
+	u.info.LastOutIf = 1
 	if !comes {
 		return int64(len(data)), true
 	}
@@ -2102,61 +2115,6 @@ func (r *socket) udpRoom(n int) (lost, stops bool) {
 		return false, true
 	}
 	return false, false
-}
-
-// udpConnInfo is SIOCGCONNINFO, as measured on macOS 27.2 of a socket of the older domain
-// (tests/kernel/sockets/udpmarks.c, and of one connected beyond the machine by hand): one just
-// made says 0x60 of itself and an address of its domain with nothing in it, both ways; one
-// connected beyond the machine says it is connected and preferred (CIF_CONNECTED |
-// CIF_PREFERRED), its two addresses, and the interface its last datagram went out by, none
-// until one has; neither has more to say (no CIAUX). It is asked of any connection (-1), of
-// none in particular (0) or of the first (1), and of another it is refused (EINVAL) with
-// nothing said. An address is given as much of as there is room for, and that much is said;
-// with no room, or nowhere to put it, nothing is given, and 16 is said of no room and what was
-// said left of nowhere. What else is asked stops.
-func (p *Process) udpConnInfo(u *udp, a []uint64) (int64, bool) {
-	var flags, ifindex uint32
-	var src, dst []byte
-	switch {
-	case u.six:
-		return 0, false
-	case u.port == 0 && !u.connected && u.host == nil:
-		flags = 0x60
-		src = []byte{16, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-		dst = src
-	case u.host != nil && u.connected && u.local != nil && u.distant != nil:
-		flags, src, dst = 0x82, u.local, u.distant
-		if u.sent {
-			ifindex = p.m.outsideIndex()
-		}
-	default:
-		return 0, false
-	}
-	b := append([]byte(nil), p.read(a[2], 64)...)
-	if id := le.Uint32(b); id != 0 && id != 1 && id != 0xffffffff {
-		return -eINVAL, true
-	}
-	le.PutUint32(b[4:], flags)
-	le.PutUint32(b[8:], ifindex)
-	le.PutUint32(b[12:], 0)
-	for _, address := range []struct {
-		at   int
-		data []byte
-	}{{16, src}, {32, dst}} {
-		ptr, room := le.Uint64(b[address.at:]), le.Uint32(b[address.at+8:])
-		switch {
-		case room == 0:
-			le.PutUint32(b[address.at+8:], uint32(len(address.data)))
-		case ptr != 0:
-			n := min(int(room), len(address.data))
-			p.write(ptr, address.data[:n])
-			le.PutUint32(b[address.at+8:], uint32(n))
-		}
-	}
-	le.PutUint32(b[44:], 0)
-	le.PutUint32(b[56:], 0)
-	p.write(a[2], b)
-	return 0, true
 }
 
 // delegate is SO_DELEGATED (so_set_effective_pid): the socket is said to be used on behalf of

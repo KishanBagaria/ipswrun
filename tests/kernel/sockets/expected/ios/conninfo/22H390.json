@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "IPv4 TCP: refused, established, 5 bytes out, 2 back, FINs and time wait\nIPv6 TCP: refused, established, 5 bytes out, 2 back, FINs and time wait\nIPv4 UDP: addresses, outgoing interface, pending error until SO_ERROR\nIPv6 UDP: addresses, outgoing interface, pending error until SO_ERROR\nmapped UDP: addresses, outgoing interface, pending error until SO_ERROR\n",
+  "version": "18.7.12"
+}

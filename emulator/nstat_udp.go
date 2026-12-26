@@ -106,18 +106,16 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 		copy(msg, le64(tag))
 		copy(msg[8:], le32(10004, reportSize))
 		copy(msg[16:], le64(source))
-		provider := p.m.nstatSources[id].provider
+		src := p.m.nstatSources[id]
+		provider := src.provider
 		switch {
 		case provider == nstatUDP && !p.m.cfg.Network && !p.m.udpCounts[id].Multicast:
 			// IFNET_COUNT_TYPE classifies loopback as untracked.
 			c := p.m.udpCounts[id]
 			copy(msg[32:], le64(c.RxPackets, c.RxBytes, c.TxPackets, c.TxBytes))
-		case provider == nstatTCP && !p.m.cfg.Network && p.m.nstatIdleTCP(id):
-			// nstat_tcp_counts takes t_rttvar directly. TCP_INFO reports
-			// it shifted down by TCP_RTTVAR_SHIFT (tcp_usrreq.c).
-			le.PutUint32(msg[140:], tcpInitialRTTVar<<4)
+		case provider == nstatTCP && p.m.nstatTCPCounts(src.sock, msg[32:]):
 		default:
-			p.controlStops(s, "network counts outside isolated unicast UDP or idle TCP", []uint64{source})
+			p.controlStops(s, "network counts outside unicast UDP and TCP on loopback", []uint64{source})
 			return eNOSYS
 		}
 		if partial {
@@ -153,14 +151,21 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 	return 0
 }
 
-// Before SYN_SENT, nstat_tcp_counts has no connection attempts, payload
-// or RTT samples. Accepted connections have their own source. A queued
-// connection with no descriptor is never treated as an idle socket.
-func (m *Machine) nstatIdleTCP(id uint64) bool {
-	s := m.nstatSources[id].sock
+// nstat_tcp_counts uses the current TCP state, even after a failed
+// connection. Unlike TCP_INFO it reports the unshifted fixed-point
+// timers and clamps the best RTT to the smoothed one.
+// limit(unmeasured): The nstat TCP count layout and timers follow ntstat.c. The live subscription test uses only isolated guest sockets.
+func (m *Machine) nstatTCPCounts(s *socket, counts []byte) bool {
 	if s == nil {
 		return false
 	}
-	t := s.tcpProto()
-	return t != nil && t.host == nil && (t.state == tcpFresh || t.state == tcpListening)
+	v, ok := m.tcpMetrics(s)
+	if !ok {
+		return false
+	}
+	f := s.tcpProto().flow
+	copy(counts, le64(f.RxPackets, f.RxBytes, f.TxPackets, f.TxBytes))
+	copy(counts[92:], le32(uint32(truth(v.state >= 2)), uint32(truth(v.state >= 4)),
+		v.rtt<<5, v.rtt<<5, v.rttvar))
+	return true
 }

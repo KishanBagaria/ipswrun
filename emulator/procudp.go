@@ -6,6 +6,7 @@ import "time"
 // sizes. The PCB generation is shared by IPv4 and IPv6 (in_pcb.c).
 type udpPCBInfo struct {
 	Generation                  uint64
+	LastOutIf                   uint32 // inp_last_outifp, also reported by SIOCGCONNINFO
 	Anonymous, FromAny          bool
 	SendResized, ReceiveResized bool
 }

@@ -21,7 +21,8 @@ struct header { uint64_t context; uint32_t kind; uint16_t size, flags; };
 struct report {
 	struct header h;
 	uint64_t ref, events, rx_packets, rx_bytes, tx_packets, tx_bytes;
-	unsigned char other[76];
+	unsigned char other[60];
+	uint32_t attempts, successes, minimum, average;
 	uint32_t rttvar;
 };
 struct added { struct header h; uint64_t ref; unsigned provider, reserved; };
@@ -39,7 +40,7 @@ static int success(void) {
 
 static int show(const struct report *r) {
 	if (r->h.kind != 10004 || r->h.size != sizeof *r || r->h.flags || r->events ||
-	    memcmp(r->other, (unsigned char[76]){0}, 76) || r->rttvar) return 1;
+	    memcmp(r->other, (unsigned char[60]){0}, 60) || r->attempts || r->successes || r->minimum || r->average || r->rttvar) return 1;
 	printf("context %llu source %llu: received %llu packets %llu bytes, sent %llu packets %llu bytes\n",
 	    r->h.context, r->ref, r->rx_packets, r->rx_bytes, r->tx_packets, r->tx_bytes);
 	return 0;
@@ -151,7 +152,33 @@ int main(int argc, char **argv) {
 		    removed.h.size != sizeof removed || removed.ref != index) return 1;
 		printf("filtered UDP source %llu removed\n", removed.ref);
 	}
+	// One new source for the client, another for the queued connection.
+	struct sockaddr_in addr;
+	socklen_t addrlen = sizeof addr;
+	int client = socket(AF_INET, SOCK_STREAM, 0);
+	if (getsockname(tcp, (struct sockaddr *)&addr, &addrlen)) return 1;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(client, (struct sockaddr *)&addr, addrlen) || write(client, "hello", 5) != 5) return 1;
+	for (int index = 4; index <= 5; index++) {
+		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
+		    a.ref != index || a.provider != 2) return 1;
+	}
+	for (int index = 4; index <= 5; index++) {
+		if (ask(1004, index) || recv(fd, r, sizeof r, MSG_DONTWAIT) != sizeof *r ||
+		    r->ref != index || r->attempts != 1 || r->successes != 1 ||
+		    !r->average || r->minimum > r->average || r->tx_packets != (index == 4) ||
+		    r->rx_packets != (index == 5) || r->tx_bytes != (index == 4 ? 5 : 0) ||
+		    r->rx_bytes != (index == 5 ? 5 : 0)) return 1;
+	}
+	int accepted = accept(tcp, NULL, NULL);
+	char payload[5];
+	if (read(accepted, payload, sizeof payload) != 5 || write(accepted, "ok", 2) != 2 ||
+	    ask(1004, 5) || recv(fd, r, sizeof r, MSG_DONTWAIT) != sizeof *r ||
+	    r->ref != 5 || r->rx_bytes != 5 || r->tx_bytes != 2) return 1;
+	puts("TCP counters follow a queued connection through accept and reply");
 	close(fd);
+	close(accepted);
+	close(client);
 	close(tcp);
 
 	// Suppression hides the additions, not the sources. Poll 101

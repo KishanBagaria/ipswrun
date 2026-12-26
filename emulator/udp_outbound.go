@@ -70,6 +70,7 @@ func (u *udp) refreshLocal(m *Machine, s *socket, o *outboundDgram) {
 		name = m.ownNameOfNameServer(u, name)
 		m.udpDropPort(s)
 		u.ephemeral = false
+		u.info.Anonymous = true
 		u.local = name
 		u.port = uint16(name[2])<<8 | uint16(name[3])
 	}
@@ -129,7 +130,7 @@ func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 	}
 	u.refreshLocal(p.m, s, o)
 	o.start()
-	u.connected = true
+	u.connected, u.info.FromAny, u.info.LastOutIf = true, true, 0
 	u.distant = rawAddr
 	u.far = port
 	u.farOlder = !u.six
@@ -165,7 +166,7 @@ func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int
 	if u.local == nil {
 		u.refreshLocal(p.m, s, o)
 	}
-	u.sent = true
+	u.sent, u.info.LastOutIf = true, p.m.outsideIndex()
 	o.start()
 	return n
 }
