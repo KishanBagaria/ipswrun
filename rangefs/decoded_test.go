@@ -28,7 +28,7 @@ func TestDecodedFile(t *testing.T) {
 	}
 	dir := t.TempDir()
 	open := func() (*decodedFile, *decodingReader) {
-		kept, err := openDiskCache(dir, "x", 6*decodedRecord)
+		kept, err := openDiskCache(dir, "x", 6*decodedRecord, false)
 		if err != nil {
 			t.Fatal(err)
 		}

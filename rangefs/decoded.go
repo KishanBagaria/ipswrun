@@ -48,7 +48,7 @@ func (m *Image) decodedOf(member string, inode uint64, size int64, r io.ReaderAt
 	d := m.decoded[key]
 	if d == nil {
 		d = &decodedFile{source: r, size: size, open: func() (*diskCache, error) {
-			return openDiskCache(m.decodedDir, key, (size+decodedBlock-1)/decodedBlock*decodedRecord)
+			return openDiskCache(m.decodedDir, key, (size+decodedBlock-1)/decodedBlock*decodedRecord, false)
 		}}
 		m.decoded[key] = d
 	}

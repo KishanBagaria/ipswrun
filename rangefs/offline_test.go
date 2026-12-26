@@ -83,3 +83,66 @@ func TestOfflineModeAndInspectCache(t *testing.T) {
 		t.Fatalf("local InspectCache = %+v", lst)
 	}
 }
+
+// An offline reader on a read-only mount must leave interrupted appends
+// for the next writer to repair, while still guarding against a prune.
+func TestOfflineReadOnlyCache(t *testing.T) {
+	const url, size = "https://example.invalid/test.ipsw", 8192
+	dir := t.TempDir()
+	writeCachedSize(dir, url, size)
+	root := cacheImageDir(dir, url, size)
+	if r, err := newRangeReaderMode(url, dir, true); !errors.Is(err, ErrOfflineMiss) {
+		if r != nil {
+			r.Close()
+		}
+		t.Fatalf("only cached size: %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("created an empty cache: %v", err)
+	}
+	w, err := openDiskCache(dir, url, size, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.put(123, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	saved := make(map[string][]byte)
+	for _, name := range []string{"data", "index"} {
+		path := filepath.Join(root, name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved[path] = append(b, 1, 2, 3)
+		if err := os.WriteFile(path, saved[path], 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := newRangeReaderMode(url, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	b := make([]byte, 5)
+	if n, err := r.ReadAt(b, 123); n != len(b) || err != nil || string(b) != "hello" {
+		t.Fatalf("cached range: %q, %v", b[:n], err)
+	}
+	if _, err := r.ReadAt(b, 128); !errors.Is(err, ErrOfflineMiss) {
+		t.Fatalf("unindexed bytes: %v", err)
+	}
+	if removed, busy, _, err := PruneCache(dir); err != nil || removed != 0 || busy != 1 {
+		t.Fatalf("prune: removed %d, busy %d, err %v", removed, busy, err)
+	}
+	for path, want := range saved {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("modified %s during offline read: %v", path, err)
+		}
+	}
+}

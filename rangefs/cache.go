@@ -49,13 +49,19 @@ func cacheImageDir(cacheDir, url string, size int64) string {
 	return filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
 }
 
-func openDiskCache(cacheDir, url string, size int64) (*diskCache, error) {
+// An offline reader may be sharing a read-only cache mount. It takes
+// the same prune lock but never creates or repairs the cache.
+func openDiskCache(cacheDir, url string, size int64, readOnly bool) (*diskCache, error) {
 	dir := cacheImageDir(cacheDir, url, size)
-	lockFile, err := lockInUse(dir)
+	lockFile, err := lockInUse(dir, readOnly)
 	if err != nil {
 		return nil, err
 	}
-	dataFile, err := os.OpenFile(filepath.Join(dir, "data"), os.O_RDWR|os.O_CREATE, 0o644)
+	flags := os.O_RDWR | os.O_CREATE
+	if readOnly {
+		flags = os.O_RDONLY
+	}
+	dataFile, err := os.OpenFile(filepath.Join(dir, "data"), flags, 0o644)
 	if err != nil {
 		lockFile.Close()
 		return nil, err
@@ -67,23 +73,32 @@ func openDiskCache(cacheDir, url string, size int64) (*diskCache, error) {
 		dataFile:  dataFile,
 		indexPath: filepath.Join(dir, "index"),
 	}
-	if err := dc.load(); err != nil {
+	if readOnly {
+		err = dc.readIndex()
+	} else {
+		err = dc.load()
+	}
+	if err != nil {
 		dc.close()
 		return nil, err
 	}
 	return dc, nil
 }
 
-// lockInUse creates dir if needed and takes a shared flock on its "lock" file, which is released
-// when the returned file is closed. If PruneCache removed dir while this waited for the lock, it
-// starts over with a fresh directory.
-func lockInUse(dir string) (*os.File, error) {
+// lockInUse takes a shared flock on the directory's "lock" file until
+// close. Check again if a concurrent prune removed the directory while
+// we waited. Only writers can create a new one.
+func lockInUse(dir string, readOnly bool) (*os.File, error) {
 	path := filepath.Join(dir, "lock")
 	for {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+		flags := os.O_RDONLY
+		if !readOnly {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, err
+			}
+			flags |= os.O_CREATE
 		}
-		f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o644)
+		f, err := os.OpenFile(path, flags, 0o644)
 		if err != nil {
 			return nil, err
 		}
@@ -97,6 +112,12 @@ func lockInUse(dir string) (*os.File, error) {
 			return f, nil
 		}
 		f.Close()
+		if err1 != nil {
+			return nil, err1
+		}
+		if err2 != nil && !os.IsNotExist(err2) {
+			return nil, err2
+		}
 	}
 }
 
@@ -154,14 +175,21 @@ func (c *diskCache) refresh() {
 	if err != nil || c.index != nil && os.SameFile(c.index, st) && st.Size() == c.index.Size() {
 		return
 	}
-	if c.lock(syscall.LOCK_SH) != nil {
-		return
+	_ = c.readIndex()
+}
+
+func (c *diskCache) readIndex() error {
+	if err := c.lock(syscall.LOCK_SH); err != nil {
+		return err
 	}
 	defer c.unlock()
-	if f, err := os.Open(c.indexPath); err == nil {
-		_, _, _, _ = c.syncLocked(f)
-		f.Close()
+	f, err := os.Open(c.indexPath)
+	if err != nil {
+		return err
 	}
+	defer f.Close()
+	_, _, _, err = c.syncLocked(f)
+	return err
 }
 
 // syncLocked brings spans up to date with the index file f while the caller holds the data flock.

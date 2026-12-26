@@ -268,7 +268,7 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 	} else {
 		dir = urlCachePath(dir, "ota-", key, "")
 		var err error
-		if lockFile, err = lockInUse(dir); err != nil {
+		if lockFile, err = lockInUse(dir, false); err != nil {
 			return nil, err
 		}
 	}

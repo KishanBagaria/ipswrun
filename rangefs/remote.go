@@ -169,7 +169,10 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 		}
 	}
 	if cacheDir != "" {
-		dc, err := openDiskCache(cacheDir, url, r.size)
+		dc, err := openDiskCache(cacheDir, url, r.size, offline)
+		if offline && os.IsNotExist(err) {
+			return fail(fmt.Errorf("%w: no cached ranges for %s", ErrOfflineMiss, url))
+		}
 		if err != nil {
 			return fail(err)
 		}
