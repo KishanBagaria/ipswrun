@@ -6540,6 +6540,9 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		default:
 			v.host = -1
 		}
+		if v.host >= 0 && (fdS.HostKind == "mount" || fdS.HostKind == "unlinked") {
+			d.m.retainRegular(v, fdS.Access)
+		}
 		if v.host >= 0 && fdS.StatusID != 0 {
 			if d.reopened == nil {
 				d.reopened = make(map[uint32]int)

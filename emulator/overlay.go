@@ -926,6 +926,11 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 	if v, ok := mach.fileChanges[oldID]; ok {
 		mach.fileChanges[newID] = v
 	}
+	if o := mach.openRegular[oldID]; o != nil {
+		delete(mach.openRegular, oldID)
+		o.id = newID
+		mach.openRegular[newID] = o
+	}
 	if mf, ok := mach.mappedFiles[oldID]; ok {
 		mf.id = newID
 		mach.mappedFiles[newID] = mf

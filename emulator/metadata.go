@@ -1630,20 +1630,28 @@ func sysFlistxattr(p *Process, a []uint64) int64   { return p.listxattr(0, int64
 func sysRemovexattr(p *Process, a []uint64) int64  { return p.removexattr(a[0], -1, a) }
 func sysFremovexattr(p *Process, a []uint64) int64 { return p.removexattr(0, int64(a[0]), a) }
 
-// forgetFile drops what the machine keeps of a host file that no longer exists: of the one a guest
-// path named before it was removed or replaced, if that was its last name.
-func (p *Process) forgetFile(t target) { p.forgetting(t)() }
-
-// forgetting is forgetFile to be done once the name is gone: what there is to forget is found
-// while the name is still there.
-func (p *Process) forgetting(t target) func() {
+// Capture the identity before removing a name. Commit the removal
+// only on success, including when a rename replaces another inode.
+func (p *Process) forgetting(t target) func(bool) {
 	var st syscall.Stat_t
 	if t.statRaw(false, &st) != nil {
-		return func() {}
+		return func(bool) {}
 	}
 	id, kind := hostFileOf(&st), st.Mode&syscall.S_IFMT
 	last := st.Nlink <= 1 || kind == syscall.S_IFDIR // a directory has the one name
-	return func() {
+	var open *openRegular
+	var reader *os.File
+	if last && kind == syscall.S_IFREG {
+		open = p.m.openRegular[id]
+		reader = open.pinReader(t)
+	}
+	return func(removed bool) {
+		if !removed {
+			if reader != nil {
+				reader.Close()
+			}
+			return
+		}
 		if q := p.m.fifoPipes[id]; last && q != nil {
 			// The host inode may be reused immediately. Keep its final
 			// attributes with the open pipe, outside the inode maps.
@@ -1662,21 +1670,30 @@ func (p *Process) forgetting(t target) func() {
 		if kind != syscall.S_IFREG {
 			p.m.changed() // a directory, or a link that may lead to one
 		}
-		if last {
-			delete(p.m.xattrs, id)
-			delete(p.m.owners, id)
-			delete(p.m.fifos, id)
-			delete(p.m.fifoPipes, id) // those who have it open go on with it
-			delete(p.m.sockets, id)
-			delete(p.m.said, id)
-			delete(p.m.flags, id)
-			delete(p.m.apfsFlags, id)
-			delete(p.m.uplPages, id)
-			delete(p.m.classes, id)
-			delete(p.m.containers, id)
-			delete(p.m.acls, id)
+		if open != nil {
+			open.unlinked, open.reader = true, reader
+		} else if last {
+			p.m.forgetMetadata(id)
 		}
 	}
+}
+
+func (m *Machine) forgetMetadata(id hostFile) {
+	delete(m.xattrs, id)
+	delete(m.owners, id)
+	delete(m.fifos, id)
+	delete(m.fifoPipes, id) // those who have it open go on with it
+	delete(m.sockets, id)
+	delete(m.said, id)
+	delete(m.flags, id)
+	delete(m.apfsFlags, id)
+	delete(m.uplPages, id)
+	delete(m.classes, id)
+	delete(m.containers, id)
+	delete(m.acls, id)
+	delete(m.mappedTimes, id)
+	delete(m.purgeable, id)
+	delete(m.fileChanges, id)
 }
 
 // ---- locks ----

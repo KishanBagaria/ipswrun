@@ -171,18 +171,19 @@ type Machine struct {
 	udpPorts             map[uint16][]*socket // who has each UDP port of this machine (see udp.go)
 	rips                 []*socket            // the raw sockets of the Internet, ICMP's datagram sockets among them (see rawip.go)
 	udpGeneration        uint64
-	udpLast              uint16                   // the last port the kernel chose for one
-	tcpSecret            [32]byte                 // per-boot secret for tcp_new_isn
-	tcpLast              uint16                   // the last port the kernel chose
-	tcpLow, udpLow       uint16                   // the last port below 1024 it chose, of each
-	fifoPipes            map[hostFile]*pipe       // the named pipes that are open, by the file that names each (see fifos.go)
-	mappedFiles          map[hostFile]*mappedFile // the files that are mapped to be shared (see mappedfiles.go)
-	mappedTimes          map[hostFile]mappedTimes // timestamps hidden by writeback or denied by the host
-	mappedWatch          *hostWatch               // what tells of their changes by the host, nil if nothing does (see refreshMapped)
-	mappedWatchTried     bool                     // whether the host was asked for one
-	mappedChecked        time.Time                // last time shared files were checked for a host edit
-	vnodeWatched         bool                     // a kqueue has watched a file for its changes (see kqvnode.go)
-	vnodeFiles           map[hostFile]bool        // every host file a watch was made of, never fewer; nil until asked (see everWatched)
+	udpLast              uint16                    // the last port the kernel chose for one
+	tcpSecret            [32]byte                  // per-boot secret for tcp_new_isn
+	tcpLast              uint16                    // the last port the kernel chose
+	tcpLow, udpLow       uint16                    // the last port below 1024 it chose, of each
+	fifoPipes            map[hostFile]*pipe        // the named pipes that are open, by the file that names each (see fifos.go)
+	openRegular          map[hostFile]*openRegular // live regular files, even after their names go away
+	mappedFiles          map[hostFile]*mappedFile  // the files that are mapped to be shared (see mappedfiles.go)
+	mappedTimes          map[hostFile]mappedTimes  // timestamps hidden by writeback or denied by the host
+	mappedWatch          *hostWatch                // what tells of their changes by the host, nil if nothing does (see refreshMapped)
+	mappedWatchTried     bool                      // whether the host was asked for one
+	mappedChecked        time.Time                 // last time shared files were checked for a host edit
+	vnodeWatched         bool                      // a kqueue has watched a file for its changes (see kqvnode.go)
+	vnodeFiles           map[hostFile]bool         // every host file a watch was made of, never fewer; nil until asked (see everWatched)
 	// handed is what the multi-core coordinator took from events while a thread that holds the
 	// lock waited for the host (waitsForHost), given to that thread (hostWait).
 	handed       chan func()
@@ -1039,6 +1040,12 @@ func (m *Machine) close() {
 		m.framer.releaseFrame(ipa)
 	}
 	m.cacheFrames = nil
+	for _, o := range m.openRegular {
+		if o.reader != nil {
+			o.reader.Close()
+		}
+	}
+	m.openRegular = nil
 	m.closeStdin()
 	m.keepUnmounted()
 	closeMounts(m.mounts)

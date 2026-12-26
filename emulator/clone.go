@@ -250,9 +250,7 @@ func (p *Process) removeClone(t target) {
 		}
 	}
 	forget := p.forgetting(t)
-	if root.Remove(rel) == nil {
-		forget()
-	}
+	forget(root.Remove(rel) == nil)
 }
 
 // cloneAccess follows kauth_acl_inherit: explicit entries precede

@@ -56,7 +56,10 @@ func (e *snapEncoder) saveUnlinked(sm *snapshotMachine) error {
 				return errors.New("unlinked mapping changed size during snapshot")
 			}
 		} else if st.Size > 0 {
-			// limit(snapshot): A nonempty unlinked file held only by write-only descriptors has no reader for the snapshot.
+			if o := e.m.openRegular[hf]; o != nil && o.reader != nil {
+				host = int(o.reader.Fd())
+			}
+			// limit(snapshot): An externally unlinked or host-unreadable file with only write-only opens may have no reader for the snapshot.
 			if hostAccessMode(host) == syscall.O_WRONLY {
 				return errors.New("cannot snapshot a nonempty unlinked file open only for writing")
 			}
@@ -179,6 +182,16 @@ func (d *snapDecoder) detachUnlinked(file *snapUnlinkedFile) error {
 	id := hostFileOf(&st)
 	if _, ok := d.m.said[id]; !ok && file.Mode&06000 != 0 {
 		d.m.said[id] = uint16(file.Mode & 07777)
+	}
+	o := d.m.regularFile(id)
+	o.unlinked = true
+	if o.writeOnly {
+		reader, err := syscall.Dup(host)
+		if err != nil {
+			return err
+		}
+		syscall.CloseOnExec(reader)
+		o.reader = os.NewFile(uintptr(reader), name)
 	}
 	d.m.keepTimes(id, fileTimes(&st), file.Times[1], file.Times[2])
 	if mf := d.m.mappedFiles[id]; mf != nil {

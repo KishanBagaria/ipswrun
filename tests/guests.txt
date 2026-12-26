@@ -204,6 +204,7 @@ timedrange	tests/kernel/locks	macos,ios
 flockwake	tests/kernel/locks	macos,ios
 imagelocks	tests/kernel/locks	macos,ios
 linkcount	tests/kernel/files	macos,ios
+lastlink	tests/kernel/files	macos,ios
 imagelinks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 reclaimledger	tests/kernel/memory	macos,ios

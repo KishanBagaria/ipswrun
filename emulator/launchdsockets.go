@@ -487,10 +487,11 @@ func (p *Process) secureSocketPath(name string) (string, func()) {
 	}
 	undo := func() {
 		forget := p.forgetting(t)
-		if err := t.root.Remove(t.rel); err != nil {
+		err := t.root.Remove(t.rel)
+		forget(err == nil)
+		if err != nil {
 			stopf("removing incomplete launchd directory %s: %v", dir, err)
 		}
-		forget()
 	}
 	var st syscall.Stat_t
 	if err := t.statRaw(false, &st); err != nil {
@@ -551,10 +552,11 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string, agent boo
 	wasHidden := t.mt.hasOverlay() && t.mt.whiteouts[cleanRel(t.rel)]
 	unlink := func() {
 		forget := p.forgetting(t)
-		if err := t.root.Remove(t.rel); err != nil {
+		err := t.root.Remove(t.rel)
+		forget(err == nil)
+		if err != nil {
 			stopf("removing incomplete launchd socket %s: %v", s.path, err)
 		}
-		forget()
 		if wasHidden {
 			t.mt.setWhiteout(t.rel)
 		}

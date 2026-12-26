@@ -12,6 +12,7 @@ import (
 // and a copy of the process have the same one, as a Mac's kernel was measured to keep it
 // (tests/kernel/files/fileflags.c). A pipe's and a socket's are their own (see pipes.go).
 type status struct {
+	regular     *openRegular
 	flags       uint32
 	descriptors int    // references to an open file without its own refFD
 	confinedPID uint32 // FG_CONFINED is immutable, independent of descriptor flags
@@ -121,5 +122,9 @@ func (p *Process) hostClose(f *hostFileFD) {
 	closeHost(f.host)
 	if s.descriptors--; s.descriptors == 0 {
 		p.m.unlockRanges(s)
+		if s.regular != nil {
+			s.regular.opens--
+			p.m.releaseRegular(s.regular)
+		}
 	}
 }

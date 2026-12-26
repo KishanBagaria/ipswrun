@@ -106,6 +106,10 @@ func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inod
 			info.blocks, info.counted = int64(st.Blocks), true
 		}
 		id := hostFileOf(&st)
+		if o := p.m.openRegular[id]; o != nil && o.unlinked {
+			// A whiteout can leave the base inode linked on the host.
+			info.links = 0
+		}
 		if len(p.m.mappedTimes) != 0 {
 			info.times = p.m.visibleTimes(id, info.times)
 			info.mtime = time.Unix(0, info.times[1]).Unix()

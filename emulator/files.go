@@ -2777,6 +2777,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		if t.root != nil && (flags&3 != 0 || !delayed && flags&oTruncate != 0) {
 			p.m.openedForWrite(t.path, h)
 		}
+		if t.root != nil {
+			p.m.retainRegular(hf, flags)
+		}
 		opened = hf
 		opened.base().status().descriptors = 1
 		if delayed {
@@ -4264,6 +4267,8 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 	}
 	defer p.aclParentWrite(t)()
 	forget := p.forgetting(t)
+	removed := false
+	defer func() { forget(removed) }()
 	if t.mt.hasOverlay() {
 		if dir {
 			empty, e := t.mt.isDirEmpty(t.rel, p.m.said)
@@ -4285,7 +4290,7 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 	} else if err := t.root.Remove(t.rel); err != nil {
 		return hostErrno(err) // and what is kept of it stays: a directory that is not empty keeps its mode
 	}
-	forget()
+	removed = true
 	return 0
 }
 
@@ -4822,11 +4827,10 @@ func (p *Process) doRename(from, to string) int64 {
 	fromHadBase := t1.mt != nil && t1.mt.hasUnmaskedBase(t1.rel)
 	forget := p.forgetting(t2)
 	if errno := p.renameHost(t1, t2); errno != 0 {
+		forget(false)
 		return errno
 	}
-	if errOver == nil && errMoved == nil && !os.SameFile(moved, over) {
-		forget()
-	}
+	forget(errOver == nil && errMoved == nil && !os.SameFile(moved, over))
 	p.m.renamed(t1.path, t2.path)
 	if fromHadBase {
 		t1.mt.setWhiteout(t1.rel)
@@ -5038,11 +5042,13 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 				if r := p.copyRegularToTarget(t1, tmpTarget, &st, 0, true); r != 0 {
 					return r
 				}
-				p.forgetFile(t2)
+				forget := p.forgetting(t2)
 				if r := p.renameHost(tmpTarget, t2); r != 0 {
+					forget(false)
 					_ = t2.root.Remove(tmpRel)
 					return r
 				}
+				forget(true)
 				if t2.mt.hasOverlay() {
 					t2.mt.clearWhiteout(t2.rel)
 				}

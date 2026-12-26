@@ -2603,7 +2603,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have made a network interface or hold packet buffers is not snapshotted: neither is kept in a snapshot |
-| `snapshot` | [`emulator/snapshot_unlinked.go`](emulator/snapshot_unlinked.go) | A nonempty unlinked file held only by write-only descriptors has no reader for the snapshot. |
+| `snapshot` | [`emulator/snapshot_unlinked.go`](emulator/snapshot_unlinked.go) | An externally unlinked or host-unreadable file with only write-only opens may have no reader for the snapshot. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | memory given to the kernel's task by IOMemoryDescriptor::setOwnership needs the entitlement com.apple.private.memory.ownership_transfer |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the flag VM_LEDGER_FLAG_FROM_KERNEL of IOMemoryDescriptor::setOwnership has it look at no entitlement |

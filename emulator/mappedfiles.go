@@ -607,6 +607,7 @@ func (m *Machine) settleMapped() {
 		syscall.Close(mf.host)
 		mf.shared.release()
 		delete(m.mappedFiles, id)
+		m.releaseRegular(m.openRegular[id])
 	}
 }
 

@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "before: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\nalias: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\nreused: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\ngone: same 1 links 0 mode 600 flags 1 size 3 attr yes (0)\nreplacement: same 0 links 1 mode 600 flags 0 size 3 attr - (93)\nchanged: same 1 links 0 mode 600 flags 1 size 4 attr two (0)\nwriter: same 1 links 0 mode 600 flags 1 size 4 attr two (0)\nbefore: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\nalias: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\nreused: same 1 links 1 mode 600 flags 1 size 3 attr yes (0)\nover: same 1 links 0 mode 600 flags 1 size 3 attr yes (0)\nreplacement: same 0 links 1 mode 600 flags 0 size 3 attr - (93)\nchanged: same 1 links 0 mode 600 flags 1 size 4 attr two (0)\nwriter: same 1 links 0 mode 600 flags 1 size 4 attr two (0)\n",
+  "version": "11.0.1"
+}
