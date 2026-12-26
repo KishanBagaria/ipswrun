@@ -209,7 +209,7 @@ func testSnapshotMappedChangeTime(t *testing.T, backend Backend) {
 	data := t.TempDir()
 	m, p := setupTestProcessBacked(t, backend, t.TempDir(), data, "")
 	const file = "/var/mobile/test/alias"
-	if err := os.WriteFile(filepath.Join(data, "reader"), []byte("r"), 0444); err != nil {
+	if err := os.WriteFile(filepath.Join(data, "reader"), []byte("r"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	var addr, fd, reader, readAddr uint64
@@ -285,6 +285,21 @@ func testSnapshotMappedChangeTime(t *testing.T, backend Backend) {
 				if f == nil || f != q.findRegion(readAddr).shared.file || q.read(readAddr, 1)[0] != 'r' {
 					t.Error("read-only descriptor and mapping lost their common backing")
 				}
+				rw := q.doOpen("/var/mobile/test/reader", 2, 0)
+				if rw < 0 {
+					t.Fatalf("open for writing after restore: %d", rw)
+				}
+				if info, errno := q.describeFD(q.fds[uint64(rw)]); errno != 0 || info.times[2] != readerChange {
+					t.Errorf("copy-up changed ctime: %d (errno %d), want %d", info.times[2], errno, readerChange)
+				}
+				if q.sysWrite(uint64(rw), []byte("s")) != 1 || q.read(readAddr, 1)[0] != 's' {
+					t.Error("write to promoted file missed a read-only mapping")
+				}
+				var b [1]byte
+				if n, err := syscall.Pread(q.fds[reader].(*hostFileFD).host, b[:], 0); err != nil || n != 1 || b[0] != 's' {
+					t.Errorf("reader missed the write after copy-up: %q, %v", b, err)
+				}
+				q.closeFD(uint64(rw))
 			}
 			if got := q.read(addr, 1)[0]; got != want {
 				t.Errorf("%s: restored byte %c, want %c", mode, got, want)

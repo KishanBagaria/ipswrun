@@ -1,5 +1,6 @@
 shared clean=-- store=-- pread=-- adjacent=-- alias=mc repeat=--
 writeback same=mc async=mc invalidate=mc fsync=-- after=-- writer-gone=-- last=-c
+metadata read=-- owner=-c mode=-c sync=mc equal=1 last=-c
 descriptor read-only sync=-- note-write=1 punch=-- last=--
 descriptor was writable sync=mc note-write=1 punch=mc last=-c
 remap alias=mc original=mc first=-- last=-c fsync=--

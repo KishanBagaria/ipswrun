@@ -613,6 +613,13 @@ func (p *Process) applyMode(st *syscall.Stat_t, mode uint32, chmod func(uint32) 
 	if err := chmod(host); err != nil {
 		return hostErrno(err)
 	}
+	// A coarse host ctime may still be the one from an earlier
+	// writeback. A distinct ctime will supersede this on the next stat.
+	if _, saved := p.m.mappedTimes[id]; saved || p.m.mappedFiles[id] != nil {
+		raw := fileTimes(st)
+		t := p.m.visibleTimes(id, raw)
+		p.m.keepTimes(id, raw, t[1], time.Now().UnixNano())
+	}
 	if host != mode {
 		p.m.said[id] = uint16(mode & 0o7777)
 	} else {
@@ -628,6 +635,9 @@ func (p *Process) applyMode(st *syscall.Stat_t, mode uint32, chmod func(uint32) 
 // Successful nonempty writes clear set-ID bits. Resizing alone leaves
 // them intact (chgrp.c). The backing file already has the cleared mode.
 func (p *Process) wroteRegular(f *hostFileFD, id hostFile) {
+	// Even on a host where this write lands in the same clock tick
+	// as a mapped writeback, the descriptor's write wins.
+	delete(p.m.mappedTimes, id)
 	if p.m.said[id]&0o6000 == 0 {
 		return
 	}
@@ -864,7 +874,6 @@ func (m *Machine) own(id hostFile, owner Owner) {
 // ownNew is own of a file just made: what was found of its name was found of a name that was
 // not there, which changedLinks lets go of a directory or a link made.
 func (m *Machine) ownNew(id hostFile, owner Owner) {
-	delete(m.mappedTimes, id)
 	if owner == (Owner{m.user.uid, m.user.gid}) {
 		delete(m.owners, id)
 	} else {
@@ -889,6 +898,7 @@ func (p *Process) created(t target) {
 		p.inheritClass(&st, &dir)
 		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
 	}
+	delete(p.m.mappedTimes, hostFileOf(&st))
 	p.m.ownNew(hostFileOf(&st), owner)
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG { // a directory or a link, where a link may lead
 		p.m.changedLinks()
@@ -962,6 +972,14 @@ func (p *Process) clearSetIDs(id hostFile, t target, follow bool, f *hostFileFD)
 		mode = uint16(st.Mode)
 	}
 	if mode&0o6000 == 0 {
+		// XNU calls vnode_setattr even with an unchanged uid or gid.
+		// Ownership is guest metadata so there is no host chown to
+		// advance ctime (maptimes.c).
+		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+			raw := fileTimes(&st)
+			t := p.m.visibleTimes(id, raw)
+			p.m.keepTimes(id, raw, t[1], time.Now().UnixNano())
+		}
 		return 0
 	}
 	mode &= 0o1777

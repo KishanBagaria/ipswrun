@@ -222,28 +222,40 @@ func (mf *mappedFile) remember(st *syscall.Stat_t) {
 }
 
 // A descriptor read can copy a dirty page to the host before the guest
-// filesystem would advance its timestamps. Only substitute the guest's
-// times while both host timestamps still identify that writeback.
+// filesystem would advance its timestamps. A metadata edit replaces
+// ctime alone. A data write supersedes both guest times.
 type mappedTimes struct {
 	hostModified, hostChanged int64
 	modified, changed         int64
 }
 
-func (v mappedTimes) matches(times [4]int64) bool {
-	return times[1] == v.hostModified && times[2] == v.hostChanged
+func (m *Machine) visibleTimes(id hostFile, t [4]int64) [4]int64 {
+	v, ok := m.mappedTimes[id]
+	if !ok {
+		return t
+	}
+	if t[1] != v.hostModified {
+		delete(m.mappedTimes, id)
+		return t
+	}
+	if t[2] == v.hostChanged {
+		t[2] = v.changed
+	} else {
+		m.keepTimes(id, t, v.modified, t[2])
+	}
+	t[1] = v.modified
+	return t
 }
 
-func (mf *mappedFile) rememberTimes(st *syscall.Stat_t, modified, changed int64) {
-	mf.remember(st)
-	m := mf.machine
-	if mf.mtime == modified && mf.ctime == changed {
-		delete(m.mappedTimes, mf.id)
+func (m *Machine) keepTimes(id hostFile, t [4]int64, modified, changed int64) {
+	if t[1] == modified && t[2] == changed {
+		delete(m.mappedTimes, id)
 		return
 	}
 	if m.mappedTimes == nil {
 		m.mappedTimes = make(map[hostFile]mappedTimes)
 	}
-	m.mappedTimes[mf.id] = mappedTimes{mf.mtime, mf.ctime, modified, changed}
+	m.mappedTimes[id] = mappedTimes{t[1], t[2], modified, changed}
 }
 
 // XNU allows a writable mapping even if the owner denies explicit time
@@ -251,26 +263,26 @@ func (mf *mappedFile) rememberTimes(st *syscall.Stat_t, modified, changed int64)
 // after the mapping goes away. A later host edit supersedes them.
 // limit(diverge): When the host denies timestamp changes, the guest's mapped file times cannot be persisted in the host file.
 func (mf *mappedFile) setTimes(before *syscall.Stat_t, write, change bool) {
-	t := fileTimes(before)
-	if v, ok := mf.machine.mappedTimes[mf.id]; ok && v.matches(t) {
-		t[1], t[2] = v.modified, v.changed
-	}
-	// Use the host filesystem's clock, as for write and ftruncate.
-	if write {
-		t[1] = time.Now().UnixNano()
+	m := mf.machine
+	t := m.visibleTimes(mf.id, fileTimes(before))
+	// APFS gives a dirty sync the same nanosecond for mtime and
+	// ctime. A Linux host's ctime can stay at the previous clock tick.
+	if change {
+		t[2] = time.Now().UnixNano()
+		if write {
+			t[1] = t[2]
+		}
 	}
 	err := setFileTimes(mf.host, t[0], t[1])
 	if err != nil && err != syscall.EACCES && err != syscall.EPERM {
 		stopf("could not set the times of a mapped file: %v", err)
 	}
 	st := mf.stat()
-	if change {
-		t[2] = fileTimes(&st)[2]
-		if err != nil {
-			t[2] = time.Now().UnixNano()
-		}
+	mf.remember(&st)
+	if change && !write && err == nil && mf.ctime >= t[2] {
+		t[2] = mf.ctime
 	}
-	mf.rememberTimes(&st, t[1], t[2])
+	m.keepTimes(mf.id, fileTimes(&st), t[1], t[2])
 }
 
 // A dirty page written back by msync advances mtime and ctime, even

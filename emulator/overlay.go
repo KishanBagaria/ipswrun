@@ -746,6 +746,11 @@ func (m *mounted) ensureUpper(mach *Machine, rel string) error {
 			}
 			m.upperAliases[oldID] = rel
 			if mach != nil {
+				// Copy-up is invisible to the guest. Preserve both times,
+				// even if a freshly restored base happened to have them.
+				t := mach.visibleTimes(oldID, fileTimes(&baseSt))
+				mach.keepTimes(hostFileOf(&upperSt), fileTimes(&upperSt), t[1], t[2])
+				delete(mach.mappedTimes, oldID)
 				mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, false)
 			}
 		}

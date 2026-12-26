@@ -69,13 +69,14 @@ func (p *Process) flushWrittenRange(id hostFile, size, first, end uint64) (wrote
 // containing the last byte, without undoing the task's previous grabs.
 func (p *Process) trimWrittenPages(host int) {
 	m := p.m
-	if len(m.uplPages) == 0 {
+	if len(m.uplPages) == 0 && len(m.mappedTimes) == 0 {
 		return
 	}
 	id, size, ok := fileOf(host)
 	if !ok {
 		return
 	}
+	delete(m.mappedTimes, id)
 	pages := m.uplPages[id]
 	if size == 0 {
 		delete(m.uplPages, id)

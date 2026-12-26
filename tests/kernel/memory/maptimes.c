@@ -88,6 +88,30 @@ static void writes(void) {
 	close(fd);
 }
 
+// A metadata edit between an implicit writeback and msync advances
+// ctime without exposing the host write's mtime.
+static void metadata(void) {
+	int reader = open_file();
+	volatile char *p = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	check(p != MAP_FAILED);
+	*p = 'x';
+	char c;
+	check(pread(reader, &c, 1, 0) == 1 && c == 'x');
+	printf("metadata");
+	changes("read");
+	check(!fchown(fd, getuid(), (gid_t)-1));
+	changes("owner");
+	check(!fchmod(fd, 0640));
+	changes("mode");
+	sync_page(p, MS_SYNC, "sync");
+	printf(" equal=%d", !differs(before.st_mtimespec, before.st_ctimespec));
+	check(!munmap((void *)p, page));
+	changes("last");
+	putchar('\n');
+	close(reader);
+	close(fd);
+}
+
 static void descriptor(int writable) {
 	int reader = open_file();
 	volatile char *p = mmap(NULL, page, PROT_READ, MAP_SHARED, reader, 0);
@@ -172,6 +196,7 @@ static void mach_alias(int named) {
 int main(void) {
 	page = getpagesize();
 	writes();
+	metadata();
 	descriptor(0);
 	descriptor(1);
 	mach_alias(0);
