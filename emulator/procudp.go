@@ -90,15 +90,16 @@ func (u *udp) fillPCB(in []byte) {
 func (m *Machine) udpQueueMemory(u *udp) (int, bool) {
 	total := 0
 	for _, d := range u.waiting {
-		if len(d.stamp)+len(d.contStamp)+len(d.beside)+len(d.from) != 0 || len(d.data) > m.localMbufPayload()-52 {
+		layout := m.localMbufs()
+		if !layout.known() || len(d.stamp)+len(d.contStamp)+len(d.beside)+len(d.from) != 0 || len(d.data) > layout.mhlen-52 {
 			return 0, false
 		}
-		total += 2 * bufferMost
+		total += 2 * layout.size
 		if d.overhead > 28 {
-			total += bufferMost
+			total += layout.size
 		}
 		if d.older && len(d.data) == 0 {
-			total += bufferMost
+			total += layout.size
 		}
 	}
 	return total, true

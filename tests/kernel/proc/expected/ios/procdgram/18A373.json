@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "queued bytes 16/4096 memory 512/32768 writable 1\nqueued bytes 33/4096 memory 1024/32768 writable 1\nqueued bytes 337/4096 memory 3584/32768 writable 1\nqueued bytes 642/4096 memory 6144/32768 writable 1\nqueued bytes 2706/4096 memory 8704/32768 writable 1\npeek bytes 2706/4096 memory 8704/32768 writable 1\ndrained bytes 0/4096 memory 0/32768 writable 1\n64 messages of 1 stopped with 55\nfull bytes 1088/4096 memory 32768/32768 writable 0\none removed bytes 1071/4096 memory 32256/32768 writable 1\n13 messages of 289 stopped with 55\nfull bytes 3965/4096 memory 33280/32768 writable 0\none removed bytes 3660/4096 memory 30720/32768 writable 1\n1 messages of 100 stopped with 55\nfull bytes 116/256 memory 2560/2048 writable 0\none removed bytes 0/256 memory 0/2048 writable 1\n3 messages of 0 stopped with 55\nfull bytes 48/130 memory 1536/1040 writable 0\none removed bytes 32/130 memory 1024/1040 writable 1\nlarge bytes 0/8388608 memory 0/67108864 writable 1\n",
+  "version": "14.0"
+}

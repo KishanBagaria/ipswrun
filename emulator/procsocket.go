@@ -90,7 +90,7 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 		le.PutUint32(out[244:], uint32(8*high+l.sendMBDelta-debit))
 	case *datagrams:
 		base, peer = &l.localBase, l.to
-		if len(l.messages) != 0 && l.payload <= 0 {
+		if len(l.messages) != 0 && !l.layout.known() {
 			p.unimplemented("proc_info local datagram with unknown mbuf layout", a)
 			return -eNOSYS
 		}

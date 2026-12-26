@@ -2673,7 +2673,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/cpuload.go`](emulator/cpuload.go) | The 2–10 sample window and platform exemption follow XNU host.c. |
 | `unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor of a PPL kernel (macOS 15) is PPL from the source; no machine with PPL was measured. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
-| `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
+| `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency. Charges on mcache kernels follow xnu-7195.50.7.100.1. |
 | `unmeasured` | [`emulator/devtimes.go`](emulator/devtimes.go) | an iPhone's devfs is taken to keep these nodes' times as a Mac's does, and to number their devices as macOS 27.2.1 does (darwinCharRdev) |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | A kept file of several names is found by the first in the host's order until one of them is looked at. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
@@ -2850,7 +2850,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
-| `unmeasured` | [`emulator/streambuffers.go`](emulator/streambuffers.go) | Local stream mbuf charges assume normal allocation without cluster fallback on kernels with the measured non-mcache layout. |
+| `unmeasured` | [`emulator/streambuffers.go`](emulator/streambuffers.go) | Local streams assume normal allocation without cluster fallback. Charges on mcache kernels follow xnu-7195.50.7.100.1. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
 | `unmeasured` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | PURGE_ALL follows XNU vm_purgeable.c across guest tasks. Native probes avoid the host-wide purge. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | Privileged policy state follows XNU for ordinary guest tasks. No inherited importance donations or assertion transitions are modeled. |

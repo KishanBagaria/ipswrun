@@ -20,7 +20,7 @@ func TestSnapshotUDPPCBInfo(t *testing.T) {
 }
 
 func TestUDPQueueMemory(t *testing.T) {
-	m := Machine{mbufPayload: 288}
+	m := Machine{mbufs: layoutFor(288, 288)}
 	u := udp{waiting: []udpDatagram{{overhead: 16, older: true}, {overhead: 32, older: true, data: []byte("a")}}}
 	if n, ok := m.udpQueueMemory(&u); !ok || n != 3072 {
 		t.Fatalf("queued empty IPv4 and tracked IPv4 charges = %d, %t", n, ok)

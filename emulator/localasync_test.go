@@ -5,7 +5,7 @@ import "testing"
 func TestLocalStreamLowWaterWake(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
-		p.m.mbufPayload = 288
+		p.m.mbufs = layoutFor(288, 288)
 		if sysSocketpair(p, []uint64{domainLocal, socketStream, 0, dataAddr}) != 0 {
 			t.Error("socketpair failed")
 			return

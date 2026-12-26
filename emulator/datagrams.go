@@ -32,15 +32,16 @@ const (
 type datagrams struct {
 	baseProto
 	localBase
-	messages        []datagram
-	sends           int
-	sendTimeout     time.Duration
-	bytes           int
-	payload, memory int // inline mbuf capacity and allocated receive memory
-	to              *socket
-	from            []*socket
-	reset           bool
-	closed          bool
+	messages    []datagram
+	sends       int
+	sendTimeout time.Duration
+	bytes       int
+	layout      mbufLayout
+	memory      int // allocated receive memory
+	to          *socket
+	from        []*socket
+	reset       bool
+	closed      bool
 }
 
 func newDatagramSocket(pair *socketPair) *socket {
@@ -586,16 +587,17 @@ func (d *datagrams) enqueue(p *Process, data []byte, flags uint64, name []byte, 
 	}
 	q.accountQueue(p.m)
 	// sbappendaddr requires the whole sender address to fit in MLEN.
-	// On identified non-mcache kernels MLEN equals the inline payload
-	// capacity and fits every sockaddr, including one of 255 bytes.
-	if len(d.name) > bufferLeast-32 && q.payload < 0 {
+	if q.layout.known() && len(d.name) > q.layout.mlen {
+		return -eNOBUFS
+	}
+	if len(d.name) > mcacheMLen && !q.layout.known() {
 		p.unimplemented("a local datagram source address over 224 bytes with unknown mbuf layout", nil)
 		return -eNOSYS
 	}
 	if q.space(room) < need {
 		return -eNOBUFS
 	}
-	if q.payload < 0 {
+	if !q.layout.known() {
 		least, most := 0, 0
 		for _, m := range q.messages {
 			buffers := 1

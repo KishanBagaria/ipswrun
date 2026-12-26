@@ -30,8 +30,8 @@ func (q *streamBuffers) add(m *Machine, n, control int) {
 		return
 	}
 	q.expand(m)
-	if payload := m.localMbufPayload(); payload > 0 {
-		q.queueBuffers(payload, n, control)
+	if layout := m.localMbufs(); layout.known() {
+		q.queueBuffers(layout, n, control)
 	} else {
 		*q = streamBuffers{Unknown: true}
 	}
@@ -41,13 +41,13 @@ func (q *streamBuffers) expand(m *Machine) {
 	if len(q.Writes) == 0 {
 		return
 	}
-	payload := m.localMbufPayload()
-	if payload <= 0 {
+	layout := m.localMbufs()
+	if !layout.known() {
 		*q = streamBuffers{Unknown: true}
 		return
 	}
 	for _, w := range q.Writes {
-		q.queueBuffers(payload, w.Data, w.Control)
+		q.queueBuffers(layout, w.Data, w.Control)
 	}
 	q.Writes = nil
 	q.consume(q.Read)
@@ -80,14 +80,10 @@ type streamMbuf struct {
 // can append at most MCLBYTES/4 to the previous mbuf without allocating
 // another. sbappendcontrol always starts a new record with a separate
 // control mbuf, even for a descriptor sent with zero data (procstream.c).
-// limit(unmeasured): Local stream mbuf charges assume normal allocation without cluster fallback on kernels with the measured non-mcache layout.
-func (q *streamBuffers) queueBuffers(payload, n, control int) {
+// limit(unmeasured): Local streams assume normal allocation without cluster fallback. Charges on mcache kernels follow xnu-7195.50.7.100.1.
+func (q *streamBuffers) queueBuffers(layout mbufLayout, n, control int) {
 	if control != 0 {
-		charge := bufferMost
-		if 2*control-besideHeader > payload {
-			charge += clusterSize
-		}
-		q.Mbufs = append(q.Mbufs, streamMbuf{Bytes: control, Charge: charge})
+		q.Mbufs = append(q.Mbufs, streamMbuf{Bytes: control, Charge: layout.controlCharge(control)})
 	} else if n <= clusterSize/4 && len(q.Mbufs) > 0 {
 		last := &q.Mbufs[len(q.Mbufs)-1]
 		if n <= last.Tail {
@@ -97,14 +93,7 @@ func (q *streamBuffers) queueBuffers(payload, n, control int) {
 		}
 	}
 
-	capacity, charge := payload, bufferMost
-	if n > payload {
-		capacity = clusterSize
-		if n > clusterSize {
-			capacity *= 2
-		}
-		charge += capacity
-	}
+	capacity, charge := layout.dataBuffer(n)
 	for {
 		size := min(n, capacity)
 		q.Mbufs = append(q.Mbufs, streamMbuf{Bytes: size, Tail: capacity - size, Charge: charge})

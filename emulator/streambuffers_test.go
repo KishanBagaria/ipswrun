@@ -1,9 +1,31 @@
 package emulator
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+func TestMcacheStreamTail(t *testing.T) {
+	layout := layoutFor(224, 80)
+	var q streamBuffers
+	q.queueBuffers(layout, 79, 0)
+	q.consume(78)
+	q.queueBuffers(layout, 1, 0)
+	q.queueBuffers(layout, 1, 0)
+	q.queueBuffers(layout, 81, besideHeader+4*27)
+	want := []streamMbuf{
+		{Bytes: 2, Charge: 256},
+		{Bytes: 1, Tail: 79, Charge: 256},
+		{Bytes: 120, Charge: 2304},
+		{Bytes: 81, Tail: 1967, Charge: 2304},
+	}
+	if !slices.Equal(q.Mbufs, want) {
+		t.Fatalf("mbuf queue %+v, want %+v", q.Mbufs, want)
+	}
+}
 
 func TestStreamBufferSnapshot(t *testing.T) {
-	m := &Machine{mbufPayload: 288}
+	m := &Machine{mbufs: layoutFor(288, 288)}
 	l := &localStream{sendMBDelta: 160}
 	l.buffers.add(m, 200, 0)
 	l.buffers.take(100, nil, false)
@@ -43,7 +65,7 @@ func TestStreamBufferLegacyAndMissingKernel(t *testing.T) {
 	s.data = nil
 	l.buffers.add(m, 1, 0)
 	s.data = []byte("x")
-	if m.mbufPayload != 0 || l.buffers.Unknown {
+	if m.mbufs.size != 0 || l.buffers.Unknown {
 		t.Fatal("ordinary write consulted kernel layout or retained stale state")
 	}
 	if _, _, ok := l.bufferUsage(m, s); ok {
