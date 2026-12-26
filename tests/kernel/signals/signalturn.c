@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -88,6 +89,26 @@ static long us(struct timeval tv) {
 	return tv.tv_sec * 1000000L + tv.tv_usec;
 }
 
+// Entry into poll can use up the last microsecond of a profiling
+// interval. The debit belongs to the return to user mode. In particular,
+// that same poll still waits the requested time on macOS 27.3.1.
+static void timer_wait(void) {
+	int fds[2];
+	check(!pipe(fds));
+	struct pollfd set[200];
+	for (int i = 0; i < 200; i++)
+		set[i] = (struct pollfd){fds[0], POLLIN, 0};
+	struct itimerval value = {.it_value = {0, 1}};
+	uint64_t earliest = until(5);
+	check(!setitimer(ITIMER_PROF, &value, NULL));
+	check(!poll(set, 200, 20));
+	check(mach_absolute_time() >= earliest);
+	check(!setitimer(ITIMER_PROF, &(struct itimerval){0}, NULL));
+	close(fds[0]);
+	close(fds[1]);
+	printf("profiling time spent entering poll did not interrupt the wait\n");
+}
+
 static void timer_clocks(void) {
 	struct itimerval start = {.it_value = {5, 0}}, v, p;
 	check(!setitimer(ITIMER_VIRTUAL, &start, NULL));
@@ -157,6 +178,7 @@ int main(void) {
 	check(!sigaction(SIGPROF, &sa, NULL) && !sigaction(SIGVTALRM, &sa, NULL));
 	send_signal();
 	send_message();
+	timer_wait();
 	timer_clocks();
 	timers();
 }

@@ -585,6 +585,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 
 	t.relaunched = false
 	p.deliver()
+	p.cpuLook() // as in switchTo, after the wait has ended
 	if fb := t.excFallback; fb != nil {
 		t.excFallback = nil
 		p.faultToSignal(*fb, t.pc)

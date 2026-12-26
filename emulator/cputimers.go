@@ -171,11 +171,12 @@ func (p *Process) resetTimer(which int) {
 	}
 }
 
-// XNU takes the microsecond part of the elapsed Mach time. Only ITIMER_PROF
-// keeps a sub-microsecond interval for the next update. A tight syscall loop
-// on a Mac barely advances ITIMER_VIRTUAL despite appreciable user time.
+// Only ITIMER_PROF keeps a sub-microsecond interval for the next update.
+// XNU samples often enough for itimerdecr's input to fit in tv_usec.
+// A single emulated trap can last longer than a second. Keep the full
+// debit even when several of those updates have to be combined.
 func (t *thread) timerDelta(which int, now uint64) time.Duration {
-	us := uint32(now-t.timerSeen[which]) / ticksPerUS % 1_000_000
+	us := (now - t.timerSeen[which]) / ticksPerUS
 	if us != 0 || which != 1 {
 		t.timerSeen[which] = now
 	}
@@ -186,7 +187,9 @@ func (t *thread) timerDelta(which int, now uint64) time.Duration {
 // getitimer itself reads the amount left at the previous update.
 func (p *Process) cpuLook() {
 	c := &p.cpu
-	if !c.active() {
+	// ast_taken_user has no pending wait. A call that blocks keeps its
+	// debit until the thread resumes, or its own timer can abort it.
+	if !c.active() || !p.current.canRun() {
 		return
 	}
 	thread := p.current
@@ -209,7 +212,7 @@ func (p *Process) cpuLook() {
 		over := d - t.left
 		t.left = t.interval
 		if t.interval >= time.Second { // itimerdecr only carries over in this case
-			t.left -= over
+			t.left -= over % t.interval
 		}
 		if t.left != 0 {
 			p.resetTimer(i)
@@ -229,8 +232,8 @@ func (p *Process) cpuLook() {
 // first, then any willing thread. It remains a process signal for kqueue.
 func (p *Process) cpuSignal(sig uint64) {
 	s := pendingSignal{sig: sig, status: int32(sig)}
-	if t := p.current; s.takes(t) || t.state == waiting && t.kind == waitSignal && t.sigwait>>(sig-1)&1 != 0 {
-		s.to = t
+	if s.takes(p.current) {
+		s.to = p.current
 	}
 	p.sendSignal(s)
 }

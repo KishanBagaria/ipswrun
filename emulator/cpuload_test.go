@@ -195,3 +195,41 @@ func TestCPUTimerFractions(t *testing.T) {
 		}
 	}
 }
+
+func TestCPUTimerBlockedReturn(t *testing.T) {
+	m := &Machine{clock: &clock{stopped: time.Unix(100, 0)}}
+	a, b := &thread{}, &thread{}
+	p := &Process{m: m, current: a, threads: []*thread{a, b}}
+	p.sigactions[sigProf] = sigAction{handler: codeAddr}
+	p.setCPUTimer(1, time.Microsecond, 0)
+	a.system = 2 * time.Microsecond
+	a.state, a.kind = waiting, waitPipe
+	p.cpuLook()
+	if a.state != waiting || a.answer != nil || len(p.pending) != 0 || p.cpu.timers[1].left != time.Microsecond {
+		t.Fatal("profiling timer interrupted a call before it returned to user mode")
+	}
+	a.wake()
+	p.cpuLook()
+	if len(p.pending) != 1 || p.pending[0].sig != sigProf || p.pending[0].to != a {
+		t.Fatalf("expired signal on wake: %+v", p.pending)
+	}
+}
+
+func TestCPUTimerLongCharge(t *testing.T) {
+	m := &Machine{clock: &clock{stopped: time.Unix(100, 0)}}
+	a := &thread{}
+	p := &Process{m: m, current: a, threads: []*thread{a}}
+	p.sigactions[sigProf] = sigAction{handler: codeAddr}
+	p.sigactions[sigXCPU] = sigAction{handler: codeAddr}
+	p.setCPUTimer(1, time.Second, time.Second)
+	p.limitCPU(2)
+	a.system = 3500 * time.Millisecond
+	p.cpuLook()
+	if got := p.cpu.timers[1].left; got != 500*time.Millisecond || p.cpu.limited ||
+		len(p.pending) != 2 || p.pending[0].sig != sigProf || p.pending[1].sig != sigXCPU {
+		t.Fatalf("after a long trap: left %s, limit %s, signals %+v", got, p.cpu.limit, p.pending)
+	}
+	if d := a.timerDelta(0, durationTicks(3*time.Minute)); d != 3*time.Minute {
+		t.Fatalf("long charge wrapped to %s", d)
+	}
+}

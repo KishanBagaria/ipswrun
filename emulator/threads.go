@@ -450,6 +450,7 @@ func (p *Process) switchTo(t *thread) {
 			p.current, t.relaunched = t, false
 		}
 		p.deliver()
+		p.cpuLook() // the thread can now return from a blocking call
 		if fb := t.excFallback; fb != nil {
 			t.excFallback = nil
 			p.faultToSignal(*fb, t.pc)
