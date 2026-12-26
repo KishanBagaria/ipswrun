@@ -307,6 +307,7 @@ procstream	tests/kernel/proc	macos,ios
 procudp	tests/kernel/proc	macos,ios
 udpbuf	tests/kernel/proc	macos,ios
 udpqueue	tests/kernel/proc	macos,ios
+udpgroupbuf	tests/kernel/proc	macos,ios
 streamstate	tests/kernel/proc	macos,ios
 dirtychild	tests/kernel/proc	macos,ios
 selfcontrol	tests/kernel/proc	macos,ios

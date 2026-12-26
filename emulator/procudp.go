@@ -99,8 +99,23 @@ func udpBufferInfo(b []byte, high, low uint32, flags uint16, resized bool, timeo
 	le.PutUint16(b[22:], ticks)
 }
 
+// Joining on lo0 leaves socket_fdinfo unchanged (udpgroupbuf.c).
+func (u *udp) outsideGroup() bool {
+	for key := range u.mcast4 {
+		if key.iface != [4]byte{127, 0, 0, 1} {
+			return true
+		}
+	}
+	for key := range u.mcast6 {
+		if key.ifindex != 1 {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Process) procUDPInfo(f *socketFD, u *udp, out []byte, buf uint64, a []uint64) int64 {
-	if u.info.Generation == 0 || u.host != nil || u.local != nil || u.distant != nil || u.older || len(u.mcast4)+len(u.mcast6) != 0 {
+	if u.info.Generation == 0 || u.host != nil || u.local != nil || u.distant != nil || u.older || u.outsideGroup() {
 		p.unimplemented("proc_info UDP with unmeasured PCB state", a)
 		return -eNOSYS
 	}

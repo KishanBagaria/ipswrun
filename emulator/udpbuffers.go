@@ -27,9 +27,10 @@ const (
 // loopback header is stripped (bsd/netinet6/ip6_input.c, udpbuf.c).
 // limit(unmeasured): UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters.
 // limit(diverge): Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf.
-func (l mbufLayout) udpDataCharge(n int, older bool, room udpHeadroom) (int, bool) {
+func (l mbufLayout) udpDataCharge(d udpDatagram) (int, bool) {
+	n, older := len(d.data), d.older
 	var reserve int
-	switch room {
+	switch d.headroom {
 	case udpRoomNone:
 	case udpRoomIPv4:
 		reserve = udpIPv4Header + loopHeader
@@ -53,6 +54,18 @@ func (l mbufLayout) udpDataCharge(n int, older bool, room udpHeadroom) (int, boo
 		if n != 0 {
 			leading = (l.mhlen - n) &^ 7
 		}
+	}
+	if d.multicast {
+		// ip_mloopback and ip6_mloopback copy the chain. The copy
+		// cannot prepend into the sender's headroom. For IPv4,
+		// m_pullup collects up to max_protohdr (tcp_init sets the
+		// minimum to an IPv6 and TCP header). Empty sends keep
+		// their separate empty mbuf. See udpgroupbuf.c.
+		const protocolHeader = 40 + 20
+		if older && n > 0 && n+udpIPv4Header <= min(protocolHeader, l.mhlen) {
+			return l.size, true
+		}
+		leading = 0
 	}
 	if !older && leading < udpIPv6Header+loopHeader && n+udpIPv6Header < clusterSize {
 		_, charge = l.dataBuffer(n + udpIPv6Header)
@@ -87,7 +100,7 @@ func (l mbufLayout) udpCharge(d udpDatagram) (int, bool) {
 	if !l.known() || len(d.from) != 0 {
 		return 0, false
 	}
-	data, ok := l.udpDataCharge(len(d.data), d.older, d.headroom)
+	data, ok := l.udpDataCharge(d)
 	if !ok {
 		return 0, false
 	}

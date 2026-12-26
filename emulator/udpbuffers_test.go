@@ -99,3 +99,20 @@ func TestLegacyUDPSenderBackOnLoopback(t *testing.T) {
 		send(v4, 237, udpRoomIPv6, true)
 	})
 }
+
+func TestUDPMulticastSnapshot(t *testing.T) {
+	m := &Machine{mbufs: layoutFor(288, 288)}
+	for _, tc := range []struct {
+		packet udpDatagram
+		cost   int
+	}{
+		{udpDatagram{multicast: true, older: true, overhead: 32, data: make([]byte, 32), headroom: udpRoomNone}, 1536},
+		{udpDatagram{multicast: true, older: true, overhead: 32, data: make([]byte, 33), headroom: udpRoomNone}, 2048},
+		{udpDatagram{multicast: true, overhead: 60, data: make([]byte, 2000), headroom: udpRoomIPv6}, 6144},
+	} {
+		d := m.fromSnapUDPDatagram(toSnapUDPDatagram(tc.packet))
+		if cost, ok := m.mbufs.udpCharge(d); !d.multicast || !ok || cost != tc.cost {
+			t.Errorf("multicast %d: restored=%t cost=%d known=%t, want %d", len(d.data), d.multicast, cost, ok, tc.cost)
+		}
+	}
+}

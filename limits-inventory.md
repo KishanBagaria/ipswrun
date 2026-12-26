@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 926 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 153 files |
 | Structured `// limit(...)` annotations | 502 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -209,7 +209,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
-| [`emulator/udp.go`](emulator/udp.go) | 29 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 28 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -2239,11 +2239,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (29)</summary>
+<summary><code>emulator/udp.go</code> (28)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.udpConnectAddress` | `unimplemented` | connect to a local address on an outbound UDP socket |
+| `Process.udpDeliver` | `unimplemented` | a receive queue needing an unknown UDP mbuf charge |
 | `Process.udpGroup` | `unimplemented` | a group joined or left on no interface, or on the one that leads outside, |
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
 | `Process.udpKeeps` | `unimplemented` | IP_ADD_MEMBERSHIP of no interface on a machine whose card has no address of the older domain |
@@ -2257,13 +2258,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpSend` | `unimplemented` | a datagram between the two Internet domains to a socket that asked to be told more beside it |
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
 | `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
-| `Process.udpSend` | `unimplemented` | a receive queue needing an unknown UDP mbuf charge |
 | `Process.udpSend` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | sendmsg with something beside the bytes that was not measured |
 | `Process.udpSendGroup` | `unimplemented` | a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more |
-| `Process.udpSendGroup` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
 | `Process.udpSendGroup` | `unimplemented` | sendmsg to a group with something beside the bytes |
 | `Process.udpTo` | `unimplemented` | *(dynamic)* |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |

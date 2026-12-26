@@ -68,15 +68,15 @@ func TestUDPDataCharge(t *testing.T) {
 		{4096, true, udpRoomNone, 5120},
 		{4096, true, udpRoomIPv4, 9216},
 	} {
-		if got, ok := l.udpDataCharge(tc.n, tc.older, tc.room); !ok || got != tc.want {
+		if got, ok := l.udpDataCharge(udpDatagram{data: make([]byte, tc.n), older: tc.older, headroom: tc.room}); !ok || got != tc.want {
 			t.Errorf("%+v: charge %d known=%t", tc, got, ok)
 		}
 	}
 	old := layoutFor(224, 80)
-	if got, ok := old.udpDataCharge(28, false, udpRoomUnknown); !ok || got != 256 {
+	if got, ok := old.udpDataCharge(udpDatagram{data: make([]byte, 28)}); !ok || got != 256 {
 		t.Fatalf("small legacy datagram: %d %t", got, ok)
 	}
-	if _, ok := old.udpDataCharge(29, false, udpRoomUnknown); ok {
+	if _, ok := old.udpDataCharge(udpDatagram{data: make([]byte, 29)}); ok {
 		t.Fatal("assumed a reservation for a legacy datagram")
 	}
 	if got, ok := old.udpCharge(udpDatagram{overhead: 28, stamp: make([]byte, 28), beside: make([]byte, 64), data: make([]byte, 29), headroom: udpRoomIPv6}); !ok || got != 2816 {

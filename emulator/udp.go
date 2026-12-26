@@ -12,11 +12,12 @@ import (
 // udpDatagram is one that waits to be received: its bytes, the port it came from, and whether it
 // came by the older domain.
 type udpDatagram struct {
-	headroom udpHeadroom // sender's reservation when sosend built this packet
-	data     []byte
-	port     uint16
-	older    bool
-	from     []byte // exact Darwin sockaddr for datagrams received from beyond the machine
+	headroom  udpHeadroom // sender's reservation when sosend built this packet
+	multicast bool        // a copy from ip_mloopback or ip6_mloopback
+	data      []byte
+	port      uint16
+	older     bool
+	from      []byte // exact Darwin sockaddr for datagrams received from beyond the machine
 	// The address and ancillary data count toward sb_cc at arrival, even
 	// if the receiver changes options or disconnects before recvmsg.
 	overhead                 int
@@ -962,21 +963,31 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		headroom: u.info.Headroom, overhead: ru.recordOverhead(p.m), data: data, port: u.port,
 		older: older, stamp: stamp, contStamp: contStamp, beside: rest,
 	}
-	if fits, known := ru.packetFits(p.m, packet); !known {
-		p.udpStops(s, "a receive queue needing an unknown UDP mbuf charge", nil)
+	if !p.udpDeliver(s, r, packet) {
 		return -eNOSYS
-	} else if !fits {
-		// A full socket loses the packet. The sender still succeeded.
-		return int64(len(data))
 	}
-	packet.data = append([]byte(nil), data...)
-	ru.enqueuePacket(packet)
+	return int64(len(data))
+}
+
+// udpDeliver returns false only when the admission decision is unknown.
+// A full socket loses this copy. The send and other deliveries continue.
+func (p *Process) udpDeliver(s, r *socket, packet udpDatagram) bool {
+	u := r.udpProto()
+	if fits, known := u.packetFits(p.m, packet); !known {
+		p.udpStops(s, "a receive queue needing an unknown UDP mbuf charge", nil)
+		return false
+	} else if !fits {
+		return true
+	}
+	packet.data = append([]byte(nil), packet.data...)
+	u.enqueuePacket(packet)
 	p.m.socketAsked(p, r)
 	// udp_input wakes on every successful append, even below SO_RCVLOWAT.
 	// The network stack delivers SIGIO with zero PID and UID.
+	// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
 	r.networkWake(p.m, true, false)
 	p.socketChanged(r)
-	return int64(len(data))
+	return true
 }
 
 // service is the kind of service (IP_TOS) or class (IPV6_TCLASS) the socket sends with, and hops
@@ -2084,20 +2095,14 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			return -eNOSYS, true
 		}
 		p.m.nstatMulticast(r)
-		lost, stops := r.udpRoom(len(data))
-		if stops {
-			p.udpStops(s, "a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them", nil)
+		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
+		packet := udpDatagram{
+			headroom: u.info.Headroom, multicast: true, overhead: o.recordOverhead(p.m), data: data, port: u.port,
+			older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest,
+		}
+		if !p.udpDeliver(s, r, packet) {
 			return -eNOSYS, true
 		}
-		if lost {
-			continue
-		}
-		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
-		o.enqueuePacket(udpDatagram{overhead: o.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
-		p.m.socketAsked(p, r)
-		// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
-		r.networkWake(p.m, true, false)
-		p.socketChanged(r)
 	}
 	return int64(len(data)), true
 }
