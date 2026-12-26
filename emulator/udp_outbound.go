@@ -10,6 +10,12 @@ import "golang.org/x/sys/unix"
 func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 	u := s.udpProto()
 	m := p.m
+	// A send can assign the first port. Check for exhaustion before
+	// handing the datagram to the host. A free port is guaranteed
+	// until refreshLocal since neither host call yields the machine.
+	if u.port == 0 && len(m.udpPorts) >= 65536-firstChosenPort && m.udpChosen() == 0 {
+		return nil, nil, -eADDRNOTAVAIL
+	}
 	return p.ensureDgramHost(&u.host, s, func() dgramHostConfig {
 		return dgramHostConfig{
 			six:        u.six,
@@ -60,20 +66,34 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 	})
 }
 
-// refreshLocal takes the name the host's kernel gave o's socket as the guest's socket's own.
+// udp_output picks a source for a send without changing the wildcard
+// binding (bsd/netinet/udp_usrreq.c). The same port continues to receive
+// on loopback, and is reserved against other binds until close.
 func (u *udp) refreshLocal(m *Machine, s *socket, o *outboundDgram) {
 	var sa unix.Sockaddr
 	_ = o.control(func(fd int) {
 		sa, _ = unix.Getsockname(fd)
 	})
-	if name := m.ownName(darwinName(sa)); name != nil {
-		name = m.ownNameOfNameServer(u, name)
-		m.udpDropPort(s)
-		u.ephemeral = false
-		u.info.Anonymous = true
-		u.local = name
-		u.port = uint16(name[2])<<8 | uint16(name[3])
+	name := m.ownName(darwinName(sa))
+	if len(name) < 4 || be16(name[2:]) == 0 {
+		stopf("no local port after a host UDP send or connect")
 	}
+	m.udpHostName(s, m.ownNameOfNameServer(u, name))
+}
+
+func (m *Machine) udpHostName(s *socket, name []byte) {
+	u := s.udpProto()
+	if u.port == 0 {
+		port := be16(name[2:])
+		if port < firstChosenPort || len(m.udpPorts[port]) != 0 {
+			port = m.udpChosen()
+		}
+		u.info.Anonymous = true
+		m.udpHold(s, port, true)
+	}
+	// limit(diverge): The host may translate a UDP source port already assigned in the guest, occupied in the guest or outside its ephemeral range.
+	name[2], name[3] = byte(u.port>>8), byte(u.port)
+	u.local = name
 }
 
 func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool {
@@ -99,7 +119,7 @@ func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool 
 		p.udpStops(s, what+" beyond this machine by a socket to be told how each datagram came (IP_RECVPKTINFO)", nil)
 		return false
 	}
-	if u.host == nil && u.port != 0 && !(u.any && u.ephemeral) {
+	if u.host == nil && u.port != 0 && !(u.any && (u.ephemeral || u.info.Anonymous && u.port >= firstChosenPort)) {
 		p.udpStops(s, what+" beyond this machine from a socket that already has a local port", nil)
 		return false
 	}
@@ -130,7 +150,7 @@ func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 	}
 	u.refreshLocal(p.m, s, o)
 	o.start()
-	u.connected, u.info.FromAny, u.info.LastOutIf = true, true, 0
+	u.connected, u.any, u.info.FromAny, u.info.LastOutIf = true, false, true, 0
 	u.distant = rawAddr
 	u.far = port
 	u.farOlder = !u.six

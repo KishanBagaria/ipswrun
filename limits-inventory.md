@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 153 files |
-| Structured `// limit(...)` annotations | 503 |
+| Structured `// limit(...)` annotations | 504 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2502,6 +2502,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | TXM is told of no trust cache and no boot manifest, which the boot loader hands over in /chosen: the kernel's count of static trust caches is 0. |
 | `diverge` | [`emulator/udp.go`](emulator/udp.go) | Before the first send ::1 always reports lo0 here. A Mac sometimes returned no interface. |
+| `diverge` | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | The host may translate a UDP source port already assigned in the guest, occupied in the guest or outside its ephemeral range. |
 | `diverge` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf. |
 | `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
