@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestVMRegionRecurseAndProtections(t *testing.T) {
@@ -487,6 +488,64 @@ func TestMappedFileHostChanges(t *testing.T) {
 		}
 		if b, err := os.ReadFile(path); err != nil || string(b) != "HG" {
 			t.Fatalf("after truncation: %q, %v", b, err)
+		}
+	})
+}
+
+// A thread waiting on a byte may be the machine's only runnable
+// thread. No syscall, timer or competing thread can end its turn.
+func TestMappedFileSpin(t *testing.T) {
+	t.Run("unicorn", func(t *testing.T) { testMappedFileSpin(t, BackendUnicorn) })
+	if backend := NativeBackend(); backend != "" && vmSetup() == nil {
+		t.Run(string(backend), func(t *testing.T) { testMappedFileSpin(t, backend) })
+	}
+}
+
+func testMappedFileSpin(t *testing.T, backend Backend) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "spin")
+	if err := os.WriteFile(path, []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, p := setupTestProcessBacked(t, backend, t.TempDir(), dir, "")
+	onMain(func() {
+		fd := p.doOpen("/var/mobile/test/spin", 0, 0)
+		at := sysMmap(p, []uint64{0, pageSize, protRead, mapShared, uint64(fd), 0})
+		if fd < 0 || at < 0 {
+			t.Fatalf("open %d, mmap %d", fd, at)
+		}
+		p.closeFD(uint64(fd))
+		p.write(codeAddr, le32(0x39400020, 0x17FFFFFF)) // ldrb w0, [x1] and branch back
+		p.setX(0, 0)
+		p.setX(1, uint64(at))
+		p.current.pc, m.running = codeAddr, p
+		m.deadline = m.clock.now().Add(2 * time.Second)
+		run := func() (err error) {
+			defer guard(&err)
+			p.step()
+			return nil
+		}
+		// A vCPU can be preempted during the first page fault, before
+		// executing the load. Wait for the first observation as well.
+		for p.x(0) == 0 {
+			if err := run(); err != nil {
+				t.Fatalf("first read: %v", err)
+			}
+		}
+		if got := p.x(0); got != 'a' {
+			t.Fatalf("first read %#x, want 'a'", got)
+		}
+		// Grow as well so hosts with coarse timestamps see the edit.
+		if err := os.WriteFile(path, []byte("bc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for p.x(0) == 'a' {
+			if err := run(); err != nil {
+				t.Fatalf("host edit missed: %v", err)
+			}
+		}
+		if got := p.x(0); got != 'b' {
+			t.Errorf("read %#x after host edit, want 'b'", got)
 		}
 	})
 }

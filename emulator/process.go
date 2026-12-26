@@ -2097,6 +2097,9 @@ func (p *Process) step() bool {
 	// the host's: so the clock's alarm stops the engine instead, as Unicorn's timer would.
 	p.resume = false
 	p.quiet = false // it has the turn: what it waits for after is not what it waited for before
+	if len(p.m.mappedFiles) != 0 {
+		p.m.pollMapped(p.m.clock.now())
+	}
 	limit, settling := p.m.runLimit(), !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
@@ -2243,7 +2246,9 @@ func (p *Process) interrupt(number uint32) {
 		// be counted, or to be so no longer, is started again as it now is to be run.
 		counted := p.counted()
 		p.cpu.spun = 0
-		if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
+		now := p.m.clock.now()
+		p.m.pollMapped(now)
+		if counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
 			p.yield, p.cpu.looked = true, now
 		} else if counted && p.cpu.counting && p.turnUp() {
 			p.yield = true

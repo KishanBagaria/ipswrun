@@ -2,7 +2,7 @@
 
 package emulator
 
-// hostWatch is none on a host without a kqueue: every mapped file is looked at, at every call.
+// Without a host kqueue, each refresh checks all mapped files.
 type hostWatch struct{}
 
 func newHostWatch() *hostWatch { return nil }

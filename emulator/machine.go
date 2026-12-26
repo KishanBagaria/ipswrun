@@ -180,6 +180,7 @@ type Machine struct {
 	mappedTimes          map[hostFile]mappedTimes // timestamps hidden by writeback or denied by the host
 	mappedWatch          *hostWatch               // what tells of their changes by the host, nil if nothing does (see refreshMapped)
 	mappedWatchTried     bool                     // whether the host was asked for one
+	mappedChecked        time.Time                // last time shared files were checked for a host edit
 	vnodeWatched         bool                     // a kqueue has watched a file for its changes (see kqvnode.go)
 	vnodeFiles           map[hostFile]bool        // every host file a watch was made of, never fewer; nil until asked (see everWatched)
 	// handed is what the multi-core coordinator took from events while a thread that holds the

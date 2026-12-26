@@ -2459,7 +2459,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout leaves vouchers and auxiliary data unchanged. |
 | `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | A guest store racing a write to the same byte through a descriptor is kept over the write even when it came first; a store of the byte the file already held is not told from none, and the write wins. |
-| `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest. |
+| `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Host edits are sampled at BSD calls and preemption points. Unchanged size and timestamps can hide edits. Conflicting unsynced stores to the same byte favor the guest. |
 | `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | When the host denies timestamp changes, the guest's mapped file times cannot be persisted in the host file. |
 | `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |

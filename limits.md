@@ -10,11 +10,10 @@ Where guests differ from a Mac or iPhone. Calls that stop the run and name thems
 | 2 | Signal latency | A runnable target can still wait behind other threads. Sampling resolution depends on the backend's preemption interval. | Scheduler |
 | 3 | [Socket domains](#networking) | Missing non-IP protocols, and raw IP beyond the loopback. Unknown domains return `EAFNOSUPPORT`. | Air-gapped by default |
 | 4 | [Drivers and hardware](#the-io-registry) | Most devices lack NVRAM, HID and `AppleKeyStore`. Display, sensors, MobileGestalt and other kexts remain incomplete. | Depends on image and hardware |
-| 5 | Shared file mappings | Host changes can remain invisible between BSD calls. | Timing and concurrent edits |
-| 6 | Multiple CPUs | Syscalls, traps and faults share one lock. Guests see one performance level. | No multicore Unicorn or P/E topology |
-| 7 | Older releases | Pre-26 watches (`Watch1`–`6`), bridgeOS, iOS before 14 and macOS before 11 | ILP32 ABI, missing SDKs or no arm64 image |
-| 8 | Host platforms | Requires Apple silicon macOS or glibc Linux on arm64/amd64. Building guest source requires macOS. | Backend and SDK availability |
-| 9 | [Missing sysctls](#sysctls-left-out) | Guests see `ENOENT` for unmeasured hardware or release values. | Per key |
+| 5 | Multiple CPUs | Syscalls, traps and faults share one lock. Guests see one performance level. | No multicore Unicorn or P/E topology |
+| 6 | Older releases | Pre-26 watches (`Watch1`–`6`), bridgeOS, iOS before 14 and macOS before 11 | ILP32 ABI, missing SDKs or no arm64 image |
+| 7 | Host platforms | Requires Apple silicon macOS or glibc Linux on arm64/amd64. Building guest source requires macOS. | Backend and SDK availability |
+| 8 | [Missing sysctls](#sysctls-left-out) | Guests see `ENOENT` for unmeasured hardware or release values. | Per key |
 
 ## What to fix first
 

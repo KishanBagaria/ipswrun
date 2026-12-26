@@ -15,8 +15,8 @@ import (
 //
 // A process that has one of them, or a timer of the clock's time, is run so many instructions
 // at a time, and looked at in between: nothing else reaches a thread that computes and asks
-// the kernel nothing (see step). Counting instructions makes computing about 2.2 times as
-// slow, so it is done for no other process.
+// the kernel nothing (see step). Shared file mappings also require a
+// preemption point to make a host write visible to a spinning thread.
 
 const (
 	sigXCPU   = 24
@@ -56,7 +56,7 @@ const linger = 100 * time.Millisecond
 // counted says whether the process is run so many instructions at a time.
 func (p *Process) counted() bool {
 	c, now := &p.cpu, p.m.clock.now()
-	if p.timed() {
+	if p.timed() || len(p.m.mappedFiles) != 0 {
 		c.until = now.Add(linger)
 		return true
 	}

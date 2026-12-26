@@ -293,15 +293,25 @@ func (mf *mappedFile) touch(modified bool) {
 	mf.setTimes(&st, modified, true)
 }
 
-// Host writes bypass afterWrite. Compare the inode at BSD boundaries, including
-// when a guest synchronizes with an external writer through another file. Only a file the host
-// has told of a change to since (hostWatch) is looked at again, and each file the first time,
-// or every file at every call where the host cannot tell.
-// limit(diverge): Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest.
+// XNU maps the same UBC object that a write updates (kern_mman.c,
+// vfs_cluster.c). A guest can wait for a changed byte without entering
+// the kernel. Check at preemption points and in loops of Mach traps,
+// at most once per look interval across all CPUs (maphost.py).
+func (m *Machine) pollMapped(now time.Time) {
+	if len(m.mappedFiles) != 0 && now.Sub(m.mappedChecked) >= look {
+		m.refreshMapped()
+	}
+}
+
+// Also check on every BSD call, including when the guest synchronizes
+// with an external writer through another file. With a host watch, check
+// each file once and then only on a reported change.
+// limit(diverge): Host edits are sampled at BSD calls and preemption points. Unchanged size and timestamps can hide edits. Conflicting unsynced stores to the same byte favor the guest.
 func (m *Machine) refreshMapped() {
 	if len(m.mappedFiles) == 0 {
 		return
 	}
+	m.mappedChecked = m.clock.now()
 	if !m.mappedWatchTried {
 		m.mappedWatchTried = true
 		m.mappedWatch = newHostWatch()
