@@ -358,3 +358,96 @@ func TestUDPRestoreMappedAfterHost(t *testing.T) {
 		t.Fatalf("restored local=%x peer=%x", u.local, u.distant)
 	}
 }
+
+// Hold the readiness event until after the next connect. The first
+// reply arrived while A was the peer. The second arrived while only
+// the guest's loopback peer was eligible. Neither belongs to B.
+func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
+	listen := func() *net.UDPConn {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	a, b := listen(), listen()
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		defer m.hostClose()
+		m.cfg.Network, m.outsideAsked = true, true
+		m.mbufs = layoutFor(288, 288)
+		f := newSocketFD(m.udpEnd(false, false), 2)
+		u := f.sock.udpProto()
+		connect := func(peer *net.UDPConn) bool {
+			p.write(dataAddr, tcpName(false, uint16(peer.LocalAddr().(*net.UDPAddr).Port)))
+			if got := p.udpOutboundConnect(f.sock, dataAddr, 16); got != 0 {
+				t.Errorf("host connect: %d", got)
+				return false
+			}
+			return true
+		}
+		if !connect(a) {
+			return
+		}
+		if got := p.udpSend(f, []byte{1}, 0, 0, 0, nil); got != 1 {
+			t.Errorf("host send: %d", got)
+			return
+		}
+		_, src, err := a.ReadFromUDP(make([]byte, 1))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		hold := func(data string) func() {
+			if _, err := a.WriteToUDP([]byte(data), src); err != nil {
+				t.Error(err)
+				return nil
+			}
+			select {
+			case event := <-m.events:
+				return event
+			case <-time.After(3 * time.Second):
+				t.Error("no host readiness event")
+				return nil
+			}
+		}
+		first := hold("first")
+		if first == nil {
+			return
+		}
+		p.write(dataAddr, tcpName(false, 50005))
+		if got := p.udpConnect(f.sock, []uint64{3, dataAddr, 16}); got != 0 {
+			t.Errorf("connect to loopback: %d", got)
+			return
+		}
+		first()
+		if len(u.waiting) != 1 || string(u.waiting[0].data) != "first" {
+			t.Errorf("lost queued reply, %d packets", len(u.waiting))
+		}
+		u.udpQueue = udpQueue{}
+		second := hold("second")
+		if second == nil {
+			return
+		}
+		if got := u.disconnect(); got != 0 {
+			t.Errorf("disconnect: %d", got)
+			return
+		}
+		if !connect(b) {
+			return
+		}
+		second()
+		if len(u.waiting) != 0 {
+			t.Error("outside packet accepted after a switch from loopback")
+		}
+		old := tcpName(false, uint16(a.LocalAddr().(*net.UDPAddr).Port))
+		if u.host.onPacket([]byte("old peer"), old) {
+			t.Error("accepted a stale source after reconnect")
+		}
+	})
+}

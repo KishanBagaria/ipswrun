@@ -83,6 +83,7 @@ type outboundDgram struct {
 	hostConn
 	dgramHostConfig
 	started bool
+	buf     []byte // only the machine thread reads datagrams
 }
 
 // newHostConn opens a host socket for s beyond the machine and readies the machine for what
@@ -218,61 +219,67 @@ func (o *outboundDgram) wake() {
 	o.m.streamChanged(o.s.pair.id)
 }
 
+// Wait for readiness without consuming any data or pending error.
+// The machine can then drain the old receive queue synchronously before
+// changing UDP peers, even if the event is still waiting to be served.
 func (o *outboundDgram) readLoop() {
-	buf := make([]byte, o.bufSize)
-	var n int
-	var from unix.Sockaddr
-	var rerr syscall.Errno
-	recv := func(fd uintptr) bool {
-		var e error
-		n, from, e = unix.Recvfrom(int(fd), buf, 0)
-		if e == nil {
-			rerr = 0
-			return true
-		}
-		if errno, ok := e.(syscall.Errno); ok {
-			if errno == unix.EAGAIN || errno == unix.EWOULDBLOCK {
-				return false
-			}
-			rerr = errno
-			return true
-		}
-		rerr = unix.EIO
-		return true
+	ready := func(fd uintptr) bool {
+		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(poll, 0)
+		return err != nil || n != 0
 	}
-	for {
-		if err := o.raw.Read(recv); err != nil {
+	taken := make(chan struct{}, 1)
+	for o.raw.Read(ready) == nil {
+		o.m.post(func() {
+			o.receiveHost(false)
+			taken <- struct{}{}
+		})
+		select {
+		case <-taken:
+		case <-o.m.quit:
 			return
 		}
-		if rerr != 0 {
-			if rerr == unix.EBADF {
-				return
-			}
-			mapped, ok := hostSocketErrno(rerr)
-			if !ok {
-				e := rerr
-				o.m.post(func() {
-					if !o.gone {
-						stopf("receiving on the host's %s socket failed in a way the host says as %d (%v), which has no number of a Mac's here", o.what, int(e), e)
-					}
-				})
-				return
-			}
-			o.m.post(func() {
-				if !o.gone {
-					o.onError(mapped)
-					o.wake()
-				}
-			})
-			continue
+	}
+}
+
+// On an ordinary wake, yield to other events after at most one channel's
+// worth of packets. A peer change needs the entire old queue first.
+func (o *outboundDgram) receiveHost(drain bool) {
+	if o.gone {
+		return
+	}
+	if o.buf == nil {
+		o.buf = make([]byte, o.bufSize)
+	}
+	for i := 0; !o.gone && (drain || i < cap(o.m.events)); i++ {
+		var n int
+		var from unix.Sockaddr
+		var err error
+		if o.control(func(fd int) { n, from, err = unix.Recvfrom(fd, o.buf, 0) }) != nil {
+			return
 		}
-		payload := append([]byte(nil), buf[:n]...)
-		fromName := darwinName(from)
-		o.m.post(func() {
-			if !o.gone && o.onPacket(payload, fromName) {
+		switch err {
+		case nil:
+			if o.onPacket(slices.Clone(o.buf[:n]), darwinName(from)) {
 				o.wake()
 			}
-		})
+		case unix.EINTR:
+			continue
+		case unix.EAGAIN, unix.EBADF:
+			return
+		default:
+			e, ok := err.(syscall.Errno)
+			if !ok {
+				e = unix.EIO
+			}
+			mapped, ok := hostSocketErrno(e)
+			if !ok {
+				stopf("receiving on the host's %s socket failed in a way the host says as %d (%v), which has no number of a Mac's here", o.what, int(e), e)
+			}
+			o.onError(mapped)
+			o.wake()
+			return
+		}
 	}
 }
 

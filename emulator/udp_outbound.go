@@ -49,6 +49,9 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 				if fromName == nil && u.distant != nil {
 					fromName = append([]byte(nil), u.distant...)
 				}
+				if u.connected && !sameUDPSource(fromName, u.distant) {
+					return false
+				}
 				var port uint16
 				if len(fromName) >= 4 {
 					port = uint16(fromName[2])<<8 | uint16(fromName[3])
@@ -68,6 +71,21 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 			},
 		}
 	})
+}
+
+// A packet can enter the host socket between disconnect and connect.
+// Compare addresses and ports, ignoring padding and the IPv6 flow label.
+func sameUDPSource(from, peer []byte) bool {
+	if len(from) != len(peer) {
+		return false
+	}
+	switch len(from) {
+	case 16:
+		return [7]byte(from[1:8]) == [7]byte(peer[1:8])
+	case 28:
+		return [3]byte(from[1:4]) == [3]byte(peer[1:4]) && [20]byte(from[8:]) == [20]byte(peer[8:])
+	}
+	return false
 }
 
 // A host socket can stay open across connections to loopback peers.

@@ -698,6 +698,9 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 // udp_disconnect and udp6_disconnect release the local address even if
 // explicitly bound. Keep the port, queued datagrams and pending errors.
 func (u *udp) disconnect() int64 {
+	if u.host != nil {
+		u.host.receiveHost(true)
+	}
 	if u.outsidePeer() && u.host != nil {
 		var err error
 		ctl := u.host.control(func(fd int) { err = hostUDPDisconnect(fd) })
@@ -743,6 +746,8 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 		if errno := u.disconnect(); errno != 0 {
 			return errno
 		}
+	} else if u.host != nil {
+		u.host.receiveHost(true)
 	}
 	if p.m.cfg.Network && uint64(size) == want {
 		_, where, family := p.udpWhere(u, a[1], want)
