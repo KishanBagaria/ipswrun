@@ -147,7 +147,15 @@ func TestDataRootSnapshot(t *testing.T) {
 	checkDataRoot(t, "before", p)
 	// And of another machine's run with this one's volume as its base (--data-base), whose
 	// upper has its own folders made on the way to the firmlinks'.
-	over, _ := dataRootMounts(t, t.TempDir(), host)
+	upper := t.TempDir()
+	over, _ := dataRootMounts(t, upper, host)
+	// The host's umask when the mount points were created need not
+	// match the modes from the data template.
+	for _, dir := range []string{"System", "System/Library"} {
+		if err := os.Chmod(filepath.Join(upper, "volume", dir), 0775); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, o := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "", over...)
 	checkDataRoot(t, "on a base", o)
 
@@ -158,7 +166,7 @@ func TestDataRootSnapshot(t *testing.T) {
 		uid, gid := p.uid, p.gid
 		p.uid, p.gid = 0, 0
 		for i, file := range files {
-			fds[i] = p.doOpen(file, uint64(os.O_RDWR|os.O_CREATE), 0o644)
+			fds[i] = p.doOpen(file, oCreate|2, 0o644)
 		}
 		p.uid, p.gid = uid, gid
 	})

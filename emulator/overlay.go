@@ -331,6 +331,12 @@ func (m *mounted) keptToUpper() {
 		}
 		if statInRoot(m.root, rel, false, &upper) == nil && upper.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 			k.ino = uint64(upper.Ino)
+			// The upper directories were made under the host's umask.
+			// Where the record left the mode to the base inode, carry
+			// it over just as we do the owner and flags.
+			if !k.said && base.Mode&0o7777 != upper.Mode&0o7777 {
+				k.mode, k.said = uint16(base.Mode&0o7777), true
+			}
 			m.kept[rel] = k
 		}
 	}
