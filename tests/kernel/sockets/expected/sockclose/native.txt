@@ -1,3 +1,6 @@
+child 0 status 9 drain 0
+child 1 status 0 drain 0
+child 2 status 0 drain 0
 unix-d read 0 3/0 3/0 -> -9
 unix-d readv 0 3/0 3/0 -> -9
 unix-d from 0 3/0 3/0 -> -9
@@ -56,3 +59,17 @@ tcp6 oversized 0 3/0 3/0 -> 1
 tcp6 send 0 3/0 3/0 -> -9
 tcp6 write 0 3/0 3/0 -> -9
 accept accept 0 3/0 3/0 -> -53
+icmp4 timeout 0 3/0 3/0 -> -9
+icmp4 timeout 1 3/0 3/0 -> -35
+listener unix 3/0 3/0 -> -53 inherited -9
+icmp6 timeout 0 3/0 3/0 -> -9
+icmp6 timeout 1 3/0 3/0 -> -35
+listener tcp 3/0 3/0 -> -53 inherited -9
+unix-s sendfile 1 3/0 3/0 -> -9 partial 1 unchanged 0
+unix-s sendfile 2 3/0 3/0 -> -9 partial 0 unchanged 1
+tcp4 sendfile 0 3/0 3/0 -> -35 partial 1 unchanged 0
+tcp4 sendfile 1 3/0 3/0 -> -9 partial 1 unchanged 0
+tcp4 sendfile 2 3/0 3/0 -> -9 partial 0 unchanged 1
+tcp6 sendfile 0 3/0 3/0 -> -35 partial 1 unchanged 0
+tcp6 sendfile 1 3/0 3/0 -> -9 partial 1 unchanged 0
+tcp6 sendfile 2 3/0 3/0 -> -9 partial 0 unchanged 1

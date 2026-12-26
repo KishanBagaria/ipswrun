@@ -539,19 +539,7 @@ func (ic *icmp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	if f.flags&flagNonblock != 0 || op.flags&(messageDontWait|messageNBIO) != 0 {
 		return -eAGAIN
 	}
-	waiter := p.current
-	waiter.pipeOp = op
-	if gives := ic.gives[1]; gives != 0 {
-		op.timed = waiter
-		p.wait(waitPipe, s.pair.id, p.m.clock.now().Add(gives), result{})
-		waiter.expired = func() result {
-			waiter.pipeOp = nil
-			return result{x0: eAGAIN, carry: true}
-		}
-		return 0
-	}
-	p.wait(waitPipe, s.pair.id, time.Time{}, result{})
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {

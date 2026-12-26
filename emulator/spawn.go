@@ -956,6 +956,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	// the services. The old one's ports end, as a task's do, and its memory with its engine.
 	next.lineage = lineage{uuid: next.uuid, unique: p.unique, parentUnique: p.parentUnique, version: m.moveOn(), parentVersion: p.parentVersion} // the same process, of a later version
 	p.becoming = true
+	p.abandonIO()
 	p.cpuBecomes(next)
 	p.shmEnds()
 	p.semEnds()

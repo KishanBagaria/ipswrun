@@ -1172,6 +1172,7 @@ func (m *Machine) exit(p *Process, how string) {
 	p.early = !m.warming && len(m.procs) > 0 && p != m.procs[0] && p != m.login && !m.procs[0].exited && p.parent == nil // the login ends before the run's program goes on
 	p.exited = true
 	p.quiesce(false)
+	p.abandonIO()
 	p.note("exited %s", how)
 	p.leaveEventStreams()
 	p.detachEventJob()

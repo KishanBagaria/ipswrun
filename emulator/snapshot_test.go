@@ -1597,28 +1597,31 @@ func restoreSocketWait(t *testing.T, snap *Snapshot) *Machine {
 }
 
 func TestSnapshotSocketReceiveTimeout(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		name := "empty UDP"
-		if stream {
-			name = "partial TCP"
-		}
+	for _, name := range []string{"empty UDP", "empty ICMP", "partial TCP"} {
 		t.Run(name, func(t *testing.T) {
+			stream := name == "partial TCP"
 			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
 			want := result{x0: eAGAIN, carry: true}
 			onMain(func() {
 				var s *socket
+				var f *socketFD
 				if stream {
 					s = m.tcpEnd()
 					s.tcpProto().state = tcpConnected
 					s.tcpProto().gives[1] = time.Second
 					s.data = []byte("ab")
 					want = result{x0: 2}
+				} else if name == "empty ICMP" {
+					f = p.fds[uint64(p.icmpSocket(false, false, 1))].(*socketFD)
+					f.sock.icmpProto().gives[1] = time.Second
 				} else {
 					s = m.udpEnd(false, false)
 					s.udpProto().gives[1] = time.Second
 				}
-				f := newSocketFD(s, 2)
-				p.newFD(f)
+				if f == nil {
+					f = newSocketFD(s, 2)
+					p.newFD(f)
+				}
 				// MSG_WAITSTREAM starts copying before the wait.
 				p.socketReceive(f, []stretch{{dataAddr, 8}}, 0x200)
 				if p.current.state != waiting || p.current.deadline.IsZero() {

@@ -922,7 +922,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
 	end.ioOwner = to.ioOwner
-	end.privileged, end.lastPID = to.privileged, to.lastPID // sonewconn
+	end.privileged, end.draining, end.lastPID = to.privileged, to.draining, to.lastPID // sonewconn
 	end.lastUnique, end.lastUUID = to.lastUnique, to.lastUUID
 	p.nstatOpened(end, nstatTCP)
 	et.linkLocal = where == toLinkLocal
@@ -1279,12 +1279,13 @@ func (p *Process) tcpSend(f *socketFD, data []byte, flags uint64, written bool) 
 		return -ePERM
 	}
 	f.sock.usedBy(p)
-	return p.tcpSendPayload(f, data, flags, written, 0)
+	return p.tcpSendPayload(&pipeOp{f: f, data: data, sending: true, flags: flags}, written)
 }
 
 // sendfile reaches the protocol directly for the file bytes, bypassing
 // sosend's owner update. See tests/kernel/sockets/tcppeerpid.c.
-func (p *Process) tcpSendPayload(f *socketFD, data []byte, flags uint64, written bool, trailerAt int64) int64 {
+func (p *Process) tcpSendPayload(op *pipeOp, written bool) int64 {
+	f, data, flags := op.f.(*socketFD), op.data, op.flags
 	s, t := f.sock, f.sock.tcpProto()
 	if t.host != nil {
 		t.host.ask()
@@ -1301,7 +1302,6 @@ func (p *Process) tcpSendPayload(f *socketFD, data []byte, flags uint64, written
 	case flags&messageOOB != 0:
 		return p.tcpSendUrgent(s, data)
 	}
-	op := &pipeOp{f: f, data: data, sending: true, flags: flags, trailerAt: trailerAt}
 	r, ok := p.tcpTrySend(op)
 	if written && op.done > 0 {
 		f.flags |= flagWritten

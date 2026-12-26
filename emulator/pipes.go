@@ -711,6 +711,23 @@ func (p *Process) brokenPipe(f fd, quiet bool) int64 {
 	return -ePIPE
 }
 
+// Process exit and exec unwind other threads before closing descriptors
+// (kern_exit.c, sockclose.c). In particular, a blocked read no longer
+// holds a fileproc and cannot drain a socket shared with the parent.
+func (p *Process) abandonIO() {
+	var files []fd
+	for _, t := range p.threads {
+		if op := t.pipeOp; op != nil {
+			files = append(files, op.files...)
+			op.files = nil
+		}
+		t.pipeOp, t.polling, t.selecting = nil, nil, nil
+	}
+	for _, file := range files {
+		p.dropFD(file)
+	}
+}
+
 // pipeChanged gives the threads that wait on a pipe what they waited for, if it is there now,
 // and the threads in select their answer: of every process, as a pipe's ends may be in two.
 func (p *Process) pipeChanged(q *pipe) {
@@ -757,14 +774,7 @@ func (m *Machine) streamChanged(id uint64) {
 					r = owner.receivedList(op, r)
 				}
 				if op.sendfileLen != 0 {
-					sent := op.done
-					if r >= 0 {
-						sent = r
-					}
-					owner.write(op.sendfileLen, le64(uint64(max(sent, 0))))
-					if r >= 0 {
-						r = 0
-					}
+					r = owner.finishSendfile(op, r)
 				}
 				t.answer = &result{x0: uint64(max(r, -r)), carry: r < 0}
 				t.wake()

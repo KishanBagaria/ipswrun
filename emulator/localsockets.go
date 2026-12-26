@@ -449,6 +449,7 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		peer:       s,
 		lastPID:    to.lastPID,
 		privileged: to.privileged,
+		draining:   to.draining, // sonewconn copies the listener state at connect
 		ioOwner:    to.ioOwner,
 	}
 	s.peer, l.lone = end, false

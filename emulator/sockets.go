@@ -308,7 +308,7 @@ func (op *pipeOp) socketIO() bool {
 	}
 	if f, ok := op.f.(*socketFD); ok {
 		switch f.sock.proto.(type) {
-		case *datagrams, *udp, *localStream, *tcp:
+		case *datagrams, *udp, *localStream, *tcp, *icmp:
 			return true
 		}
 	}
@@ -715,6 +715,10 @@ func (p *Process) waitSocketBuffer(op *pipeOp) int64 {
 		if gives := proto.gives[truth(!op.sending)]; gives != 0 {
 			deadline = p.m.clock.now().Add(gives)
 		}
+	case *icmp:
+		if gives := proto.gives[1]; gives != 0 {
+			deadline = p.m.clock.now().Add(gives)
+		}
 	case *udp, *datagrams:
 		if op.sending {
 			deadline = p.datagramSendDeadline(s)
@@ -741,6 +745,9 @@ func (p *Process) armSocketExpiry(waiter *thread) {
 		switch {
 		case op.closing:
 			return result{}
+		case op.sendfileLen != 0:
+			p.finishSendfile(op, -eAGAIN)
+			return result{x0: eAGAIN, carry: true}
 		case op.sending && op.done > 0:
 			return result{x0: uint64(op.done)}
 		case !op.sending && op.done > 0:
@@ -1180,26 +1187,36 @@ func sysSendfile(p *Process, a []uint64) int64 {
 		} else if sf.sock.peer == nil {
 			return -eNOTCONN
 		}
-		p.write(lenAddr, le64(0))
+		p.writes(lenAddr, le64(0))
 		return 0
 	}
+	op := &pipeOp{f: sf, data: payload, sending: true, sendfileLen: lenAddr, trailerAt: trailerAt}
 	var r int64
 	if sf.sock.tcpProto() != nil {
-		r = p.tcpSendPayload(sf, payload, 0, false, trailerAt)
-	} else {
-		r = p.socketSend(sf, payload, 0, false)
+		r = p.tcpSendPayload(op, false)
+	} else if r = sf.sock.local().sendCheck(p, sf, 0); r == 0 {
+		r = p.sendOp(op, false)
 	}
-	if p.current.state == waiting && p.current.pipeOp != nil {
-		p.current.pipeOp.sendfileLen = lenAddr
+	if p.current.pipeOp == op {
 		return 0
 	}
-	if r < 0 {
-		p.write(lenAddr, le64(0))
-		return r
+	if r >= 0 && r < int64(len(payload)) && sf.flags&flagNonblock != 0 {
+		r = -eAGAIN
 	}
-	p.write(lenAddr, le64(uint64(r)))
-	if uint64(r) < uint64(len(payload)) && sf.flags&flagNonblock != 0 {
-		return -eAGAIN
+	return p.finishSendfile(op, r)
+}
+
+// sendfile copies out sbytes even on a failed sbwait. A fault on
+// this final copyout does not replace the result (uipc_syscalls.c,
+// sockclose.c). The wait may end outside the original syscall.
+func (p *Process) finishSendfile(op *pipeOp, r int64) int64 {
+	sent := op.done
+	if r >= 0 {
+		sent, r = r, 0
 	}
-	return 0
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() { p.checkProt = prev }()
+	p.writes(op.sendfileLen, le64(uint64(max(sent, 0))))
+	return r
 }
