@@ -89,14 +89,17 @@ func (l mbufLayout) udpDataBounds(d udpDatagram) (least, most int) {
 		include(udpIPv4Header + loopHeader)
 	case udpRoomIPv6:
 		include(udpIPv6Header + loopHeader)
-	case udpRoomUnknown:
-		include(0)
-		include(udpIPv4Header + loopHeader)
-		include(udpIPv6Header + loopHeader)
 	default:
 		include(0)
-		for r := udpIPv4Header; r <= maxUDPReserve; r += 4 {
-			include(r)
+		if d.headroom == udpRoomUnknown && !d.legacyCopy && !d.multicast {
+			include(udpIPv4Header + loopHeader)
+			include(udpIPv6Header + loopHeader)
+		} else {
+			// The guest that sent a packet in an old queue may have
+			// closed. Its previous outside route cannot be ruled out.
+			for r := udpIPv4Header; r <= maxUDPReserve; r += 4 {
+				include(r)
+			}
 		}
 	}
 	return least, most

@@ -122,10 +122,11 @@ func TestUDPLegacyCopy(t *testing.T) {
 	for _, tc := range []struct {
 		size, low, high int
 	}{
-		{32, 1536, 1536},
-		{33, 1536, 2048},
-		{100, 1536, 2048},
+		{32, 1536, 3584},
+		{33, 1536, 4096},
+		{100, 1536, 4096},
 		{1000, 3584, 4096},
+		{1985, 3584, 6144},
 	} {
 		d := m.fromSnapUDPDatagram(snapUDPDatagram{Older: true, Overhead: 32, Data: make([]byte, tc.size)})
 		again := m.fromSnapUDPDatagram(toSnapUDPDatagram(d))
@@ -133,6 +134,19 @@ func TestUDPLegacyCopy(t *testing.T) {
 			if lo, hi := m.mbufs.udpChargeBounds(packet); lo != tc.low || hi != tc.high {
 				t.Errorf("legacy %d: %d..%d, want %d..%d", tc.size, lo, hi, tc.low, tc.high)
 			}
+		}
+	}
+	// A prior IPv6 send over Ethernet can leave 64 bytes of
+	// headroom, carrying the next packet past MHLEN or MCLBYTES.
+	for _, tc := range []struct{ n, low, high int }{
+		{225, 1536, 3584}, {1985, 3584, 5632},
+	} {
+		d := m.fromSnapUDPDatagram(snapUDPDatagram{Overhead: 60, Data: make([]byte, tc.n)})
+		for range 2 {
+			if lo, hi := m.mbufs.udpChargeBounds(d); lo != tc.low || hi != tc.high {
+				t.Errorf("legacy IPv6 %d: %d..%d", tc.n, lo, hi)
+			}
+			d = m.fromSnapUDPDatagram(toSnapUDPDatagram(d))
 		}
 	}
 	// A new send from a restored socket knows whether the packet

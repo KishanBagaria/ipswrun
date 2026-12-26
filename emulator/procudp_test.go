@@ -128,8 +128,11 @@ func TestLegacyUDPDestinations(t *testing.T) {
 		if got, payload := u.queuedBytes(); got != bytes || payload != 4 {
 			t.Fatalf("legacy=%t: bytes %d/%d", legacy, got, payload)
 		}
-		if got, ok := m.udpQueueMemory(u); !ok || got != memory {
-			t.Fatalf("legacy=%t: charge %d known=%t", legacy, got, ok)
+		// Even tiny packets in an old save may have arrived after
+		// the sender used a non-loopback interface. On mcache that
+		// reservation alone may have forced a cluster.
+		if got, ok := m.udpQueueMemory(u); ok || got != memory || u.most <= memory {
+			t.Fatalf("legacy=%t: charge %d..%d known=%t", legacy, got, u.most, ok)
 		}
 	}
 }
