@@ -322,10 +322,31 @@ func TestHostLookup(t *testing.T) {
 			t.Errorf("%v holds for no time", a.ip)
 		}
 	}
-	if !four || !six {
-		t.Errorf("localhost is %v, want 127.0.0.1 and ::1", found)
+	want4, want6 := true, true
+	if runtime.GOOS == "linux" {
+		// Some Linux distributions name ::1 only ip6-localhost. Check
+		// the actual host families without changing guest DNS behavior.
+		names, err := net.DefaultResolver.LookupHost(ctx, "localhost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want4, want6 = false, false
+		for _, name := range names {
+			ip := net.ParseIP(name)
+			want4 = want4 || ip.Equal(net.IPv4(127, 0, 0, 1))
+			want6 = want6 || ip.Equal(net.IPv6loopback)
+		}
 	}
-	if only, _ := hostLookup(ctx, "localhost", dnssdProtoIPv4); len(only) != 1 || only[0].ip.To4() == nil {
-		t.Errorf("localhost of the older family is %v", only)
+	if !four && !six || four != want4 || six != want6 {
+		t.Errorf("localhost is %v, want 127.0.0.1=%v, ::1=%v", found, want4, want6)
+	}
+	for protocol, want := range map[uint32]bool{dnssdProtoIPv4: want4, dnssdProtoIPv6: want6} {
+		if !want {
+			continue
+		}
+		only, err := hostLookup(ctx, "localhost", protocol)
+		if err != nil || len(only) != 1 || (only[0].ip.To4() != nil) != (protocol == dnssdProtoIPv4) {
+			t.Errorf("localhost protocol %d: %v, %v", protocol, only, err)
+		}
 	}
 }
