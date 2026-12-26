@@ -171,7 +171,7 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 	}
 	if cacheDir != "" {
 		dc, err := openDiskCache(cacheDir, url, r.size, offline)
-		if !offline && (errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EACCES)) {
+		if !offline && (errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrPermission)) {
 			// A VM can share the host's warm cache read-only. Reopen
 			// under the same prune lock and keep new ranges in memory.
 			// Preserve the original error if there is no readable cache.

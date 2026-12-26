@@ -1057,6 +1057,11 @@ func TestOnlineReadOnlyCache(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can open a 0400 data file for writing")
 	}
+	testOnlineReadOnlyCache(t, func(path string) error { return os.Chmod(path, 0400) })
+}
+
+func testOnlineReadOnlyCache(t *testing.T, protect func(string) error) {
+	t.Helper()
 	o, url := serve(t, 1024)
 	dir := t.TempDir()
 	const size = 1024
@@ -1075,7 +1080,7 @@ func TestOnlineReadOnlyCache(t *testing.T) {
 	}
 	writeCachedSize(dir, url, size)
 	for _, name := range []string{"data", "index"} {
-		if err := os.Chmod(filepath.Join(w.dir, name), 0400); err != nil {
+		if err := protect(filepath.Join(w.dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
