@@ -5,6 +5,7 @@ import "time"
 // State that cannot be recovered from the current port, address or buffer
 // sizes. The PCB generation is shared by IPv4 and IPv6 (in_pcb.c).
 type udpPCBInfo struct {
+	Headroom                    udpHeadroom
 	Generation                  uint64
 	LastOutIf                   uint32 // inp_last_outifp, also reported by SIOCGCONNINFO
 	Anonymous, FromAny          bool
@@ -83,24 +84,104 @@ func (u *udp) fillPCB(in []byte) {
 	}
 }
 
-// Each small loopback datagram occupies an address and a data mbuf,
-// plus the destination when flow tracking has begun. Empty IPv4 sends
-// have a separate header mbuf. Larger sends depend on the sender's route
-// cache at send time (sosend, udp_output and udp6_output).
+// sosend uses so_pktheadroom as it stood at send time. udp_output
+// updates it when the unicast output interface changes. udp6_output
+// also sets it on a cached route. Disconnecting keeps the reservation.
+// A legacy snapshot has neither the sender's cache nor a packet's copy.
+type udpHeadroom uint8
+
+const (
+	udpRoomUnknown udpHeadroom = iota
+	udpRoomNone
+	udpRoomIPv4
+	udpRoomIPv6
+)
+
+const (
+	udpIPv4Header = 20 + 8
+	udpIPv6Header = 40 + 8
+	loopHeader    = 4
+)
+
+// The mbuf may have space for all the headers without a reservation.
+// sosend aligns inline data at the end, and starts clusters at the
+// reserved offset. M_PREPEND allocates an extra mbuf if necessary.
+// ip6_input joins chains strictly shorter than MCLBYTES after the
+// loopback header is stripped (bsd/netinet6/ip6_input.c, udpbuf.c).
+// limit(unmeasured): UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters.
+// limit(diverge): Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf.
+func (l mbufLayout) udpDataCharge(n int, older bool, room udpHeadroom) (int, bool) {
+	var reserve int
+	switch room {
+	case udpRoomNone:
+	case udpRoomIPv4:
+		reserve = udpIPv4Header + loopHeader
+	case udpRoomIPv6:
+		reserve = udpIPv6Header + loopHeader
+	default:
+		// Small packets fit even with the largest loopback reservation.
+		if n > l.mhlen-udpIPv6Header-loopHeader {
+			return 0, false
+		}
+	}
+	size := n + reserve
+	capacity, charge := l.dataBuffer(size)
+	leading := reserve
+	if size <= l.mhlen {
+		leading = 0
+		if n != 0 {
+			leading = (l.mhlen - n) &^ 7
+		}
+	}
+	if !older && leading < udpIPv6Header+loopHeader && n+udpIPv6Header < clusterSize {
+		_, charge = l.dataBuffer(n + udpIPv6Header)
+		return charge, true
+	}
+	charge *= max(1, (size+capacity-1)/capacity)
+	if older && leading < udpIPv4Header || !older && leading < udpIPv6Header {
+		charge += l.size
+	}
+	return charge, true
+}
+
+// sbconcat_mbufs adds the address separately. ip_savecontrol and
+// ip6_savecontrol pack the requested options and any hidden destination
+// into the same control mbuf while they fit in MLEN.
+func (l mbufLayout) udpCharge(d udpDatagram) (int, bool) {
+	if !l.known() || len(d.from) != 0 {
+		return 0, false
+	}
+	data, ok := l.udpDataCharge(len(d.data), d.older, d.headroom)
+	if !ok {
+		return 0, false
+	}
+	control := len(d.stamp) + len(d.contStamp) + len(d.beside)
+	switch d.overhead {
+	case 32: // IPv4 address and IP_RECVDSTADDR
+		control += 16
+	case 48, 60: // mapped or native IPv6 with IPV6_PKTINFO
+		control += 32
+	case 16, 28:
+	default:
+		return 0, false
+	}
+	if control > l.mlen {
+		return 0, false
+	}
+	if control != 0 {
+		data += l.size
+	}
+	return data + l.size, true
+}
+
 func (m *Machine) udpQueueMemory(u *udp) (int, bool) {
 	total := 0
 	for _, d := range u.waiting {
-		layout := m.localMbufs()
-		if !layout.known() || len(d.stamp)+len(d.contStamp)+len(d.beside)+len(d.from) != 0 || len(d.data) > layout.mhlen-52 {
+		charge, ok := m.localMbufs().udpCharge(d)
+		if !ok {
 			return 0, false
 		}
-		total += 2 * layout.size
-		if d.overhead > 28 {
-			total += layout.size
-		}
-		if d.older && len(d.data) == 0 {
-			total += layout.size
-		}
+		total += charge
 	}
 	return total, true
 }

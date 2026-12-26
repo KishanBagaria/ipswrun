@@ -67,7 +67,7 @@ func (m *Machine) cardInput4(i *kextIfnet, f []byte) bool {
 		return false
 	}
 	sp.waiting = append(sp.waiting, udpDatagram{
-		overhead: sp.recordOverhead(), data: append([]byte(nil), u[8:]...), port: be16(u),
+		overhead: sp.recordOverhead(m), data: append([]byte(nil), u[8:]...), port: be16(u),
 		older: true, from: from, stamp: stamp, contStamp: contStamp, beside: rest,
 	})
 	// udp_input wakes the socket, its edge-triggered filters and its SIGIO, as a datagram of

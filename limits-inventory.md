@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 926 sites across 153 files |
-| Structured `// limit(...)` annotations | 499 |
+| Structured `// limit(...)` annotations | 502 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2477,6 +2477,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/process.go`](emulator/process.go) | on any other device 0x10D is the host's (1), and JCTL_EL0, which only a program with com.apple.private.verified-jit asks for, faults. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
+| `diverge` | [`emulator/procudp.go`](emulator/procudp.go) | Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf. |
 | `diverge` | [`emulator/protection.go`](emulator/protection.go) | the machine's boot is the host's, before the runs that went before and the data volume's making, so a last unmount after the volume's mount is said as the mount's time; a Mac's is always before it. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
@@ -2828,6 +2829,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/procs.go`](emulator/procs.go) | whether a user that may read its user's tasks, and has no entitlement to look at them, may look at them |
+| `unmeasured` | [`emulator/procudp.go`](emulator/procudp.go) | UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | of what is not of an APFS volume (anything of /dev, a descriptor of no path), of a request whose addresses are not the guest's, and on iOS, this request stops. |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | the data volume's second after the boot's was measured on one boot. An iPhone's volumes were not measured, and stop. |
@@ -2864,6 +2866,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/threads.go`](emulator/threads.go) | BSD sleep accounting for record locks, System V IPC, signals, AIO and FSEvents follows XNU's msleep/tsleep calls. |
 | `unmeasured` | [`emulator/tracker.go`](emulator/tracker.go) | tracker_action as a process entitled to the table is from xnu's source: adding to a measuring Mac's table would change its kernel until it restarts |
 | `unmeasured` | [`emulator/txm.go`](emulator/txm.go) | every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3. |
+| `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | On kernels without net.soflow and without a content filter, XNU 7195 keeps only requested destination messages. An unavailable kernel uses the measured macOS behavior. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | with no card, IP_ADD_MEMBERSHIP of no interface joins on the loopback, where the source finds no interface (EADDRNOTAVAIL) unless a route to the group goes by it |

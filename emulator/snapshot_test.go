@@ -1563,9 +1563,10 @@ func TestSnapshotRejectsLegacyPendingSend(t *testing.T) {
 }
 
 func TestSnapshotUDPQueueAccounting(t *testing.T) {
+	m := &Machine{mbufs: layoutFor(288, 288)}
 	u := &udp{kept: map[[2]uint64]uint32{}}
 	for _, size := range []int{0, 3} {
-		d := udpDatagram{data: make([]byte, size), overhead: u.recordOverhead()}
+		d := udpDatagram{data: make([]byte, size), overhead: u.recordOverhead(m)}
 		u.waiting = append(u.waiting, fromSnapUDPDatagram(toSnapUDPDatagram(d)))
 	}
 	if total, payload := u.queuedBytes(); total != 51 || payload != 3 {

@@ -20,7 +20,17 @@ func kernelDatagramRoom(kc []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return datagramRoomFromGetters(code)
+	room, err := datagramRoomFromGetters(code)
+	if err != nil {
+		return nil, err
+	}
+	// socket_flows.c registers net.soflow in the same kernels where
+	// ip_savecontrol and ip6_savecontrol use SOFLOW_ENABLED. Older
+	// kernels only kept a hidden destination for a content filter.
+	// Require the socket sysctl strings before concluding it is absent.
+	legacy := kernelHasCString(k, "soreserveheadroom") &&
+		!kernelHasCString(k, "soflow") && !kernelHasCString(k, "nstat_disable")
+	return le.AppendUint32(room, uint32(truth(legacy))), nil
 }
 
 func datagramRoomFromGetters(code []byte) ([]byte, error) {
@@ -85,8 +95,9 @@ func datagramRoomFromGetters(code []byte) ([]byte, error) {
 }
 
 type mbufLayout struct {
-	mlen, mhlen int // capacity of an ordinary mbuf and one with a packet header
-	size        int // MSIZE, charged by sballoc for either kind
+	mlen, mhlen  int  // capacity of an ordinary mbuf and one with a packet header
+	size         int  // MSIZE, charged by sballoc for either kind
+	withoutFlows bool // socket buffers predate the SOFLOW destination control message
 }
 
 // bsd/sys/mbuf.h and bsd/arm/param.h. On LP64 the mcache m_hdr
@@ -97,9 +108,9 @@ const mcacheMLen = bufferLeast - (3*8 + 4 + 2 + 2)
 func layoutFor(mlen, mhlen uint32) mbufLayout {
 	switch {
 	case mlen == mcacheMLen && mhlen > 0 && mhlen < mlen && mhlen%8 == 0:
-		return mbufLayout{int(mlen), int(mhlen), bufferLeast}
+		return mbufLayout{mlen: int(mlen), mhlen: int(mhlen), size: bufferLeast}
 	case mlen > bufferLeast && mlen < bufferMost && mhlen == mlen:
-		return mbufLayout{int(mlen), int(mhlen), bufferMost}
+		return mbufLayout{mlen: int(mlen), mhlen: int(mhlen), size: bufferMost}
 	default:
 		return mbufLayout{}
 	}
@@ -153,11 +164,12 @@ func (m *Machine) localMbufs() mbufLayout {
 		return unknown
 	}
 	room, err := away(m.clock, func() ([]byte, error) {
-		return m.cfg.KernelReading("socket mbuf layout, 2", kernelDatagramRoom)
+		return m.cfg.KernelReading("socket buffer layout, 3", kernelDatagramRoom)
 	})
 	m.mbufs = unknown
-	if err == nil && len(room) == 8 {
+	if err == nil && len(room) == 12 {
 		if l := layoutFor(le.Uint32(room), le.Uint32(room[4:])); l.known() {
+			l.withoutFlows = le.Uint32(room[8:]) != 0
 			m.mbufs = l
 		}
 	}

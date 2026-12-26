@@ -166,7 +166,7 @@ func (p *Process) cardSendGroup(f *socketFD, via *kextIfnet, group []byte, port 
 		if lost {
 			continue
 		}
-		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: !u.six,
+		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: !u.six,
 			from: append([]byte(nil), from...), stamp: stamp, contStamp: contStamp, beside: rest})
 		p.m.socketAsked(p, r)
 		r.networkWake(p.m, true, false)

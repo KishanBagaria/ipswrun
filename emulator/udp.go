@@ -12,10 +12,11 @@ import (
 // udpDatagram is one that waits to be received: its bytes, the port it came from, and whether it
 // came by the older domain.
 type udpDatagram struct {
-	data  []byte
-	port  uint16
-	older bool
-	from  []byte // exact Darwin sockaddr for datagrams received from beyond the machine
+	headroom udpHeadroom // sender's reservation when sosend built this packet
+	data     []byte
+	port     uint16
+	older    bool
+	from     []byte // exact Darwin sockaddr for datagrams received from beyond the machine
 	// The address and ancillary data count toward sb_cc at arrival, even
 	// if the receiver changes options or disconnects before recvmsg.
 	overhead                 int
@@ -134,6 +135,7 @@ func (m *Machine) udpEnd(six, privileged bool) *socket {
 	}}
 	m.udpGeneration += 2
 	u.info.Generation = m.udpGeneration
+	u.info.Headroom = udpRoomNone
 	return &socket{proto: u, pair: &socketPair{id: m.pipes}, privileged: privileged}
 }
 
@@ -875,6 +877,11 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	// socket receives ECONNREFUSED for it afterwards.
 	defer func() {
 		if result >= 0 {
+			if !older {
+				u.info.Headroom = udpRoomIPv6
+			} else if u.info.LastOutIf != 1 {
+				u.info.Headroom = udpRoomIPv4
+			}
 			u.info.LastOutIf = 1
 		}
 	}()
@@ -973,7 +980,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	}
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, u.hops())
 	p.m.nstatDatagram(s, r, len(data))
-	ru.waiting = append(ru.waiting, udpDatagram{overhead: ru.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
+	ru.waiting = append(ru.waiting, udpDatagram{headroom: u.info.Headroom, overhead: ru.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
 	p.m.socketAsked(p, r)
 	// udp_input wakes on every successful append, even below SO_RCVLOWAT.
 	// The network stack delivers SIGIO with zero PID and UID.
@@ -1112,7 +1119,8 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 // XNU ip_savecontrol and ip6_savecontrol keep the destination for
 // flow tracking even when copyout hides it. sbappendaddr creates
 // the flow after saving control data on the first unconnected receive.
-func (u *udp) recordOverhead() int {
+// limit(unmeasured): On kernels without net.soflow and without a content filter, XNU 7195 keeps only requested destination messages. An unavailable kernel uses the measured macOS behavior.
+func (u *udp) recordOverhead(m *Machine) int {
 	tracked := u.tracked || u.connected || u.sent
 	u.tracked = true
 	address, destination := 16, 16 // sockaddr_in and IP_RECVDSTADDR
@@ -1124,7 +1132,7 @@ func (u *udp) recordOverhead() int {
 			address = 16
 		}
 	}
-	if tracked && !requested {
+	if tracked && !requested && !m.localMbufs().withoutFlows {
 		return address + destination
 	}
 	return address
@@ -2089,7 +2097,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			continue
 		}
 		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
-		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
+		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(p.m), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
 		p.m.socketAsked(p, r)
 		// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
 		r.networkWake(p.m, true, false)

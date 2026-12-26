@@ -98,7 +98,7 @@ func TestDatagramRightsSnapshot(t *testing.T) {
 	}
 	m := &Machine{clock: &clock{}}
 	m.cfg.KernelReading = func(string, func([]byte) ([]byte, error)) ([]byte, error) {
-		return le32(288, 288), nil
+		return le32(288, 288, 0), nil
 	}
 	end := &pipeFD{refFD: refFD{refs: 3}}
 	d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}, fds: map[uint32]fd{1: end}}
