@@ -5658,12 +5658,8 @@ func (d *snapDecoder) decode() error {
 	for slot, sid := range sm.TCPListeners {
 		m.tcpListeners[tcpSlot{port: slot.Port, six: slot.Six, linkLocal: slot.LinkLocal}] = d.sockets[sid]
 	}
-	for pnum, ids := range sm.UDPPorts {
-		list := make([]*socket, len(ids))
-		for i, sid := range ids {
-			list[i] = d.sockets[sid]
-		}
-		m.udpPorts[pnum] = list
+	if err := d.restoreUDPPorts(sm); err != nil {
+		return err
 	}
 
 	// FSEvents.
@@ -5918,6 +5914,42 @@ func (d *snapDecoder) decode() error {
 	}
 	m.resetBeyond(d.beyond)
 
+	return nil
+}
+
+func (d *snapDecoder) restoreUDPPorts(sm *snapshotMachine) error {
+	m := d.m
+	for pnum, ids := range sm.UDPPorts {
+		list := make([]*socket, len(ids))
+		for i, sid := range ids {
+			list[i] = d.sockets[sid]
+		}
+		m.udpPorts[pnum] = list
+	}
+	// Older snapshots removed host-backed UDP sockets from the
+	// port table. Preserve their visible binding without opening a
+	// host socket. Only a later send with --network can do that.
+	for _, sk := range sm.Sockets {
+		if sk.UDP == nil || len(sk.UDP.Local) == 0 {
+			continue
+		}
+		s := d.sockets[sk.ID]
+		u := s.udpProto()
+		valid := func(name []byte, port uint16) bool {
+			return port != 0 && ((u.six && len(name) == 28 && name[1] == domainSix) ||
+				(!u.six && len(name) == 16 && name[1] == domainInternet)) && be16(name[2:]) == port
+		}
+		if u == nil || !valid(u.local, u.port) || u.connected && !valid(u.distant, u.far) {
+			return fmt.Errorf("socket %d: snapshot has an invalid outside UDP address", sk.ID)
+		}
+		u.any = !u.connected
+		if held := m.udpPorts[u.port]; !slices.Contains(held, s) {
+			if len(held) != 0 {
+				return fmt.Errorf("socket %d: conflicting legacy UDP port %d", sk.ID, u.port)
+			}
+			m.udpPorts[u.port] = []*socket{s}
+		}
+	}
 	return nil
 }
 

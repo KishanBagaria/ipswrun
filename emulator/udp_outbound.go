@@ -26,9 +26,13 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 			what:       "UDP",
 			defaultErr: eHOSTUNREACH,
 			kept:       u.kept,
-			onError:    func(mapped int64) { u.failed = mapped },
+			onError: func(mapped int64) {
+				if !u.connected || u.outsidePeer() {
+					u.failed = mapped
+				}
+			},
 			onPacket: func(payload, fromName []byte) bool {
-				if s.cantReceive {
+				if s.cantReceive || u.connected && !u.outsidePeer() {
 					return false
 				}
 				// Respect SO_RCVBUF so an unread outbound UDP socket cannot grow without bound.
@@ -64,6 +68,12 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 			},
 		}
 	})
+}
+
+// A host socket can stay open across connections to loopback peers.
+// A saved outside association, conversely, has no open host socket.
+func (u *udp) outsidePeer() bool {
+	return u.connected && u.local != nil && u.distant != nil
 }
 
 // udp_output picks a source for a send without changing the wildcard
@@ -119,7 +129,8 @@ func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool 
 		p.udpStops(s, what+" beyond this machine by a socket to be told how each datagram came (IP_RECVPKTINFO)", nil)
 		return false
 	}
-	if u.host == nil && u.port != 0 && !(u.any && (u.ephemeral || u.info.Anonymous && u.port >= firstChosenPort)) {
+	anonymous := u.ephemeral || u.info.Anonymous && u.port >= firstChosenPort
+	if u.host == nil && u.local == nil && u.port != 0 && !(u.any && anonymous) {
 		p.udpStops(s, what+" beyond this machine from a socket that already has a local port", nil)
 		return false
 	}
@@ -127,8 +138,11 @@ func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool 
 }
 
 func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
+	return p.udpConnectHost(s, p.read(addr, size))
+}
+
+func (p *Process) udpConnectHost(s *socket, rawAddr []byte) int64 {
 	u := s.udpProto()
-	rawAddr := p.read(addr, size)
 	if !p.udpOutboundCheck(s, rawAddr, "connect") {
 		return -eNOSYS
 	}
@@ -162,6 +176,17 @@ func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int64 {
 	u := s.udpProto()
 	var sa unix.Sockaddr
+	if addr == 0 && u.host == nil {
+		// A saved external peer must never resolve to the guest's
+		// loopback just because the host descriptor did not survive.
+		if !p.m.cfg.Network {
+			p.udpStops(s, "a saved outside UDP peer without --network", nil)
+			return -eNOSYS
+		}
+		if err := p.udpConnectHost(s, u.distant); err != 0 {
+			return err
+		}
+	}
 	if addr != 0 {
 		rawAddr := p.read(addr, size)
 		if !p.udpOutboundCheck(s, rawAddr, "a send") {

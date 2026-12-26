@@ -105,11 +105,10 @@ func (p *Process) connectInitial(f *socketFD, from, to []uint64, scope, flags ui
 		return 0, 0, p.tcpConnect(f, to, true)
 	case s.restrictions&restrictOut != 0: // before the interface and the address it is from are taken
 		return 0, 0, -ePERM
-	case u != nil && u.host != nil:
-		p.unimplemented("connectx on an outbound UDP socket", to)
-		return 0, 0, -eNOSYS
 	case u != nil && u.connected:
-		u.disconnect()
+		if errno := u.disconnect(); errno != 0 {
+			return 0, 0, errno
+		}
 	}
 	if scope != 0 {
 		if scope > 1 && scope == p.m.outsideIndex() {

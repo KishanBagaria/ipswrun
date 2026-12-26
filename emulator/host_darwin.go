@@ -75,6 +75,13 @@ func guestErrno(errno syscall.Errno) int64 { return int64(errno) }
 // it is one.
 func hostSocketErrno(errno syscall.Errno) (int64, bool) { return int64(errno), true }
 
+func hostUDPDisconnect(fd int) error {
+	if _, _, err := syscall.Syscall(unix.SYS_DISCONNECTX, uintptr(fd), 0, 0); err != 0 {
+		return err
+	}
+	return nil
+}
+
 // hostKeepIdle is the host's option for after how long a connection that is quiet is asked
 // whether the other is still there.
 const (

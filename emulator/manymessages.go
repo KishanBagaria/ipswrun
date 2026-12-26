@@ -302,12 +302,7 @@ func sysDisconnectx(p *Process, a []uint64) int64 {
 		if !u.connected {
 			return -eNOTCONN
 		}
-		if u.host != nil {
-			p.udpStops(s, "disconnectx beyond the machine", a)
-			return -eNOSYS
-		}
-		u.disconnect()
-		return 0
+		return u.disconnect()
 	}
 	if t.host != nil || t.state == tcpConnecting {
 		p.unimplemented("disconnectx of an outbound TCP socket", a)

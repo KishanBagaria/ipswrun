@@ -106,3 +106,193 @@ func TestUDPHostPortCollision(t *testing.T) {
 		t.Fatalf("lost or duplicated port %d on connect", u.port)
 	}
 }
+
+// Use a host peer and a guest peer with the very same port. Neither a
+// pending outside reply nor a local send should cross associations.
+func TestUDPHostAssociations(t *testing.T) {
+	for _, network := range []string{"udp4", "udp6"} {
+		t.Run(network, func(t *testing.T) {
+			six := network == "udp6"
+			ip := net.IPv4(127, 0, 0, 1)
+			if six {
+				ip = net.IPv6loopback
+			}
+			peer, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			p := newProcess(t)
+			onMain(func() {
+				m := p.m
+				defer m.hostClose()
+				m.cfg.Network, m.outsideAsked = true, true
+				m.mbufs = layoutFor(288, 288)
+				f := newSocketFD(m.udpEnd(six, false), 2)
+				p.fds[3] = f
+				u := f.sock.udpProto()
+				remote := uint16(peer.LocalAddr().(*net.UDPAddr).Port)
+				sender := newSocketFD(m.udpEnd(six, false), 2)
+				m.udpHold(sender.sock, remote, false)
+				to := u.address(remote, false, false)
+				size := uint64(len(to))
+				p.write(dataAddr, to)
+				if got := p.udpOutboundConnect(f.sock, dataAddr, size); got != 0 {
+					t.Errorf("host connect: %d", got)
+					return
+				}
+				port := u.port
+				if !u.outsidePeer() || port == 0 || u.any {
+					t.Error("missing outside association")
+					return
+				}
+				// On a Mac an explicit local bind succeeds alongside
+				// this connection. The wildcard bind fails with EADDRINUSE.
+				check := m.udpEnd(six, false)
+				if ok, _ := m.udpBindable(check, port, false, false); !ok {
+					t.Error("loopback bind conflicts with outside association")
+				}
+				if ok, _ := m.udpBindable(check, port, true, false); ok {
+					t.Error("wildcard bind ignored outside association")
+				}
+				if got := p.udpSend(f, []byte{'a'}, 0, 0, 0, nil); got != 1 {
+					t.Errorf("host send: %d", got)
+					return
+				}
+				var b [1]byte
+				_, src, err := peer.ReadFromUDP(b[:])
+				if err != nil || b[0] != 'a' {
+					t.Errorf("host received %q: %v", b, err)
+					return
+				}
+				p.write(dataAddr+64, u.address(port, false, false))
+				if got := p.udpSend(sender, []byte{'b'}, 0, dataAddr+64, size, nil); got != 1 || len(u.waiting) != 0 {
+					t.Errorf("local send while connected outside: %d, queued %d", got, len(u.waiting))
+				}
+				if got := sysDisconnectx(p, []uint64{3, 0, 0}); got != 0 || u.port != port || !u.any || u.connected {
+					t.Errorf("disconnect: %d port=%d wildcard=%t connected=%t", got, u.port, u.any, u.connected)
+					return
+				}
+				if _, err := peer.WriteToUDP([]byte{'c'}, src); err != nil {
+					t.Error(err)
+					return
+				}
+				if !m.hostWait(m.clock.now().Add(3*time.Second)) || len(u.waiting) != 1 || string(u.waiting[0].data) != "c" {
+					t.Error("reply to original port lost after disconnect")
+					return
+				}
+				u.removePacket(m)
+				if got := p.udpOutboundConnect(f.sock, dataAddr, size); got != 0 {
+					t.Errorf("host reconnect: %d", got)
+					return
+				}
+				p.write(dataAddr+128, []byte{'d'})
+				n, id, errno := p.connectInitial(f, []uint64{3, 0, 0}, []uint64{3, dataAddr, size}, 0, 0, []stretch{{dataAddr + 128, 1}}, 1)
+				got := sender.sock.udpProto().waiting
+				if n != 1 || id != 1 || errno != 0 || u.outsidePeer() || !u.connected || u.port != port || len(got) != 1 || string(got[0].data) != "d" {
+					t.Errorf("connectx to local: %d/%d/%d, queued %d", n, id, errno, len(got))
+					return
+				}
+				if _, err := peer.WriteToUDP([]byte{'e'}, src); err != nil {
+					t.Error(err)
+					return
+				}
+				if !m.hostWait(m.clock.now().Add(3*time.Second)) || len(u.waiting) != 0 {
+					t.Error("outside data passed local connected filter or host stopped reading")
+				}
+				if got := p.udpSend(sender, []byte{'f'}, 0, dataAddr+64, size, nil); got != 1 || len(u.waiting) != 1 || string(u.waiting[0].data) != "f" {
+					t.Errorf("local send after reconnect: %d, queued %d", got, len(u.waiting))
+				}
+			})
+		})
+	}
+}
+
+func TestUDPRestoreOutsidePeer(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		defer m.hostClose()
+		m.cfg.Network, m.outsideAsked = true, true
+		remote := uint16(peer.LocalAddr().(*net.UDPAddr).Port)
+		other := m.udpEnd(false, false)
+		m.udpHold(other, remote, false)
+		s := m.udpEnd(false, false)
+		p.write(dataAddr, tcpName(false, remote))
+		if got := p.udpOutboundConnect(s, dataAddr, 16); got != 0 {
+			t.Errorf("host connect: %d", got)
+			return
+		}
+		e := snapEncoder{pairIDs: make(map[*socketPair]uint32)}
+		saved := e.encodeSocket(s, 1)
+		port := s.udpProto().port
+		p.udpClosed(s)
+		for _, legacy := range []bool{false, true} {
+			sm := snapshotMachine{Sockets: []snapSocket{saved}}
+			if !legacy {
+				sm.UDPPorts = map[uint16][]uint32{port: {1}}
+			}
+			d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}, pairs: map[uint32]*socketPair{saved.PairID: {id: 500}}}
+			d.decodeSocket(&saved)
+			if err := d.restoreUDPPorts(&sm); err != nil {
+				t.Error(err)
+				return
+			}
+			r := d.sockets[1]
+			f := newSocketFD(r, 2)
+			if held := m.udpPorts[port]; len(held) != 1 || held[0] != r || r.udpProto().host != nil {
+				t.Errorf("legacy %t: lost binding or opened host on restore", legacy)
+				return
+			}
+			p.survey, m.cfg.Network = true, false
+			if got := p.udpSend(f, []byte("skip"), 0, 0, 0, nil); got != -eNOSYS || r.udpProto().host != nil || len(other.udpProto().waiting) != 0 {
+				t.Errorf("offline send: %d", got)
+				return
+			}
+			p.survey, m.cfg.Network = false, true
+			if got := p.udpSend(f, []byte("host"), 0, 0, 0, nil); got != 4 || r.udpProto().port != port || len(other.udpProto().waiting) != 0 {
+				t.Errorf("restored send: %d guest port %d", got, r.udpProto().port)
+				return
+			}
+			buf := make([]byte, 16)
+			n, _, err := peer.ReadFromUDP(buf)
+			if err != nil || string(buf[:n]) != "host" {
+				t.Errorf("restored host peer received %q, error %v", buf[:n], err)
+				return
+			}
+			p.udpClosed(r)
+		}
+	})
+}
+
+func TestUDPRestoreInvalidPeer(t *testing.T) {
+	m := &Machine{udpPorts: map[uint16][]*socket{}}
+	s := m.udpEnd(false, false)
+	u := s.udpProto()
+	u.local, u.port = tcpName(true, 50001), 50001
+	u.connected, u.far = true, 50002
+	d := snapDecoder{m: m, sockets: map[uint32]*socket{1: s}}
+	sm := snapshotMachine{Sockets: []snapSocket{{ID: 1, UDP: &snapUDP{Local: u.local}}}}
+	for _, peer := range [][]byte{nil, {16, 2}, tcpName(false, 50003), (&udp{six: true}).address(50002, false, false)} {
+		u.distant = peer
+		if err := d.restoreUDPPorts(&sm); err == nil {
+			t.Fatalf("accepted bad peer %x", peer)
+		}
+	}
+	u.distant = tcpName(false, 50002)
+	m.udpHold(m.udpEnd(false, false), u.port, true)
+	if err := d.restoreUDPPorts(&sm); err == nil {
+		t.Fatal("restored an ambiguous binding")
+	}
+}

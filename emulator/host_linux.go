@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -93,6 +94,40 @@ var socketErrno = map[syscall.Errno]int64{
 func hostSocketErrno(errno syscall.Errno) (int64, bool) {
 	said, ok := socketErrno[errno]
 	return said, ok
+}
+
+// Linux disconnects datagrams with AF_UNSPEC, releasing automatically
+// assigned ports, including bind(..., 0). Rebind the host socket to the
+// wildcard with its previous port so the peer can still send replies.
+// The guest port stays reserved throughout.
+func hostUDPDisconnect(fd int) error {
+	local, err := unix.Getsockname(fd)
+	if err != nil {
+		return err
+	}
+	var sa unix.RawSockaddr
+	if _, _, err := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unsafe.Sizeof(sa)); err != 0 {
+		return err
+	}
+	// Once explicitly rebound to a nonzero port, subsequent
+	// disconnects preserve that port.
+	current, err := unix.Getsockname(fd)
+	if err != nil {
+		return err
+	}
+	switch a := local.(type) {
+	case *unix.SockaddrInet4:
+		if current.(*unix.SockaddrInet4).Port != 0 {
+			return nil
+		}
+		a.Addr = [4]byte{}
+	case *unix.SockaddrInet6:
+		if current.(*unix.SockaddrInet6).Port != 0 {
+			return nil
+		}
+		a.Addr, a.ZoneId = [16]byte{}, 0
+	}
+	return unix.Bind(fd, local)
 }
 
 // hostKeepIdle is the host's option for after how long a connection that is quiet is asked

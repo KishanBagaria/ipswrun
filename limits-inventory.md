@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 923 sites across 153 files |
 | Structured `// limit(...)` annotations | 504 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -90,7 +90,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/cardroute.go`](emulator/cardroute.go) | 3 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
-| [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
+| [`emulator/connectx.go`](emulator/connectx.go) | 5 | unimplemented |
 | [`emulator/conninfo.go`](emulator/conninfo.go) | 1 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
@@ -147,7 +147,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
 | [`emulator/machine.go`](emulator/machine.go) | 2 | stopKind, unimplemented |
-| [`emulator/manymessages.go`](emulator/manymessages.go) | 4 | unimplemented |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | 3 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
@@ -209,8 +209,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
-| [`emulator/udp.go`](emulator/udp.go) | 28 | unimplemented |
-| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
+| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 7 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/wire.go`](emulator/wire.go) | 1 | stopKind |
@@ -602,7 +602,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/connectx.go</code> (6)</summary>
+<summary><code>emulator/connectx.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -610,7 +610,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.connectInitial` | `unimplemented` | TCP connectx spanning multiple send buffers |
 | `Process.connectInitial` | `unimplemented` | TCP connectx with initial data beyond loopback |
 | `Process.connectInitial` | `unimplemented` | connectx of an unmeasured socket protocol or connection state |
-| `Process.connectInitial` | `unimplemented` | connectx on an outbound UDP socket |
 | `Process.connectInitial` | `unimplemented` | connectx scoped to an external interface |
 
 </details>
@@ -1425,11 +1424,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/manymessages.go</code> (4)</summary>
+<summary><code>emulator/manymessages.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysDisconnectx` | `unimplemented` | disconnectx beyond the machine |
 | `sysDisconnectx` | `unimplemented` | disconnectx of an outbound TCP socket |
 | `sysRecvmsgX` | `unimplemented` | recvmsg_x outside local sockets, UDP and TCP |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
@@ -2239,11 +2237,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (28)</summary>
+<summary><code>emulator/udp.go</code> (27)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.udpConnectAddress` | `unimplemented` | connect to a local address on an outbound UDP socket |
 | `Process.udpDeliver` | `unimplemented` | a receive queue needing an unknown UDP mbuf charge |
 | `Process.udpGroup` | `unimplemented` | a group joined or left on no interface, or on the one that leads outside, |
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
@@ -2275,7 +2272,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp_outbound.go</code> (6)</summary>
+<summary><code>emulator/udp_outbound.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -2285,6 +2282,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
+| `Process.udpOutboundSend` | `unimplemented` | a saved outside UDP peer without --network |
 
 </details>
 

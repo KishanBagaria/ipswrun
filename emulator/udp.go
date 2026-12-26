@@ -371,6 +371,9 @@ func (m *Machine) udpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 	for _, other := range m.udpPorts[port] {
 		o := other.udpProto()
 		switch {
+		case o.outsidePeer() && !any:
+			// An outside source address and a loopback address can
+			// share a port. A wildcard bind still conflicts.
 		case !o.connected && !o.any && !any:
 			// Exclusive loopback binds occupy the same port namespace
 			// for IPv4 and mapped IPv4. Native IPv6 is separate.
@@ -694,9 +697,23 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 
 // udp_disconnect and udp6_disconnect release the local address even if
 // explicitly bound. Keep the port, queued datagrams and pending errors.
-func (u *udp) disconnect() {
-	u.connected, u.any, u.mapped, u.distant = false, true, false, nil
+func (u *udp) disconnect() int64 {
+	if u.outsidePeer() && u.host != nil {
+		var err error
+		ctl := u.host.control(func(fd int) { err = hostUDPDisconnect(fd) })
+		if errno := u.host.hostErr(ctl, err); errno != 0 {
+			// Linux can have disconnected but failed to rebind.
+			// Keep the guest association on failure and reopen
+			// its transport on the next send.
+			u.host.close()
+			u.host = nil
+			return errno
+		}
+	}
+	u.connected, u.any, u.mapped = false, true, false
+	u.local, u.distant = nil, nil
 	u.info.LastOutIf = 0
+	return 0
 }
 
 // udpConnect is connect: from then on it sends to that port and takes only what comes from
@@ -722,18 +739,16 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	}
 	// soconnectlocked releases the previous association after copyin
 	// succeeds but before the protocol validates the new destination.
-	if u.connected && u.host == nil {
-		u.disconnect()
+	if u.connected {
+		if errno := u.disconnect(); errno != 0 {
+			return errno
+		}
 	}
 	if p.m.cfg.Network && uint64(size) == want {
 		_, where, family := p.udpWhere(u, a[1], want)
 		if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
 			return p.udpOutboundConnect(s, a[1], want)
 		}
-	}
-	if u.host != nil {
-		p.udpStops(s, "connect to a local address on an outbound UDP socket", a)
-		return -eNOSYS
 	}
 	port, older, errno, to127Zero := p.udpTo(s, a[1], uint64(size), "connect", extended)
 	if errno != 0 {
@@ -752,6 +767,7 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 		u.info.FromAny, u.info.LastOutIf = true, uint32(truth(!older))
 		u.any, u.mapped = false, u.six && older
 	}
+	u.local = nil
 	if to127Zero {
 		u.distant = u.address(port, false, true)
 		u.distant[23] = 0
@@ -827,7 +843,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 			return n
 		}
 	}
-	if addr == 0 && u.host != nil && u.connected {
+	if addr == 0 && u.outsidePeer() {
 		if len(beside) != 0 || flags&4 != 0 {
 			p.udpStops(s, "outbound UDP with ancillary data or MSG_DONTROUTE", nil)
 			return -eNOSYS
@@ -885,6 +901,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	u.tracked = true
 	var to []*socket
 	held := p.m.udpPorts[port]
+	localPort := false
 	if to127Zero {
 		// Scoped sends to 127.0.0.0 do not reach 127.0.0.1. The
 		// connected case also leaves SO_ERROR clear (udpdest.c).
@@ -899,6 +916,10 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	}
 	for _, r := range held {
 		o := r.udpProto()
+		if o.outsidePeer() {
+			continue
+		}
+		localPort = true
 		takes := !o.six && older || o.six && older && (o.mapped || o.any && !o.only) || o.six && !older && !o.mapped
 		if o.six && !o.only && !o.connected && o.far != 0 {
 			// disconnectx releases the local address but not the PCB's
@@ -913,7 +934,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	case len(to) > 1:
 		p.udpStops(s, "a datagram to a port more than one socket has: which of them it goes to", nil)
 		return -eNOSYS
-	case len(to) == 0 && len(held) > 0 && u.connected:
+	case len(to) == 0 && localPort && u.connected:
 		p.udpStops(s, "a datagram from a connected socket to a port whose socket does not take it", nil)
 		return -eNOSYS
 	case len(to) == 0 && u.connected:
