@@ -20,4 +20,4 @@ null 0 result 0
 null 1 result 0
 zero 2 result 0
 waiting size 6
-unlinked status 0
+unlinked status 0 replacement size 3

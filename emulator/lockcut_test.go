@@ -10,6 +10,11 @@ import (
 )
 
 func TestSnapshotLockedOpen(t *testing.T) {
+	t.Run("named", func(t *testing.T) { testSnapshotLockedOpen(t, false) })
+	t.Run("replaced", func(t *testing.T) { testSnapshotLockedOpen(t, true) })
+}
+
+func testSnapshotLockedOpen(t *testing.T, replaced bool) {
 	data := t.TempDir()
 	file := filepath.Join(data, "file")
 	if err := os.WriteFile(file, []byte("sample"), 0600); err != nil {
@@ -32,6 +37,14 @@ func TestSnapshotLockedOpen(t *testing.T) {
 	waitingFD := p.doOpen(path, oTruncate|oSharedLock, 0)
 	if waitingFD < 0 || p.current.rangeWait == nil {
 		t.Fatalf("waiting open: %d", waitingFD)
+	}
+	if replaced {
+		if r := p.doUnlink(path, false); r != 0 {
+			t.Fatalf("unlink: %d", r)
+		}
+		if err := os.WriteFile(file, []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var snap *Snapshot
 	var err error
@@ -65,7 +78,23 @@ func TestSnapshotLockedOpen(t *testing.T) {
 	if n := q.doOpen(link, symlink|oExclusiveLock|flagNonblock, 0); n != -eAGAIN {
 		t.Fatalf("link lock lost: %d", n)
 	}
-	if content, err := os.ReadFile(file); err != nil || string(content) != "sample" {
+	want := "sample"
+	if replaced {
+		want = "new"
+		if st.Nlink != 0 {
+			t.Fatalf("truncated a file with %d links", st.Nlink)
+		}
+		f := q.doOpen(path, 0, 0)
+		if f < 0 {
+			t.Fatalf("replacement: %d", f)
+		}
+		var buf [4]byte
+		if n, err := syscall.Read(q.fds[uint64(f)].(*hostFileFD).host, buf[:]); err != nil || n != 3 || string(buf[:3]) != want {
+			t.Fatalf("replacement after unlock: read %d, %q, %v", n, buf, err)
+		}
+		q.closeFD(uint64(f))
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != want {
 		t.Fatalf("original file: %q %v", content, err)
 	}
 }

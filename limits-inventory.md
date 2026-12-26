@@ -2597,13 +2597,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network card is not snapshotted: its interface, its addresses, groups and routes, the network layer's timers and the wire are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine with a network driver socket open (in a process or on its way to one) is not snapshotted: the socket, its spec and groups are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
-| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that plays or records sound is not snapshotted while it does |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a snapshot of a virtual Mac whose kernel's drivers had started is not restored with --network, as it has no network card |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine on which a program waits for a busy service to be quiet is not snapshotted: the wait is answered by the host, which keeps no record of it in the snapshot |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have made a network interface or hold packet buffers is not snapshotted: neither is kept in a snapshot |
+| `snapshot` | [`emulator/snapshot_unlinked.go`](emulator/snapshot_unlinked.go) | A nonempty unlinked file held only by write-only descriptors has no reader for the snapshot. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured. |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | memory given to the kernel's task by IOMemoryDescriptor::setOwnership needs the entitlement com.apple.private.memory.ownership_transfer |
 | `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the flag VM_LEDGER_FLAG_FROM_KERNEL of IOMemoryDescriptor::setOwnership has it look at no entitlement |

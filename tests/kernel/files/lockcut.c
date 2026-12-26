@@ -71,17 +71,24 @@ int main(void) {
 	pid_t child = fork();
 	if (child < 0) return 10;
 	if (!child) {
+		struct stat opened, original;
+		if (fstat(held, &original)) _exit(2);
 		close(held);
 		int fd = open("file", O_RDONLY | O_TRUNC | O_EXLOCK);
-		_exit(fd < 0 || size(fd) || result(write(fd, "x", 1)) != -EBADF);
+		_exit(fd < 0 || fstat(fd, &opened) ||
+		      opened.st_ino != original.st_ino || opened.st_nlink || opened.st_size ||
+		      result(write(fd, "x", 1)) != -EBADF);
 	}
 	usleep(200000);
 	printf("waiting size %ld\n", size(held));
 	if (unlink("file")) return 11;
+	int replacement = open("file", O_CREAT | O_EXCL | O_WRONLY, 0600);
+	if (replacement < 0 || write(replacement, "new", 3) != 3) return 12;
 	close(held);
 	int status;
-	if (waitpid(child, &status, 0) < 0) return 12;
-	printf("unlinked status %d\n", status);
+	if (waitpid(child, &status, 0) < 0) return 13;
+	printf("unlinked status %d replacement size %ld\n", status, size(replacement));
+	close(replacement);
 #else
 	close(held);
 #endif

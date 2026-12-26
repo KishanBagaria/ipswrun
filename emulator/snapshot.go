@@ -349,7 +349,8 @@ type snapFD struct {
 	DevPath   string
 	SeekPos   int64
 	OpenMode  uint32
-	Unlinked  []byte
+	Unlinked  []byte // legacy snapshots stored a separate copy with each descriptor
+	UnlinkID  snapHostFile
 	StdioHost int
 	Data      []byte
 	Path      string
@@ -1475,6 +1476,7 @@ type snapshotMachine struct {
 	Identity          *Identity
 	IdentityBlob      []byte
 	MappedFiles       []snapMappedFile
+	UnlinkedFiles     []snapUnlinkedFile
 	FileTimes         []snapFileTimes
 	Services          map[string]snapService
 	UserServices      map[string]snapService
@@ -1692,6 +1694,7 @@ type snapEncoder struct {
 	ioEntryIDs map[*ioEntry]uint32
 	ioList     []*ioEntry
 
+	unlinked   map[snapHostFile]int
 	fileTimes  []snapFileTimes
 	hostIndex  map[hostFile]hostFileLoc
 	hostRemap  map[hostFile]hostFile // oldID in live mount -> cloned baseID in snap mountsDir
@@ -2669,6 +2672,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			entry.HasWriter = true
 			entry.WriterPath, entry.WriterGone = f.path, toSnapFSEPart(f.fseGone)
 		}
+		if loc.Unresolved {
+			e.unlinkedFile(nhf, mf.host)
+		}
 		sm.MappedFiles = append(sm.MappedFiles, entry)
 	}
 
@@ -2733,6 +2739,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	sm.NamedSems = e.encodeNamedSems()
 	sm.Terminals = e.encodeTerminals()
 	sm.FSEWatchers = e.encodeFSEWatchers()
+	if err := e.saveUnlinked(&sm); err != nil {
+		return snapshotMachine{}, fmt.Errorf("snapshot unlinked files: %w", err)
+	}
 
 	return sm, nil
 }
@@ -2963,36 +2972,25 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 		default:
 			var st syscall.Stat_t
 			if syscall.Fstat(v.host, &st) == nil {
-				_, loc := e.locOf(hostFileOf(&st))
+				id, loc := e.locOf(hostFileOf(&st))
 				sfd.HostLoc = loc
 				if pos, err := syscall.Seek(v.host, 0, io.SeekCurrent); err == nil {
 					sfd.SeekPos = pos
 				}
-				if loc.Unresolved {
-					// If opened under a mount path, resolve guest path to mount/rel.
-					found := false
-					if v.path != "" {
-						for mi, mt := range e.m.mounts {
-							if under(v.path, mt.guest) {
-								sfd.HostKind = "mount"
-								sfd.HostLoc = hostFileLoc{MountIdx: mi, Rel: mt.rel(v.path)}
-								found = true
-								break
-							}
-						}
-					}
-					if !found && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
-						// Unlinked regular file kept alive by open descriptor.
-						sfd.HostKind = "unlinked"
-						buf := make([]byte, st.Size)
-						if st.Size > 0 {
-							_, _ = syscall.Pread(v.host, buf, 0)
-						}
-						sfd.Unlinked = buf
-						sfd.OpenMode = uint32(st.Mode & 0o7777)
-					}
-				} else {
+				switch {
+				case !loc.Unresolved:
 					sfd.HostKind = "mount"
+				case st.Mode&syscall.S_IFMT == syscall.S_IFREG:
+					sfd.HostKind, sfd.UnlinkID = "unlinked", id
+					e.unlinkedFile(id, v.host)
+				case v.path != "":
+					for mi, mt := range e.m.mounts {
+						if under(v.path, mt.guest) {
+							sfd.HostKind = "mount"
+							sfd.HostLoc = hostFileLoc{MountIdx: mi, Rel: mt.rel(v.path)}
+							break
+						}
+					}
 				}
 			}
 		}
@@ -3823,10 +3821,6 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		if th.rangeWait != nil {
 			rw := th.rangeWait
 			nhf, loc := e.locOf(rw.id)
-			if rw.cut != nil && loc.Unresolved {
-				// limit(snapshot): the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened.
-				return snapProcess{}, fmt.Errorf("cannot snapshot %s waiting to truncate a file outside the saved mounts", p.name)
-			}
 			sth.RangeWait = &snapRangeWait{
 				ID: nhf, Loc: loc, OwnerPID: rw.owner.pid, OwnerStID: e.statusID(rw.owner.file), OwnerWhole: rw.owner.whole,
 				From: rw.from, To: rw.to, Write: rw.write,
@@ -4369,6 +4363,8 @@ type snapDecoder struct {
 	fses       map[uint32]*fseWatcher
 	ioEntries  map[uint32]*ioEntry
 	baseRemap  map[hostFile]hostFile
+	unlinked   *os.Root
+	reopened   map[uint32]int
 	ownedDirs  []string
 	hostFDOpen []func() error
 }
@@ -5033,6 +5029,21 @@ func (d *snapDecoder) decode() error {
 	sm := &d.snap.state
 	m := d.m
 
+	if len(sm.UnlinkedFiles) != 0 {
+		tmp, err := os.MkdirTemp("", "ipswrun-unlinked-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if d.unlinked, err = os.OpenRoot(tmp); err != nil {
+			return err
+		}
+		defer d.unlinked.Close()
+		if err := d.prepareUnlinked(); err != nil {
+			return fmt.Errorf("restore unlinked files: %w", err)
+		}
+	}
+
 	// Bind the times to the visible layer before the first copy-up.
 	// A caller-supplied inode may have been edited or replaced.
 	for _, saved := range sm.FileTimes {
@@ -5089,6 +5100,11 @@ func (d *snapDecoder) decode() error {
 	for _, ps := range sm.Procs {
 		for _, ts := range ps.Threads {
 			if rw := ts.RangeWait; rw != nil && rw.Cut {
+				if rw.Loc.Unresolved && d.unlinked != nil {
+					if _, ok := d.baseRemap[fromSnapHostFile(rw.ID)]; ok {
+						continue
+					}
+				}
 				if rw.Loc.Unresolved || rw.Loc.MountIdx < 0 || rw.Loc.MountIdx >= len(m.mounts) {
 					return errors.New("missing snapshot mount for pending truncation")
 				}
@@ -5473,7 +5489,11 @@ func (d *snapDecoder) decode() error {
 				return errors.New("missing snapshot descriptor for pending truncation")
 			}
 			if hf.accessMode() == 0 {
-				writer, err := openCutWriter(m.mounts[rw.Loc.MountIdx].root, rw.Loc.Rel, hf.host)
+				root, rel := d.unlinked, rw.ID.unlinkedName()
+				if !rw.Loc.Unresolved {
+					root, rel = m.mounts[rw.Loc.MountIdx].root, rw.Loc.Rel
+				}
+				writer, err := openCutWriter(root, rel, hf.host)
 				if err != nil {
 					return fmt.Errorf("reopen for pending truncation: %w", err)
 				}
@@ -5808,7 +5828,13 @@ func (d *snapDecoder) decode() error {
 			m.mappedFiles = map[hostFile]*mappedFile{}
 		}
 		hostFDNum := -1
-		if !mf.HostLoc.Unresolved && mf.HostLoc.MountIdx >= 0 && mf.HostLoc.MountIdx < len(m.mounts) {
+		if mf.HostLoc.Unresolved && d.unlinked != nil {
+			h, err := openInRoot(d.unlinked, mf.HostID.unlinkedName(), syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+			if err != nil {
+				return fmt.Errorf("reopen unlinked mapping: %w", err)
+			}
+			hostFDNum = h
+		} else if !mf.HostLoc.Unresolved && mf.HostLoc.MountIdx >= 0 && mf.HostLoc.MountIdx < len(m.mounts) {
 			mt := &m.mounts[mf.HostLoc.MountIdx]
 			// Never write back into the snapshot's base.
 			if !mt.hasOverlay() || mt.inUpper(cleanRel(mf.HostLoc.Rel)) {
@@ -5852,6 +5878,12 @@ func (d *snapDecoder) decode() error {
 		if hostFDNum >= 0 && existing[mf.SharedID] {
 			// The first guest access may precede any system call.
 			m.reload(restored)
+		}
+	}
+
+	for i := range sm.UnlinkedFiles {
+		if err := d.detachUnlinked(&sm.UnlinkedFiles[i]); err != nil {
+			return fmt.Errorf("detach restored file: %w", err)
 		}
 	}
 
@@ -6408,6 +6440,21 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		v.names = slices.Clone(fdS.Names)
 		v.entries = maps.Clone(fdS.DirInfo)
 		v.fseGone = fromSnapFSEPart(fdS.FSEGone)
+		// A dup or a descriptor inherited by fork shares the same
+		// open file description, including its host offset.
+		if h, ok := d.reopened[fdS.StatusID]; ok {
+			copy, err := syscall.Dup(h)
+			if err != nil {
+				return err
+			}
+			syscall.CloseOnExec(copy)
+			v.host = copy
+			break
+		}
+		hostFlags := int(fdS.Access&3) | syscall.O_CLOEXEC
+		if b.state != nil && b.state.flags&flagAppend != 0 {
+			hostFlags |= syscall.O_APPEND
+		}
 		switch fdS.HostKind {
 		case "dev":
 			h, err := syscall.Open(fdS.DevPath, int(v.flags&3)|syscall.O_CLOEXEC, 0)
@@ -6420,7 +6467,6 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 				mt := &d.m.mounts[fdS.HostLoc.MountIdx]
 				rel := cleanRel(fdS.HostLoc.Rel)
 				// The guest's descriptor holds no access mode: the host's does (see accessMode).
-				hostFlags := int(fdS.Access&3) | syscall.O_CLOEXEC
 				var (
 					h   int
 					err error
@@ -6444,6 +6490,21 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 				}
 			}
 		case "unlinked":
+			if fdS.UnlinkID != (snapHostFile{}) {
+				if d.unlinked == nil {
+					return errors.New("missing unlinked file in snapshot")
+				}
+				h, err := openInRoot(d.unlinked, fdS.UnlinkID.unlinkedName(), hostFlags, 0)
+				if err != nil {
+					return fmt.Errorf("reopen unlinked file: %w", err)
+				}
+				if _, err := syscall.Seek(h, fdS.SeekPos, io.SeekStart); err != nil {
+					syscall.Close(h)
+					return err
+				}
+				v.host = h
+				break
+			}
 			tf, err := os.CreateTemp("", "ipswrun-unlinked-*")
 			if err == nil {
 				name := tf.Name()
@@ -6478,6 +6539,12 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 			}
 		default:
 			v.host = -1
+		}
+		if v.host >= 0 && fdS.StatusID != 0 {
+			if d.reopened == nil {
+				d.reopened = make(map[uint32]int)
+			}
+			d.reopened[fdS.StatusID] = v.host
 		}
 	case *stdioFile:
 	case *dirFile:
