@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "per CPU: work, idle, 100 ticks per second, no nice ticks\nhost_statistics and host_statistics64: four words, bounded by live totals\nswitches: select voluntary, usleep and poll involuntary, all in TASK_EVENTS_INFO\nsignals: counted at handler entry, skipped by sigwait and ignore\nwait4 and RUSAGE_CHILDREN: child's signal and switches\n",
+  "version": "18.7.12"
+}

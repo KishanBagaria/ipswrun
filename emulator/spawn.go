@@ -702,11 +702,31 @@ func (p *Process) reapChild(child *Process, w *waiting4) int64 {
 		return -eFAULT
 	}
 	its := child.used()
+	its.add(child.childrenUsed) // XNU kern_exit.c stores the sum in the zombie
 	if w.rusage != 0 && !p.waitCopy(w.rusage, its.bytes()) {
 		return -eFAULT
 	}
-	p.childrenUsed.add(its)
-	p.childrenUsed.add(child.childrenUsed)
+	if !p.noChildWait() {
+		p.childrenUsed.add(its)
+	}
+	p.collectChild(child, w)
+	if w.id {
+		return 0
+	}
+	return int64(child.pid)
+}
+
+const saNoChildWait = 0x20
+
+func (p *Process) noChildWait() bool {
+	a := p.sigactions[sigChild]
+	return a.flags&saNoChildWait != 0 || a.handler == sigIgnore
+}
+
+// collectChild is also called at exit for SA_NOCLDWAIT. As measured on
+// macOS 27.3.1, those children count in proc_pid_rusage but not getrusage.
+func (p *Process) collectChild(child *Process, w *waiting4) {
+	p.childUsage.add(child)
 	child.reaped = true
 	// Another thread that waits for what there is now no child to tell of is told so, as the
 	// source has it (the wait is begun again, and finds none): not measured.
@@ -715,10 +735,6 @@ func (p *Process) reapChild(child *Process, w *waiting4) int64 {
 			t.finishChildWait(-eCHILD)
 		}
 	}
-	if w.id {
-		return 0
-	}
-	return int64(child.pid)
 }
 
 const (
@@ -886,6 +902,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 			next.pgroup = group
 		}
 	}
+	next.waits, next.childUsage = p.waits, p.childUsage
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
 	next.plist, next.demanded = p.plist, p.demanded // launchd's job is the process, whatever program it becomes

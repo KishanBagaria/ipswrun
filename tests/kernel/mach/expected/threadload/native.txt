@@ -1,0 +1,3 @@
+basic and extended processor share: positive after work, lower after sleep
+absolute and power time: both threads in totals, only the survivor in live time
+proc_pidinfo: ended thread excluded from live time

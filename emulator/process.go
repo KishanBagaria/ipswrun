@@ -657,6 +657,8 @@ type Process struct {
 	usage        usage            // what the process has used of the machine (see usage.go)
 	charged      [2]time.Duration // how much of that, as the user and in the kernel, has been counted as a thread's (see charge)
 	childrenUsed used             // what the children it has waited for used, and theirs
+	childUsage   childUsage       // proc_pid_rusage includes automatically reaped children as well
+	exitTicks    uint64           // ri_proc_exit_abstime for a zombie
 
 	// Of a process another started (see spawn.go): which, and whether that one has been told
 	// how it ended. ppid is 1, launchd, for a guest of the run's own. stdio is the process whose
@@ -2098,6 +2100,7 @@ func (p *Process) step() bool {
 	limit, settling := p.m.runLimit(), !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
+	p.m.dispatchCPU(0, p, p.current, p.usage.since)
 	p.m.stepping = true
 	// A process with a timer or a limit of its own to be told of is run so many instructions
 	// at a time (see cputimers.go): a stop the engine makes itself, which it resumes from.
@@ -2113,7 +2116,7 @@ func (p *Process) step() bool {
 		err = p.uc.start(p.current.pc, 0, 0)
 	}
 	p.m.stepping = false
-	p.usage.stop(p.m.clock)
+	p.m.releaseCPU(0, p.usage.stop(p.m.clock))
 	timedOut := off()
 	pc := p.uc.reg(regPC)
 	if s := p.guestFault; s != nil && !timedOut {

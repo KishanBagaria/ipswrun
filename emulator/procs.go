@@ -953,13 +953,15 @@ func (p *Process) taskInfo() []byte {
 		vsize += r.end - r.start
 	}
 	rsize := uint64(len(p.mapped)) * pageSize
-	u := p.used()
-	userTicks, sysTicks := durationTicks(u.user), durationTicks(u.system)
+	p.charge()
+	var liveUser, liveSystem time.Duration
 	var nThreads, nRunning int32
 	for _, t := range p.threads {
 		if t.state != dead {
 			nThreads++
-			if t.state == runnable {
+			liveUser += t.user
+			liveSystem += t.system
+			if t.canRun() {
 				nRunning++
 			}
 		}
@@ -967,10 +969,10 @@ func (p *Process) taskInfo() []byte {
 	b := make([]byte, 96)
 	le.PutUint64(b[0:], vsize)
 	le.PutUint64(b[8:], rsize)
-	le.PutUint64(b[16:], userTicks)
-	le.PutUint64(b[24:], sysTicks)
-	le.PutUint64(b[32:], userTicks)
-	le.PutUint64(b[40:], sysTicks)
+	le.PutUint64(b[16:], durationTicks(p.charged[0]))
+	le.PutUint64(b[24:], durationTicks(p.charged[1]))
+	le.PutUint64(b[32:], durationTicks(liveUser))
+	le.PutUint64(b[40:], durationTicks(liveSystem))
 	le.PutUint32(b[48:], 1) // POLICY_TIMESHARE
 	copy(b[52:84], p.eventInfo())
 	le.PutUint32(b[84:], uint32(nThreads))
@@ -1017,7 +1019,7 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 	if buf == 0 {
 		return -eFAULT
 	}
-	u := about.used()
+	u := about.liveUsage()
 	rsize := uint64(len(about.mapped)) * pageSize
 	if about.endResident != 0 {
 		rsize = about.endResident // a zombie's, as it ended
@@ -1030,8 +1032,13 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 	le.PutUint64(full[40:], about.usage.wakes.Interrupt)
 	le.PutUint64(full[48:], u.major)
 	le.PutUint64(full[64:], rsize)
-	le.PutUint64(full[72:], about.footprint.Total.balance())
+	if !about.exited { // kern_exit.c zeroes a zombie's footprint, but keeps its resident size
+		le.PutUint64(full[72:], about.footprint.Total.balance())
+	}
 	le.PutUint64(full[80:], durationTicks(about.began.Sub(p.m.clock.boot)))
+	le.PutUint64(full[88:], about.exitTicks)
+	c := about.childUsage
+	copy(full[96:144], le64(c.User, c.System, c.Idle, c.Interrupt, c.Pageins, c.Elapsed))
 	le.PutUint64(full[152:], about.usage.writes.Physical)
 	le.PutUint64(full[232:], about.usage.writes.Logical-about.usage.writes.Invalidated)
 	le.PutUint64(full[240:], about.footprint.Total.Peak) // ri_lifetime_max_phys_footprint (V4+)

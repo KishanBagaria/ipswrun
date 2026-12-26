@@ -780,6 +780,7 @@ type snapThread struct {
 	ID           uint32
 	ThreadNum    int
 	User, System time.Duration
+	Load         threadLoad
 	DIT          uint64
 	Port         uint32
 	Name         string
@@ -1057,10 +1058,12 @@ type snapProcess struct {
 	ExternalPages pageLedger
 	ReusablePages pageLedger
 
-	TaskDirs  taskDirectories
-	Physical  physicalMemory
-	Charged   [2]time.Duration
-	ChildUsed snapUsed
+	TaskDirs               taskDirectories
+	Physical               physicalMemory
+	Charged                [2]time.Duration
+	ChildUsed              snapUsed
+	ChildUsage             childUsage
+	ExitTicks, EndResident uint64
 
 	ParentID    uint32
 	GroupOrder  uint64
@@ -1391,18 +1394,20 @@ type snapFilterNames struct {
 }
 
 type snapshotMachine struct {
-	Magic       string
-	Platform    dyldcache.Platform
-	CacheUUID   [16]byte
-	HasMain     bool
-	OS          map[string]string
-	User        snapUser
-	CacheDir    string
-	CacheName   string
-	Dyld        []byte
-	ClockElapNs int64 // snapNow.Sub(clock.boot)
-	DeadlineNs  int64
-	SettlingNs  int64
+	Magic          string
+	Platform       dyldcache.Platform
+	CacheUUID      [16]byte
+	HasMain        bool
+	OS             map[string]string
+	User           snapUser
+	CacheDir       string
+	CacheName      string
+	Dyld           []byte
+	ClockElapNs    int64 // snapNow.Sub(clock.boot)
+	ProcessorTimes []processorTime
+	LoadCache      cpuLoadCache
+	DeadlineNs     int64
+	SettlingNs     int64
 
 	Mounts     []snapMount
 	MountsData bool // true when filled record exists in mountsDir
@@ -2134,6 +2139,8 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		CacheName:         cacheName,
 		Dyld:              m.dyld,
 		ClockElapNs:       int64(e.snapNow.Sub(m.clock.boot)),
+		ProcessorTimes:    m.processorTimes(e.snapNow),
+		LoadCache:         m.loadCache,
 		DeadlineNs:        e.relTime(m.deadline),
 		SettlingNs:        e.relTime(m.settling),
 		Mounts:            mounts,
@@ -3388,12 +3395,14 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		ExternalPages:   p.externalPages,
 		ReusablePages:   p.reusablePages,
 
-		TaskDirs: p.dirs,
-		Physical: p.footprint,
-		Charged:  p.charged,
+		TaskDirs:  p.dirs,
+		Physical:  p.footprint,
+		Charged:   p.charged,
+		ExitTicks: p.exitTicks, EndResident: p.endResident, ChildUsage: p.childUsage,
 		ChildUsed: snapUsed{
 			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
 			Most: p.childrenUsed.most, Minor: p.childrenUsed.minor, Major: p.childrenUsed.major, Waits: p.childrenUsed.waits,
+			Signals: p.childrenUsed.signals, Involuntary: p.childrenUsed.involuntary,
 		},
 		ParentID:   e.procID(p.parent),
 		GroupOrder: p.groupOrder,
@@ -3663,6 +3672,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			ThreadNum:    th.id,
 			User:         th.user,
 			System:       th.system,
+			Load:         th.load,
 			DIT:          th.dit,
 			Port:         th.port,
 			Name:         th.name,
@@ -4787,6 +4797,10 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		baseRemap: map[hostFile]hostFile{},
 	}
 
+	m.initProcessors(now, s.state.ProcessorTimes)
+	if len(s.state.ProcessorTimes) == cpus {
+		m.loadCache = s.state.LoadCache
+	}
 	m.deadline = dec.absTime(s.state.DeadlineNs)
 	m.settling = dec.absTime(s.state.SettlingNs)
 	if len(s.state.PathJobs) > 0 {
@@ -6624,9 +6638,11 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.stderr.WriteString(ps.Stderr)
 	p.usage = usage{events: ps.TaskEvents, wakes: ps.Wakes, writes: ps.Writes, user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
 	p.charged = ps.Charged
+	p.exitTicks, p.endResident, p.childUsage = ps.ExitTicks, ps.EndResident, ps.ChildUsage
 	p.childrenUsed = used{
 		user: time.Duration(ps.ChildUsed.User), system: time.Duration(ps.ChildUsed.System),
 		most: ps.ChildUsed.Most, minor: ps.ChildUsed.Minor, major: ps.ChildUsed.Major, waits: ps.ChildUsed.Waits,
+		signals: ps.ChildUsed.Signals, involuntary: ps.ChildUsed.Involuntary,
 	}
 	p.parent = d.proc(ps.ParentID)
 	p.groupOrder = ps.GroupOrder
@@ -6883,7 +6899,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	// Threads.
 	for _, ts := range ps.Threads {
 		th := d.threads[ts.ID]
-		th.user, th.system, th.dit = ts.User, ts.System, ts.DIT
+		th.user, th.system, th.dit, th.load = ts.User, ts.System, ts.DIT, ts.Load
 		th.port, th.name = ts.Port, ts.Name
 		if ts.Taken != nil {
 			th.taken = &takenPlace{uid: ts.Taken.UID, gid: ts.Taken.GID, groups: slices.Clone(ts.Taken.Groups)}

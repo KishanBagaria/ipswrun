@@ -1540,6 +1540,9 @@ func sysSigaction(p *Process, a []uint64) int64 {
 	}
 	if old != 0 {
 		was := p.sigactions[sig]
+		if sig == sigChild && p.noChildWait() {
+			was.flags |= saNoChildWait
+		}
 		p.write(old, append(le64(was.handler), le32(was.mask, was.flags)...))
 	}
 	if act != 0 {
@@ -1880,6 +1883,7 @@ func (p *Process) selectNothing(a []uint64, nanoseconds uint64) int64 {
 		return sysSigsuspend(p, a)
 	}
 	if deadline := p.after(relative(p.u64(a[4]), p.u64(a[4]+8)*nanoseconds)); !deadline.IsZero() {
+		p.waits++ // select's tsleep1 even when it watches no descriptors
 		p.wait(waitSleep, 0, deadline, result{})
 	}
 	return 0

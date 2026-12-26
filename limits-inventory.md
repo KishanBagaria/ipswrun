@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 928 sites across 153 files |
-| Structured `// limit(...)` annotations | 492 |
-| Source-comment epistemic caveats | 180 (79 source-only, 11 sip-off, 21 ios-unmeasured, 68 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 496 |
+| Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2411,6 +2411,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an iPhone's cryptexes are at /System/Volumes/Preboot/Cryptexes as a Mac's are, where its system volume's links to them lead to /private/preboot/Cryptexes. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | the Data and Preboot volumes added to the restore disk are empty: the guest's files on them are the host's (Run.Data), not in their blocks; a Mac's Recovery, Update and VM volumes are not added, so Data is disk1s3, not the disk3s5 of a Mac. |
+| `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | CPU load starts with guest scheduling. Time between turns, including scheduler work, is idle. |
+| `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | Thread load ages on 125 ms boundaries of guest Mach time, without hardware scheduler tick jitter or priority adjustments. |
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
@@ -2505,7 +2507,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
-| `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
+| `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. |
 | `diverge` | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | macOS VFS registrations use the table measured on 27.2 and 27.2.1. Loading or unloading a filesystem does not change it. |
 | `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
 | `diverge` | [`rangefs/apfs.go`](rangefs/apfs.go) | Name comparison uses the Unicode tables in x/text across releases. ASCII-only lookups do not scan for equivalent non-ASCII names. |
@@ -2668,6 +2670,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/clone.go`](emulator/clone.go) | XNU clonefile_internal permits only root to copy ownership. Native clone tests run unprivileged. |
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | XNU netagent_ctl_getopt and netagent_ctl_setopt reject a nil session after bind without connect. |
 | `unmeasured` | [`emulator/control.go`](emulator/control.go) | ctl_setup_kctl stops the automatic search at ctl_maxunit (65536). |
+| `unmeasured` | [`emulator/cpuload.go`](emulator/cpuload.go) | The 2–10 sample window and platform exemption follow XNU host.c. |
 | `unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor of a PPL kernel (macOS 15) is PPL from the source; no machine with PPL was measured. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
@@ -2857,6 +2860,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO group selection for recipients other than the writer, and a sender whose effective UID differs from its real UID, follow XNU. |
 | `unmeasured` | [`emulator/threadctl.go`](emulator/threadctl.go) | Explicit override resource counts and dispatch owner checks follow XNU. Thread priorities remained unchanged in threadctl.c. |
 | `unmeasured` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | The standard 10 ms quantum was measured on macOS only. |
+| `unmeasured` | [`emulator/threads.go`](emulator/threads.go) | BSD sleep accounting for record locks, System V IPC, signals, AIO and FSEvents follows XNU's msleep/tsleep calls. |
 | `unmeasured` | [`emulator/tracker.go`](emulator/tracker.go) | tracker_action as a process entitled to the table is from xnu's source: adding to a measuring Mac's table would change its kernel until it restarts |
 | `unmeasured` | [`emulator/txm.go`](emulator/txm.go) | every Mac with SPTM is taken to hibernate, as a Mac15,9 does on 27.3. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append. |
@@ -3020,7 +3024,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (68)</summary>
+<summary>Other unmeasured (67)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -3060,7 +3064,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | root's domain is there on a Mac running, but whether it is by then was not measured |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |
-| [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/ndrv.go`](emulator/ndrv.go) | A frame shorter than an Ethernet header sent by one such socket to another interface's panics that kernel (an mbuf of length -1 where it is received, measured once, by accident); it is not measured further, and stops here. |
 | [`emulator/ndrv.go`](emulator/ndrv.go) | linkGroupOf is the address of a link-level group as copy_and_normalize reads it: of AF_LINK, the link-level address it carries. One of AF_UNSPEC (the six bytes after the family) was not measured, and stops. |

@@ -21,7 +21,9 @@ import (
 // exits.
 type Machine struct {
 	cfg         Config
-	cpus        int         // number of virtual CPUs (>= 1)
+	cpus        int // number of virtual CPUs (>= 1)
+	processors  []processor
+	loadCache   cpuLoadCache
 	trust       trustCaches // the release's trust caches, read when first asked of
 	backend     Backend     // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
 	user        user        // whom the guests run as, and who owns the home: the platform's (see userOf)
@@ -1149,6 +1151,7 @@ func (m *Machine) exit(p *Process, how string) {
 		return
 	}
 	p.exitedDone = true
+	p.exitTicks = m.clock.ticks()
 	if m.frozenBy == p {
 		// limit(unmeasured): what becomes of a freeze (F_FREEZE_FS) whose process ends without thawing
 		p.unimplemented("ending with the volumes frozen (F_FREEZE_FS)", nil)
@@ -1178,7 +1181,10 @@ func (m *Machine) exit(p *Process, how string) {
 	m.orphanedStops(p)
 	m.settleMapped()
 	m.endedMemory(p)
-	if parent := p.parent; parent != nil && !parent.exited { // told before it is given the child to wait for
+	if parent := p.parent; parent != nil && !parent.exited {
+		if parent.noChildWait() {
+			parent.collectChild(p, nil)
+		}
 		told := pendingSignal{sig: sigChild, code: codeChildExited, status: int32(p.exitCode), pid: p.pid, uid: p.uid}
 		if p.endSignal != 0 {
 			told.code, told.status = codeChildKilled, int32(p.endSignal)

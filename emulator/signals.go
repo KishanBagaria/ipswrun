@@ -1052,6 +1052,7 @@ func (p *Process) runHandler(s pendingSignal) {
 }
 
 func (p *Process) runHandlerLocked(s pendingSignal) {
+	p.usage.events.Signals++ // postsig counts delivery to a catcher, before sendsig
 	t, act := p.current, p.sigactions[s.sig]
 	sp, pc, wasOnStack := p.uc.reg(regSP), p.uc.reg(regPC), t.onstack
 	interrupted := t.sigmask

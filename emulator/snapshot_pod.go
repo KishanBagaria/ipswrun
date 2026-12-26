@@ -393,9 +393,10 @@ type snapSigAction struct {
 }
 
 type snapUsed struct {
-	User, System        int64
-	Most                uint64
-	Minor, Major, Waits uint64
+	User, System         int64
+	Most                 uint64
+	Minor, Major, Waits  uint64
+	Signals, Involuntary uint64
 }
 
 type snapTaskPolicy struct {

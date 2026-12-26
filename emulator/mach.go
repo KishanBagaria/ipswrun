@@ -790,11 +790,8 @@ func migHostKernelVersion(p *Process, _ []byte) migReply {
 }
 
 // migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the
-// machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and
-// measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1) returns {cpu_type, cpu_subtype, running=1,
-// slot_num=0, is_master=1}; PROCESSOR_CPU_LOAD_INFO (2) returns {0, 0, 0, 0} (matching
-// HOST_CPU_LOAD_INFO); flavor 3 returns KERN_NO_ACCESS (8); ARM CPU stat/PM/temperature flavors
-// stop as unmeasured; unknown flavors return KERN_FAILURE (5).
+// machine's processors as an out-of-line array (XNU osfmk/kern/processor.c and
+// measurements on macOS 27.2.1 and 27.3.1). CPU load is sampled at one instant.
 func migHostProcessorInfo(p *Process, body []byte) migReply {
 	if len(body) < 36 {
 		return migReply{none: true}
@@ -812,7 +809,11 @@ func migHostProcessorInfo(p *Process, body []byte) migReply {
 		}
 		return migMemory(info, le32(ncpu, ncpu*5))
 	case 2: // PROCESSOR_CPU_LOAD_INFO
-		info := make([]byte, int(ncpu)*16)
+		info := make([]byte, 0, int(ncpu)*16)
+		for _, u := range p.m.processorTimes(p.m.clock.now()) {
+			ticks := u.ticks()
+			info = append(info, le32(ticks[:]...)...)
+		}
 		return migMemory(info, le32(ncpu, ncpu*4))
 	case 3: // unprivileged access returns KERN_NO_ACCESS (measured on macOS 27.2.1)
 		return migCode(kernNoAccess)
@@ -1666,7 +1667,7 @@ var vmCounters = []uint64{100000, 0, 2000, 0, 300000, 5000, 0, 0, 0}
 // hostStatistics is what host_statistics (wide false) and host_statistics64 answer for a flavor,
 // with the word counts the flavor has had, or nil for one they do not know. host_statistics64
 // answers host_statistics's flavors too, and only it the 64-bit memory numbers.
-func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
+func hostStatistics(p *Process, body []byte, wide bool) func(flavor int32) ([]byte, []uint64) {
 	return func(flavor int32) ([]byte, []uint64) {
 		pages := le32(pagesFree, pagesActive, pagesInactive, pagesWired)
 		switch {
@@ -1678,7 +1679,11 @@ func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
 			}
 			return append(pages, le32(0, 0)...), []uint64{12, 14, 15}
 		case flavor == 3: // HOST_CPU_LOAD_INFO: ticks spent in user, system, idle and nice
-			return le32(0, 0, 0, 0), []uint64{4}
+			var ticks [4]uint32
+			if le.Uint32(body[36:]) >= 4 { // short requests don't consume a sample
+				ticks = p.cpuLoad()
+			}
+			return le32(ticks[:]...), []uint64{4}
 		case flavor == 4 && wide: // HOST_VM_INFO64 (rev0..rev6, 24..104 words on macOS 27.2.1)
 			// limit(diverge): HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed.
 			b := make([]byte, 104*4)
@@ -1699,11 +1704,11 @@ func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
 // migHostStatistics (host_statistics) and migHostStatistics64 (host_statistics64) are how vm_stat
 // and top see memory and load.
 func migHostStatistics(p *Process, body []byte) migReply {
-	return hostFlavor(p, body, "host_statistics", hostStatistics(false))
+	return hostFlavor(p, body, "host_statistics", hostStatistics(p, body, false))
 }
 
 func migHostStatistics64(p *Process, body []byte) migReply {
-	return hostFlavor(p, body, "host_statistics64", hostStatistics(true))
+	return hostFlavor(p, body, "host_statistics64", hostStatistics(p, body, true))
 }
 
 // proc_calc_audit_token (XNU kern_prot.c) takes the audit user and

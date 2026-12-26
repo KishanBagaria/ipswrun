@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "per CPU: work, idle, 100 ticks per second, no nice ticks\nhost_statistics and host_statistics64: four words, bounded by live totals\nswitches: select voluntary, usleep and poll involuntary, all in TASK_EVENTS_INFO\nsignals: counted at handler entry, skipped by sigwait and ignore\nwait4 and RUSAGE_CHILDREN: child's signal and switches\n",
+  "version": "11.0.1"
+}

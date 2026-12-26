@@ -1,0 +1,3 @@
+zombie: frozen exit time, resident, zero footprint, WNOWAIT and EFAULT leave it collectible
+wait4: child and grandchild signals, switches, CPU, elapsed time, wakeups and pageins
+SIG_IGN and SA_NOCLDWAIT: ECHILD, counted only in proc_pid_rusage

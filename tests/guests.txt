@@ -374,6 +374,7 @@ taskpolicy	tests/kernel/mach	macos
 taskport	tests/kernel/mach	macos,ios
 taskportroot	tests/kernel/mach	macos	--root
 threadinfo	tests/kernel/mach	macos,ios
+threadload	tests/kernel/mach	macos,ios
 threadwaits	tests/kernel/mach	macos,ios
 tasktoken	tests/kernel/mach	macos,ios
 threadpolicy	tests/kernel/mach	macos,ios
@@ -388,6 +389,8 @@ rwcontend	tests/kernel/mach	macos,ios	--cpus 8
 trailing	tests/kernel/files	macos,ios
 unique	tests/kernel/proc	macos,ios
 usage	tests/kernel/proc	macos,ios
+cpuusage	tests/kernel/proc	macos,ios
+childusage	tests/kernel/proc	macos,ios
 vmcopy	tests/kernel/memory	macos,ios
 entrymask	tests/kernel/memory	macos,ios
 vmread	tests/kernel/memory	macos,ios

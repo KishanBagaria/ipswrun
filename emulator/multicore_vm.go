@@ -460,8 +460,11 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		c.detachLoaded()
 		if curThread != nil {
 			curProc.stir() // what it did on this CPU is looked at afresh (see sweep)
-			curProc.account(curThread, false)
-			curThread.since = time.Time{}
+			if !curThread.since.IsZero() {
+				curProc.account(curThread, false)
+				m.releaseCPU(cpuID, curThread.since)
+				curThread.since = time.Time{}
+			}
 			curThread.runningOn = nil
 			curProc, curThread = nil, nil
 			m.activeCores--
@@ -514,6 +517,9 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 
 		p, t := m.mcNextRunnableLocked()
 		if t == nil {
+			if m.processors != nil {
+				m.processors[cpuID].last = nil
+			}
 			// Nothing to run here: a context this vCPU has loaded (the kext host's, after its
 			// timers ran in the maintenance above) goes back to RAM before the vCPU waits, as
 			// another vCPU that needs it cannot have this one give it up while it waits.
@@ -595,6 +601,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 	ctx.st.pc = t.pc
 	t.since = m.clock.now()
 	t.inKernel = false
+	m.dispatchCPU(cpuID, p, t, t.since)
 	turnStart := t.since
 	// takeSignals delivers what signals t can take now; false is p ended by one.
 	takeSignals := func() bool {

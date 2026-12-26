@@ -20,9 +20,11 @@ type usage struct {
 // start is a thread of the process getting the CPU, and stop its giving it up.
 func (u *usage) start(c *clock) { u.since, u.kernel = c.now(), false }
 
-func (u *usage) stop(c *clock) {
+func (u *usage) stop(c *clock) time.Time {
 	u.enter(c, false)
+	end := u.since
 	u.since = time.Time{}
+	return end
 }
 
 // enter is the thread going into the kernel, or back out of it.
@@ -51,9 +53,8 @@ func (u *usage) fault(read bool, pages int) {
 
 // sysGetrusage is getrusage(who, &usage). Of the process itself (0) it is the machine's account
 // of it. What a Mac's kernel reports as zero whatever a process does is zero: the sizes of its
-// text, data and stack, swaps, block input and output, and messages. Signals are never delivered
-// here, and no thread is ever made to give the CPU up. Of its children (-1) it is what those it
-// has waited for used, and theirs: nothing of one that has not been waited for.
+// text, data and stack, swaps, block input and output, and messages. Of its children (-1) it is
+// what those it has waited for used, and theirs: nothing of one that has not been waited for.
 func sysGetrusage(p *Process, a []uint64) int64 {
 	const self, children = 0, -1
 	switch int32(a[0]) {
@@ -69,21 +70,36 @@ func sysGetrusage(p *Process, a []uint64) int64 {
 
 // used is what struct rusage says of a process, or of the children it has waited for.
 type used struct {
-	user, system        time.Duration
-	most                uint64 // bytes of memory at the most
-	minor, major, waits uint64
+	user, system         time.Duration
+	most                 uint64 // bytes of memory at the most
+	minor, major, waits  uint64
+	signals, involuntary uint64
 }
 
-// used is what a process has used up to now.
-func (p *Process) used() used {
+// liveUsage includes time since the last change between kernel and user.
+func (p *Process) liveUsage() usage {
 	u := p.usage
 	if p.m.multiCore() {
 		p.inFlight(&u)
 	} else {
 		u.enter(p.m.clock, true)
 	}
+	return u
+}
+
+// used is what a process has used up to now.
+func (p *Process) used() used {
+	u := p.liveUsage()
 	// The times are whole microseconds, as struct rusage has them, so that they add up as a Mac's do.
-	return used{u.user.Truncate(time.Microsecond), u.system.Truncate(time.Microsecond), uint64(max(u.peak, len(p.mapped))) * pageSize, u.minor, u.major, p.waits}
+	// XNU kern_resource.c takes the saturated task event count less BSD
+	// sleeps. A sleep that didn't actually switch can leave a negative difference.
+	switches := min(u.events.Switches, 1<<31-1)
+	return used{
+		user: u.user.Truncate(time.Microsecond), system: u.system.Truncate(time.Microsecond),
+		most:  uint64(max(u.peak, len(p.mapped))) * pageSize,
+		minor: u.minor, major: u.major, waits: p.waits,
+		signals: u.events.Signals, involuntary: max(switches, p.waits) - p.waits,
+	}
 }
 
 // add counts in a child that has been waited for, and its own children: the times and counts
@@ -92,6 +108,8 @@ func (u *used) add(child used) {
 	u.user, u.system = u.user+child.user, u.system+child.system
 	u.most = max(u.most, child.most)
 	u.minor, u.major, u.waits = u.minor+child.minor, u.major+child.major, u.waits+child.waits
+	u.signals += child.signals
+	u.involuntary += child.involuntary
 }
 
 func (u used) bytes() []byte {
@@ -102,20 +120,41 @@ func (u used) bytes() []byte {
 	}
 	timeval(0, u.user)
 	timeval(16, u.system)
-	copy(out[32:], le64(u.most, 0, 0, 0, u.minor, u.major, 0, 0, 0, 0, 0, 0, u.waits, 0))
+	copy(out[32:], le64(u.most, 0, 0, 0, u.minor, u.major, 0, 0, 0, 0, 0, u.signals, u.waits, u.involuntary))
 	return out
 }
 
-// taskEvents holds the cumulative counters not already kept for getrusage.
+// taskEvents holds cumulative event counts for the task.
 type taskEvents struct {
 	Sent, Received, Mach, Unix uint64
+	Switches, Signals          uint64
 }
 
 // XNU task.c saturates each TASK_EVENTS_INFO field at INT32_MAX.
-// limit(diverge): Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption.
+// limit(diverge): Guest copies are eager, so no hardware copy-on-write faults arise.
 func (p *Process) eventInfo() []byte {
 	u := p.usage
 	e := u.events
 	count := func(n uint64) uint32 { return uint32(min(n, 1<<31-1)) }
-	return le32(count(u.minor+u.major), count(u.major), 0, count(e.Sent), count(e.Received), count(e.Mach), count(e.Unix), count(p.waits))
+	return le32(count(u.minor+u.major), count(u.major), 0, count(e.Sent), count(e.Received), count(e.Mach), count(e.Unix), count(e.Switches))
+}
+
+// The proc_pid_rusage child counters use absolute ticks throughout, without
+// getrusage's rounding to timeval. XNU update_rusage_info_child rolls up each
+// child and all of its collected descendants, including overlapping lifetimes.
+type childUsage struct {
+	User, System, Idle, Interrupt, Pageins, Elapsed uint64
+}
+
+func (c *childUsage) add(p *Process) {
+	u, descendants := p.liveUsage(), p.childUsage
+	c.User += durationTicks(u.user) + descendants.User
+	c.System += durationTicks(u.system) + descendants.System
+	c.Idle += u.wakes.Idle + descendants.Idle
+	c.Interrupt += u.wakes.Interrupt + descendants.Interrupt
+	c.Pageins += u.major + descendants.Pageins
+	c.Elapsed += descendants.Elapsed
+	if p.exitTicks != 0 {
+		c.Elapsed += p.exitTicks - durationTicks(p.began.Sub(p.m.clock.boot))
+	}
 }

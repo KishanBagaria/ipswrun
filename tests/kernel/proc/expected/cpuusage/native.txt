@@ -1,0 +1,5 @@
+per CPU: work, idle, 100 ticks per second, no nice ticks
+host_statistics and host_statistics64: four words, bounded by live totals
+switches: select voluntary, usleep and poll involuntary, all in TASK_EVENTS_INFO
+signals: counted at handler entry, skipped by sigwait and ignore
+wait4 and RUSAGE_CHILDREN: child's signal and switches

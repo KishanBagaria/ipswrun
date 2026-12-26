@@ -222,6 +222,12 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			onMain(func() {
 				p.current.cancel = cancellation{Pending: true, Disabled: true}
 				p.current.deaf = true
+				m.initProcessors(m.clock.now(), []processorTime{{User: 11 * time.Millisecond, System: 24 * time.Millisecond}})
+				m.loadCache = cpuLoadCache{Window: m.clock.ticks(), Remaining: 1, Ticks: [4]uint32{1, 2, 0, 0}}
+				p.usage.events.Switches, p.usage.events.Signals = 7, 2
+				p.childrenUsed = used{signals: 3, waits: 2, involuntary: 11}
+				p.childUsage = childUsage{User: 300, System: 40, Pageins: 2, Elapsed: 900}
+				p.current.load = threadLoad{Stamp: m.clock.ticks() / schedTick, Pending: 100, Usage: 11_000}
 				m.overrides = launchOverrides{System: map[string]bool{"job": true}, User: map[string]bool{"job": false}}
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
@@ -560,6 +566,13 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					m2.powerFlags["SleepDisabled"] = false
 					if !p2.sfiManaged || m2.sfi != m.sfi {
 						vErr = fmt.Errorf("%s lost forced idle state", name)
+						return
+					}
+					if len(m2.processors) != 1 || m2.processors[0].used.User != 11*time.Millisecond ||
+						m2.processors[0].used.System != 24*time.Millisecond || m2.loadCache != m.loadCache ||
+						p2.usage.events.Switches != 7 || p2.usage.events.Signals != 2 || p2.childrenUsed != p.childrenUsed ||
+						p2.childUsage != p.childUsage || p2.current.load != p.current.load {
+						vErr = fmt.Errorf("%s lost CPU, signal or child accounts", name)
 						return
 					}
 					if !p2.current.deaf || p2.current.cancel != (cancellation{Pending: true, Disabled: true}) {

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "basic and extended processor share: positive after work, lower after sleep\nabsolute and power time: both threads in totals, only the survivor in live time\n",
+  "version": "27.2.1"
+}

@@ -56,7 +56,7 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 		wasActive = !caller.usage.since.IsZero()
 		wasKernel = caller.usage.kernel
 		if wasActive {
-			caller.usage.stop(m.clock)
+			m.releaseCPU(0, caller.usage.stop(m.clock))
 		}
 	}
 	replyPort.onPost = func() {
@@ -69,6 +69,7 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 		if caller != nil {
 			if wasActive {
 				caller.usage.since, caller.usage.kernel = m.clock.now(), wasKernel
+				m.dispatchCPU(0, caller, caller.current, caller.usage.since)
 			}
 			caller.inKextRPC = false
 		}

@@ -920,8 +920,8 @@ func TestSharedUlockOrderAcrossProcesses(t *testing.T) {
 		th := &thread{ulockAddr: addr, ulockOp: 3, ulockObject: obj}
 		p := &Process{m: m, waits: previous, current: th, threads: []*thread{th}}
 		p.wait(waitUlock, addr, time.Time{}, result{})
-		if p.waits != previous+1 {
-			t.Fatal("lost per-process wait accounting")
+		if p.waits != previous {
+			t.Fatal("ulock charged as a BSD sleep")
 		}
 		return p
 	}

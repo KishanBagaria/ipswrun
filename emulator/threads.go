@@ -69,6 +69,7 @@ type thread struct {
 	of *Process // whose it is, once a sweep has seen it or newThread made it: for wake, which ends the process's quiet
 	// What it has had of the CPU, as the user and in the kernel: its part of the process's usage.
 	user, system time.Duration
+	load         threadLoad
 	since        time.Time         // multi-core: when this thread entered user/kernel execution; zero when not running
 	inKernel     bool              // multi-core: whether this thread is currently in kernel (syscall/trap/fault)
 	dit          uint64            // PSTATE.DIT (ARMv8.4 data-independent timing), per-thread architectural state
@@ -223,7 +224,22 @@ func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late resul
 }
 
 func (p *Process) waitOn(t *thread, kind waitKind, key uint64, deadline time.Time, late result) {
-	p.waits++ // per-process getrusage accounting
+	// Only _sleep (XNU kern_synch.c) charges ru_nvcsw. In particular
+	// select uses tsleep1, poll uses a kqueue, and libc sleeps on a
+	// Mach semaphore. Measured on macOS 27.3.1, along with pipes and wait4.
+	// limit(unmeasured): BSD sleep accounting for record locks, System V IPC, signals, AIO and FSEvents follows XNU's msleep/tsleep calls.
+	switch kind {
+	case waitPipe, waitChild, waitRange, waitSignal, waitSysV, waitFsevents:
+		p.waits++
+	case waitSelect:
+		if t.polling == nil {
+			p.waits++
+		}
+	case waitSleep:
+		if key == aioSuspending {
+			p.waits++
+		}
+	}
 	p.m.waitSeq++
 	t.timerDelay = 0
 	if !deadline.IsZero() {
@@ -409,6 +425,7 @@ func (p *Process) charge() {
 				p.account(t, t.inKernel)
 			}
 		}
+		p.charged = [2]time.Duration{p.usage.user, p.usage.system}
 		return
 	}
 	u := p.usage

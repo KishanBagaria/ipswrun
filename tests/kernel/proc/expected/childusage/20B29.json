@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "zombie: frozen exit time, resident, zero footprint, WNOWAIT and EFAULT leave it collectible\nwait4: child and grandchild signals, switches, CPU, elapsed time, wakeups and pageins\nSIG_IGN and SA_NOCLDWAIT: ECHILD, counted only in proc_pid_rusage\n",
+  "version": "11.0.1"
+}
