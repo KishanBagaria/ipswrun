@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 926 sites across 153 files |
-| Structured `// limit(...)` annotations | 498 |
+| Structured `// limit(...)` annotations | 499 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2510,6 +2510,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | macOS VFS registrations use the table measured on 27.2 and 27.2.1. Loading or unloading a filesystem does not change it. |
 | `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
 | `diverge` | [`rangefs/apfs.go`](rangefs/apfs.go) | Name comparison uses the Unicode tables in x/text across releases. ASCII-only lookups do not scan for equivalent non-ASCII names. |
+| `diverge` | [`rangefs/cache.go`](rangefs/cache.go) | On a read-only virtiofs share tested with Lima, guest flock did not exclude a host lock. Host cache writes and pruning can race a reader in the VM. |
 | `divergence` | [`emulator/acls.go`](emulator/acls.go) | macOS ACL checks lack supplementary groups known only to opendirectoryd. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |

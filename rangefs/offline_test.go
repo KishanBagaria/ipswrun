@@ -110,6 +110,10 @@ func TestOfflineReadOnlyCache(t *testing.T) {
 	if err := w.close(); err != nil {
 		t.Fatal(err)
 	}
+	// A copied cache may lack the empty lock file.
+	if err := os.Remove(filepath.Join(root, "lock")); err != nil {
+		t.Fatal(err)
+	}
 	saved := make(map[string][]byte)
 	for _, name := range []string{"data", "index"} {
 		path := filepath.Join(root, name)
@@ -144,5 +148,23 @@ func TestOfflineReadOnlyCache(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("modified %s during offline read: %v", path, err)
 		}
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A writer replaces the torn index atomically. The offline reader
+	// can find the appended range without reopening or losing old ones.
+	w, err = openDiskCache(dir, url, size, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if err := w.put(128, []byte("world")); err != nil {
+		t.Fatal(err)
+	}
+	b = make([]byte, 10)
+	if n, err := r.ReadAt(b, 123); n != len(b) || err != nil || string(b) != "helloworld" {
+		t.Fatalf("after repair: %q, %v", b[:n], err)
 	}
 }

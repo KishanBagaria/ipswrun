@@ -169,12 +169,12 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--root` | run the guest as root, as `sudo` does |
 | `--network` | let the guests make TCP, UDP and ICMP connections and DNS lookups beyond the emulated machine, by sockets of this computer's ([`limits.md`](limits.md#tcp-beyond-the-machine)). Without it the machine has no network but itself (127.0.0.1 and ::1), and is told there is no way to any other address, as a Mac with no network is |
 | `--cache <dir>` | where downloaded image ranges and the pinned `libunicorn` (when using Unicorn) are kept between runs (default: `ipswrun/cache` in the user cache directory) |
-| `--prune-cache` | remove cached restore image downloads from `--cache`, skipping any a running ipswrun has open, then exit |
+| `--prune-cache` | remove cached restore image downloads from `--cache`, skipping images locked by other runs on this host, then exit |
 | `--stream-compressed` | allow downloading one compressed disk image member front to back, for macOS 13 and 14 and iOS 16 and 17 |
 | `--report <file>` | write a JSON summary: version, build, shared cache UUID, exit code, pages mapped, requests, bytes and seconds. `{build}` and `{version}` as in `--home` |
 | `--json` | emit structured JSON on stdout (for single/multi runs, `--bisect`, `--releases`, `--plan`, and errors), including typed stop diagnostics, refused launchd services, child crashes with what their libraries told the crash reporter (`crash_info`), and ring-buffered traces |
 | `--plan` | resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit |
-| `--offline` | refuse network requests: resolve releases from built-in tables, require cached `libunicorn` (when using Unicorn) and cached image ranges/keys, and disallow `--network` |
+| `--offline` | resolve releases from built-in tables, require cached `libunicorn` (when using Unicorn) and cached image ranges/keys, and disallow network requests and `--network`. A complete range cache can be mounted read-only. Keep the empty `lock` files and avoid pruning or updating the cache from the host while a VM reads it. |
 | `--timeout <seconds>` | how long the guest may run on each release, counted from when it starts (default 900). Time the host spends fetching is not counted, here or on any clock the guests see |
 | `--fast-clock` | warp the virtual clock directly to the next timer deadline whenever all guest threads are idle/sleeping |
 | `--stop-on-exit <pattern>` | stop the run cleanly when any process whose label or basename matches `<pattern>` exits (`path.Match`; repeatable) |

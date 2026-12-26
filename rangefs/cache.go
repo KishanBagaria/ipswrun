@@ -27,6 +27,7 @@ const (
 // appends and index updates coordinate across concurrent processes via an exclusive flock on the
 // data file. While open, it holds a shared flock on "lock" so PruneCache leaves the directory
 // alone.
+// limit(diverge): On a read-only virtiofs share tested with Lima, guest flock did not exclude a host lock. Host cache writes and pruning can race a reader in the VM.
 type diskCache struct {
 	dir       string
 	size      int64
@@ -50,7 +51,7 @@ func cacheImageDir(cacheDir, url string, size int64) string {
 }
 
 // An offline reader may be sharing a read-only cache mount. It takes
-// the same prune lock but never creates or repairs the cache.
+// the same prune lock but never creates or repairs range data or indexes.
 func openDiskCache(cacheDir, url string, size int64, readOnly bool) (*diskCache, error) {
 	dir := cacheImageDir(cacheDir, url, size)
 	lockFile, err := lockInUse(dir, readOnly)
@@ -99,6 +100,14 @@ func lockInUse(dir string, readOnly bool) (*os.File, error) {
 			flags |= os.O_CREATE
 		}
 		f, err := os.OpenFile(path, flags, 0o644)
+		if readOnly && os.IsNotExist(err) {
+			// Copies of a warm cache can omit empty files. Recover the
+			// lock in an existing directory, but never read unlocked.
+			f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o644)
+			if err != nil && !os.IsNotExist(err) {
+				return nil, fmt.Errorf("missing cache lock, cannot create it: %w", err)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
