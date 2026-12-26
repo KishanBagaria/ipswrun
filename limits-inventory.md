@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 153 files |
-| Structured `// limit(...)` annotations | 502 |
+| Structured `// limit(...)` annotations | 503 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2869,6 +2869,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams. |
 | `unmeasured` | [`emulator/udp.go`](emulator/udp.go) | with no card, IP_ADD_MEMBERSHIP of no interface joins on the loopback, where the source finds no interface (EADDRNOTAVAIL) unless a route to the group goes by it |
 | `unmeasured` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters. |
+| `unmeasured` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | UDP ingress bounds use XNU m_allocpacket_internal for whole frames or reassembled host datagrams. Original fragments are unavailable. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/wire.go`](emulator/wire.go) | a reply goes to all where the request asked for one (the broadcast flag) and to the machine's address and hardware address where it did not, from RFC 2131; only the first was measured |

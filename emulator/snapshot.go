@@ -6300,7 +6300,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				m6[ipv6McastKey{addr: k.Addr, ifindex: k.Ifindex}] = v
 			}
 			info := u.Info
-			if info.Headroom == udpRoomUnknown && u.Sent && info.LastOutIf != 1 {
+			// An IPv4 multicast can set LastOutIf to lo0 without
+			// replacing a previous outside reservation (udp_output).
+			if info.Headroom == udpRoomUnknown && u.Sent {
 				info.Headroom = udpRoomExternal
 			}
 			s.proto = &udp{

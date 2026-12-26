@@ -68,19 +68,19 @@ func TestUDPDataCharge(t *testing.T) {
 		{4096, true, udpRoomNone, 5120},
 		{4096, true, udpRoomIPv4, 9216},
 	} {
-		if got, ok := l.udpDataCharge(udpDatagram{data: make([]byte, tc.n), older: tc.older, headroom: tc.room}); !ok || got != tc.want {
-			t.Errorf("%+v: charge %d known=%t", tc, got, ok)
+		if got, high := l.udpDataBounds(udpDatagram{data: make([]byte, tc.n), older: tc.older, headroom: tc.room}); got != high || got != tc.want {
+			t.Errorf("%+v: charge %d..%d", tc, got, high)
 		}
 	}
 	old := layoutFor(224, 80)
-	if got, ok := old.udpDataCharge(udpDatagram{data: make([]byte, 28)}); !ok || got != 256 {
-		t.Fatalf("small legacy datagram: %d %t", got, ok)
+	if got, high := old.udpDataBounds(udpDatagram{data: make([]byte, 28)}); got != high || got != 256 {
+		t.Fatalf("small legacy datagram: %d..%d", got, high)
 	}
-	if _, ok := old.udpDataCharge(udpDatagram{data: make([]byte, 29)}); ok {
+	if low, high := old.udpDataBounds(udpDatagram{data: make([]byte, 29)}); low == high {
 		t.Fatal("assumed a reservation for a legacy datagram")
 	}
-	if got, ok := old.udpCharge(udpDatagram{overhead: 28, stamp: make([]byte, 28), beside: make([]byte, 64), data: make([]byte, 29), headroom: udpRoomIPv6}); !ok || got != 2816 {
-		t.Fatalf("mcache with packed control: %d %t", got, ok)
+	if got, high := old.udpChargeBounds(udpDatagram{overhead: 28, stamp: make([]byte, 28), beside: make([]byte, 64), data: make([]byte, 29), headroom: udpRoomIPv6}); got != high || got != 2816 {
+		t.Fatalf("mcache with packed control: %d..%d", got, high)
 	}
 }
 
@@ -161,11 +161,11 @@ func TestUDPReturnToLoopback(t *testing.T) {
 			t.Errorf("wrong reservation after returning to loopback: %d packets", len(q))
 			return
 		}
-		if _, ok := p.m.mbufs.udpCharge(q[0]); ok {
+		if low, high := p.m.mbufs.udpChargeBounds(q[0]); low == high {
 			t.Error("inferred unknown outside reservation")
 		}
-		if got, ok := p.m.mbufs.udpCharge(q[1]); !ok || got != 3584 {
-			t.Errorf("second packet charge: %d %t", got, ok)
+		if got, high := p.m.mbufs.udpChargeBounds(q[1]); got != high || got != 3584 {
+			t.Errorf("second packet charge: %d..%d", got, high)
 		}
 	})
 }

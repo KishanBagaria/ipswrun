@@ -86,7 +86,7 @@ func fromSnapDatagram(d snapDatagram) datagram {
 }
 
 type snapUDPDatagram struct {
-	Multicast                bool
+	Multicast, Unicast       bool
 	Headroom                 udpHeadroom
 	Overhead                 int
 	Data                     []byte
@@ -98,7 +98,7 @@ type snapUDPDatagram struct {
 
 func toSnapUDPDatagram(d udpDatagram) snapUDPDatagram {
 	return snapUDPDatagram{
-		Headroom: d.headroom, Multicast: d.multicast,
+		Headroom: d.headroom, Multicast: d.multicast, Unicast: !d.multicast && !d.legacyCopy,
 		Overhead: d.overhead,
 		Data:     slices.Clone(d.data), Port: d.port, Older: d.older, From: slices.Clone(d.from),
 		Stamp: slices.Clone(d.stamp), ContStamp: slices.Clone(d.contStamp), Beside: slices.Clone(d.beside),
@@ -114,8 +114,10 @@ func (m *Machine) fromSnapUDPDatagram(d snapUDPDatagram) udpDatagram {
 	}
 	return udpDatagram{
 		headroom: d.Headroom, multicast: d.Multicast,
-		overhead: d.Overhead,
-		data:     slices.Clone(d.Data), port: d.Port, older: d.Older, from: slices.Clone(d.From),
+		// Only unicast sends saved a reservation before Multicast was added.
+		legacyCopy: !d.Unicast && !d.Multicast && d.Headroom == udpRoomUnknown && len(d.From) == 0,
+		overhead:   d.Overhead,
+		data:       slices.Clone(d.Data), port: d.Port, older: d.Older, from: slices.Clone(d.From),
 		stamp: slices.Clone(d.Stamp), contStamp: slices.Clone(d.ContStamp), beside: slices.Clone(d.Beside),
 	}
 }

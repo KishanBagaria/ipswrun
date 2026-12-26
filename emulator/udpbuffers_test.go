@@ -48,7 +48,7 @@ func TestUDPUnknownCharge(t *testing.T) {
 	if fits, ok := u.packetFits(m, known); !ok || !fits {
 		t.Fatal("ample space should not require a precise memory charge")
 	}
-	u.takes = 4096
+	u.takes = 512
 	if _, ok := u.packetFits(m, known); ok {
 		t.Fatal("resolved an ambiguous memory charge")
 	}
@@ -72,7 +72,7 @@ func TestLegacyUDPSenderBackOnLoopback(t *testing.T) {
 		m.udpHold(v6, 50002, false)
 		d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}, pairs: map[uint32]*socketPair{1: {id: 100}}}
 		d.decodeSocket(&snapSocket{ID: 1, PairID: 1, ProtoKind: "udp", UDP: &snapUDP{
-			Info: udpPCBInfo{LastOutIf: 1}, Sent: true, Six: true, Any: true, Port: 51000, Sends: udpSends,
+			Info: udpPCBInfo{LastOutIf: 1}, Six: true, Any: true, Port: 51000, Sends: udpSends,
 		}})
 		f := newSocketFD(d.sockets[1], 2)
 		send := func(s *socket, n int, want udpHeadroom, known bool) {
@@ -111,8 +111,101 @@ func TestUDPMulticastSnapshot(t *testing.T) {
 		{udpDatagram{multicast: true, overhead: 60, data: make([]byte, 2000), headroom: udpRoomIPv6}, 6144},
 	} {
 		d := m.fromSnapUDPDatagram(toSnapUDPDatagram(tc.packet))
-		if cost, ok := m.mbufs.udpCharge(d); !d.multicast || !ok || cost != tc.cost {
-			t.Errorf("multicast %d: restored=%t cost=%d known=%t, want %d", len(d.data), d.multicast, cost, ok, tc.cost)
+		if cost, high := m.mbufs.udpChargeBounds(d); !d.multicast || cost != high || cost != tc.cost {
+			t.Errorf("multicast %d: restored=%t cost=%d..%d, want %d", len(d.data), d.multicast, cost, high, tc.cost)
 		}
+	}
+}
+
+func TestUDPLegacyCopy(t *testing.T) {
+	m := &Machine{mbufs: layoutFor(288, 288)}
+	for _, tc := range []struct {
+		size, low, high int
+	}{
+		{32, 1536, 1536},
+		{33, 1536, 2048},
+		{100, 1536, 2048},
+		{1000, 3584, 4096},
+	} {
+		d := m.fromSnapUDPDatagram(snapUDPDatagram{Older: true, Overhead: 32, Data: make([]byte, tc.size)})
+		again := m.fromSnapUDPDatagram(toSnapUDPDatagram(d))
+		for _, packet := range []udpDatagram{d, again} {
+			if lo, hi := m.mbufs.udpChargeBounds(packet); lo != tc.low || hi != tc.high {
+				t.Errorf("legacy %d: %d..%d, want %d..%d", tc.size, lo, hi, tc.low, tc.high)
+			}
+		}
+	}
+	// A new send from a restored socket knows whether the packet
+	// was copied even if the previous reservation is unavailable.
+	for _, tc := range []struct {
+		older, group    bool
+		size, low, high int
+	}{
+		{true, false, 100, 512, 512},
+		{true, true, 1000, 3072, 3072},
+		{true, true, 257, 1024, 3072},
+		{false, true, 1000, 2560, 2560},
+	} {
+		d := udpDatagram{older: tc.older, multicast: tc.group, data: make([]byte, tc.size)}
+		packet := m.fromSnapUDPDatagram(toSnapUDPDatagram(d))
+		if lo, hi := m.mbufs.udpDataBounds(packet); lo != tc.low || hi != tc.high {
+			t.Errorf("%+v: %d..%d", tc, lo, hi)
+		}
+	}
+}
+
+func TestUDPAfterOutsideSend(t *testing.T) {
+	// Older snapshots could record either headroom after a host
+	// send followed by a loopback send. Neither identifies the cache.
+	for _, room := range []udpHeadroom{udpRoomUnknown, udpRoomExternal} {
+		p := newProcess(t)
+		onMain(func() {
+			m := p.m
+			m.mbufs = layoutFor(288, 288)
+			r := m.udpEnd(false, false)
+			m.udpHold(r, 50001, false)
+			u := r.udpProto()
+			u.takes = 65536
+			d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}, pairs: map[uint32]*socketPair{1: {id: 100}}}
+			d.decodeSocket(&snapSocket{ID: 1, PairID: 1, ProtoKind: "udp", UDP: &snapUDP{
+				Info: udpPCBInfo{LastOutIf: 1, Headroom: room}, Sent: true, Any: true, Port: 51000, Sends: udpSends,
+			}})
+			f := newSocketFD(d.sockets[1], 2)
+			p.write(dataAddr, tcpName(false, u.port))
+			for i := 0; i < 20; i++ {
+				if got := p.udpSend(f, make([]byte, 100), 0, dataAddr, 16, nil); got != 100 || len(u.waiting) != i+1 {
+					t.Errorf("room %d, send %d: result %d, queued %d", room, i, got, len(u.waiting))
+					return
+				}
+			}
+		})
+	}
+}
+
+func TestUDPMixedIngress(t *testing.T) {
+	m := &Machine{mbufs: layoutFor(288, 288)}
+	u := &udp{takes: 65536}
+	for i := 0; i < 8; i++ {
+		u.enqueuePacket(udpDatagram{from: tcpName(false, 50001), older: true, overhead: 32, data: make([]byte, 100)})
+	}
+	// Mac bridge100, peer on a private VZ interface. Eight packets
+	// used 12288 bytes, then one byte from lo0 brought it to 13824.
+	loop := udpDatagram{older: true, overhead: 32, data: []byte{1}, headroom: udpRoomIPv4}
+	if fits, known := u.packetFits(m, loop); !known || !fits {
+		t.Fatal("incoming packets prevented a loopback send")
+	}
+	if u.least > 12288 || u.most < 12288 || u.least == u.most {
+		t.Fatalf("incoming charges %d..%d", u.least, u.most)
+	}
+	u.enqueuePacket(loop)
+	u.accountPackets(m)
+	if u.least > 13824 || u.most < 13824 {
+		t.Fatalf("mixed charges %d..%d", u.least, u.most)
+	}
+	for range 8 {
+		u.removePacket(m)
+	}
+	if cost, ok := m.udpQueueMemory(u); !ok || cost != 1536 {
+		t.Fatalf("remaining loopback packet: %d known=%t", cost, ok)
 	}
 }

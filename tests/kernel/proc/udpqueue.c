@@ -90,6 +90,23 @@ static void resize(int six) {
 	close(s);
 }
 
+// A failed append can still start flow tracking. Inspect the first
+// packet that fits after growing an undersized receive buffer.
+static void dropped(int six) {
+	int r, s;
+	makepair(six, &r, &s);
+	if (setint(r, SO_RCVBUF, 15)) exit(12);
+	printf("drop %d", six);
+	put(s, 0, 1);
+	state(r);
+	if (setint(r, SO_RCVBUF, 4096)) exit(13);
+	put(s, 0, 1);
+	state(r);
+	putchar('\n');
+	close(r);
+	close(s);
+}
+
 static void limits(int which) {
 	int r = socket(AF_INET, SOCK_DGRAM, 0);
 	int vals[] = {-1, 0, 1, 8388608, 8388609, 8388608, 256, 8388609};
@@ -122,5 +139,6 @@ int main(void) {
 		fill(six, 32768, 1, 512, 0);
 		fill(six, 262144, 1, 1025, 0);
 		resize(six);
+		dropped(six);
 	}
 }

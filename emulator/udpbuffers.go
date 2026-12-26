@@ -27,25 +27,7 @@ const (
 // loopback header is stripped (bsd/netinet6/ip6_input.c, udpbuf.c).
 // limit(unmeasured): UDP charges on mcache kernels use XNU's ordinary 2K and 4K clusters without allocation failure or jumbo clusters.
 // limit(diverge): Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf.
-func (l mbufLayout) udpDataCharge(d udpDatagram) (int, bool) {
-	n, older := len(d.data), d.older
-	var reserve int
-	switch d.headroom {
-	case udpRoomNone:
-	case udpRoomIPv4:
-		reserve = udpIPv4Header + loopHeader
-	case udpRoomIPv6:
-		reserve = udpIPv6Header + loopHeader
-	case udpRoomUnknown:
-		// Small packets fit even with the largest loopback reservation.
-		if n > l.mhlen-udpIPv6Header-loopHeader {
-			return 0, false
-		}
-	default:
-		// A non-loopback interface may need more space even for
-		// a short datagram. The previous reservation is unknown.
-		return 0, false
-	}
+func (l mbufLayout) udpData(n, reserve int, older, multicast bool) int {
 	size := n + reserve
 	capacity, charge := l.dataBuffer(size)
 	leading := reserve
@@ -55,7 +37,7 @@ func (l mbufLayout) udpDataCharge(d udpDatagram) (int, bool) {
 			leading = (l.mhlen - n) &^ 7
 		}
 	}
-	if d.multicast {
+	if multicast {
 		// ip_mloopback and ip6_mloopback copy the chain. The copy
 		// cannot prepend into the sender's headroom. For IPv4,
 		// m_pullup collects up to max_protohdr (tcp_init sets the
@@ -63,19 +45,61 @@ func (l mbufLayout) udpDataCharge(d udpDatagram) (int, bool) {
 		// their separate empty mbuf. See udpgroupbuf.c.
 		const protocolHeader = 40 + 20
 		if older && n > 0 && n+udpIPv4Header <= min(protocolHeader, l.mhlen) {
-			return l.size, true
+			return l.size
 		}
 		leading = 0
 	}
 	if !older && leading < udpIPv6Header+loopHeader && n+udpIPv6Header < clusterSize {
 		_, charge = l.dataBuffer(n + udpIPv6Header)
-		return charge, true
+		return charge
 	}
 	charge *= max(1, (size+capacity-1)/capacity)
 	if older && leading < udpIPv4Header || !older && leading < udpIPv6Header {
 		charge += l.size
 	}
-	return charge, true
+	return charge
+}
+
+// udp_output and udp6_output round the IP, UDP and interface headers
+// up to four bytes. ifnet_hdrlen is uint8_t and the BSD mbuf preamble
+// is zero (bsd/net/if.c). A 14-byte Ethernet header left 44 bytes for
+// the next send on the Mac, including when it went back to lo0.
+const maxUDPReserve = (udpIPv6Header + 255 + 3) &^ 3
+
+// A saved packet may predate the sender's reservation, or even the
+// distinction between unicast and a looped multicast copy. Keep the
+// range of possible charges. The exact answer often survives both gaps.
+func (l mbufLayout) udpDataBounds(d udpDatagram) (least, most int) {
+	n := len(d.data)
+	include := func(reserve int) {
+		cost := l.udpData(n, reserve, d.older, d.multicast)
+		if least == 0 || cost < least {
+			least = cost
+		}
+		most = max(most, cost)
+		if d.legacyCopy {
+			cost = l.udpData(n, reserve, d.older, true)
+			least, most = min(least, cost), max(most, cost)
+		}
+	}
+	switch d.headroom {
+	case udpRoomNone:
+		include(0)
+	case udpRoomIPv4:
+		include(udpIPv4Header + loopHeader)
+	case udpRoomIPv6:
+		include(udpIPv6Header + loopHeader)
+	case udpRoomUnknown:
+		include(0)
+		include(udpIPv4Header + loopHeader)
+		include(udpIPv6Header + loopHeader)
+	default:
+		include(0)
+		for r := udpIPv4Header; r <= maxUDPReserve; r += 4 {
+			include(r)
+		}
+	}
+	return least, most
 }
 
 // The overhead contains the source address and, when requested by the
@@ -91,31 +115,6 @@ func udpHiddenDestination(overhead int) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// sbconcat_mbufs adds the address separately. ip_savecontrol and
-// ip6_savecontrol pack the requested options and any hidden destination
-// into the same control mbuf while they fit in MLEN.
-func (l mbufLayout) udpCharge(d udpDatagram) (int, bool) {
-	if !l.known() || len(d.from) != 0 {
-		return 0, false
-	}
-	data, ok := l.udpDataCharge(d)
-	if !ok {
-		return 0, false
-	}
-	destination, ok := udpHiddenDestination(d.overhead)
-	if !ok {
-		return 0, false
-	}
-	control := len(d.stamp) + len(d.contStamp) + len(d.beside) + destination
-	if control > l.mlen {
-		return 0, false
-	}
-	if control != 0 {
-		data += l.size
-	}
-	return data + l.size, true
 }
 
 // A datagram's byte count includes addresses and saved control data.
@@ -156,19 +155,33 @@ func (q *udpQueue) removePacket(m *Machine) {
 	}
 }
 
-// A missing layout or route can leave the exact cost unknown. Each
-// packet uses at least an address and a data mbuf. Allow for control,
-// a separate header and a chain of either 2K or 4K clusters.
+// sbconcat_mbufs adds the address separately. ip_savecontrol and
+// ip6_savecontrol pack the requested options and any hidden destination
+// into the same control mbuf while they fit in MLEN.
 func (l mbufLayout) udpChargeBounds(d udpDatagram) (least, most int) {
-	if cost, ok := l.udpCharge(d); ok {
-		return cost, cost
+	if len(d.from) != 0 {
+		// A card frame or a reassembled host packet arrives without
+		// a local sender's reservation. Allow for the largest cluster
+		// (M16KCLBYTES) per 2K segment, plus header, address and control.
+		// limit(unmeasured): UDP ingress bounds use XNU m_allocpacket_internal for whole frames or reassembled host datagrams. Original fragments are unavailable.
+		const jumbo = 16 << 10
+		segments := (len(d.data) + maxUDPReserve + clusterSize - 1) / clusterSize
+		return 2 * bufferLeast, 3*bufferMost + segments*(jumbo+bufferMost)
 	}
-	reserve := udpIPv6Header + loopHeader
-	if d.headroom == udpRoomExternal || len(d.from) != 0 {
-		reserve = 0xffff // so_pktheadroom is uint16_t
+	destination, ok := udpHiddenDestination(d.overhead)
+	control := len(d.stamp) + len(d.contStamp) + len(d.beside) + destination
+	if !l.known() || !ok || control > l.mlen {
+		// At least an address and data. Leave room for a header,
+		// control and a chain of either 2K or 4K clusters.
+		clusters := (len(d.data) + maxUDPReserve + 4095) / 4096
+		return 2 * bufferLeast, 3*bufferMost + clusters*(4096+2*bufferMost)
 	}
-	clusters := (len(d.data) + reserve + 4095) / 4096
-	return 2 * bufferLeast, 3*bufferMost + clusters*(4096+2*bufferMost)
+	fixed := l.size
+	if control != 0 {
+		fixed += l.size
+	}
+	least, most = l.udpDataBounds(d)
+	return fixed + least, fixed + most
 }
 
 // A single packet need not fetch the kernelcache unless the caller

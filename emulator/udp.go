@@ -12,12 +12,13 @@ import (
 // udpDatagram is one that waits to be received: its bytes, the port it came from, and whether it
 // came by the older domain.
 type udpDatagram struct {
-	headroom  udpHeadroom // sender's reservation when sosend built this packet
-	multicast bool        // a copy from ip_mloopback or ip6_mloopback
-	data      []byte
-	port      uint16
-	older     bool
-	from      []byte // exact Darwin sockaddr for datagrams received from beyond the machine
+	headroom   udpHeadroom // sender's reservation when sosend built this packet
+	multicast  bool        // a copy from ip_mloopback or ip6_mloopback
+	legacyCopy bool        // the save did not distinguish the two delivery paths
+	data       []byte
+	port       uint16
+	older      bool
+	from       []byte // exact Darwin sockaddr for datagrams received from beyond the machine
 	// The address and ancillary data count toward sb_cc at arrival, even
 	// if the receiver changes options or disconnects before recvmsg.
 	overhead                 int
