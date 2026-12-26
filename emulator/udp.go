@@ -162,6 +162,10 @@ func (*udp) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 
 	}
 	var beside []byte
 	if h.beside != 0 {
+		// sendit copies the destination before the ancillary data.
+		if err := streamDestination(p, h.name, h.nameSize); err != 0 {
+			return err
+		}
 		// sockargs reserves space to expand int descriptors to pointers
 		// for every MT_CONTROL, including datagram socket options.
 		if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
@@ -823,20 +827,29 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return -eDESTADDRREQ
 	case len(data) > int(u.sends) || (!u.six || u.connected && u.farOlder) && len(data) > udpLongest:
 		return -eMSGSIZE
+	}
+	// udp6_send checks the name before choosing udp_output or
+	// udp6_output. The latter parses controls before checking the
+	// destination port or an existing connection (udpcontrol.c).
+	older := !u.six || u.farOlder
+	if u.six && addr != 0 {
+		if size != 28 {
+			return -eINVAL
+		}
+		b := p.read(addr, 28)
+		if b[1] != domainSix {
+			return -eAFNOSUPPORT
+		}
+		older = [12]byte(b[8:20]) == [12]byte{10: 0xff, 11: 0xff}
+	}
+	service, hops, errno := p.udpPacketOptions(s, older, beside)
+	if errno != 0 {
+		return errno
+	}
+	switch {
 	case addr != 0 && u.connected:
-		// udp6_send validates the destination before udp6_output
-		// checks for an existing peer. A mapped send uses udp_output.
-		if u.six {
-			if size != 28 {
-				return -eINVAL
-			}
-			b := p.read(addr, 28)
-			if b[1] != domainSix {
-				return -eAFNOSUPPORT
-			}
-			if b[2] == 0 && b[3] == 0 && [12]byte(b[8:20]) != [12]byte{10: 0xff, 11: 0xff} {
-				return -eADDRNOTAVAIL
-			}
+		if !older && be16(p.read(addr+2, 2)) == 0 {
+			return -eADDRNOTAVAIL
 		}
 		return -eISCONN
 	case u.connected && u.only && u.farOlder:
@@ -872,19 +885,12 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 			}
 		}
 	}
-	port, older := u.far, u.farOlder
+	port := u.far
 	to127Zero := u.connected && u.six && len(u.distant) == 28 && [4]byte(u.distant[20:24]) == [4]byte{127}
 	if addr != 0 {
-		var errno int64
 		if port, older, errno, to127Zero = p.udpTo(s, addr, size, "a send", false); errno != 0 {
 			return errno
 		}
-	}
-	// udp6_output parses options before in6_pcbsetport. They can
-	// fail the send even when no socket is listening.
-	service, hops, errno := p.udpPacketOptions(s, older, beside)
-	if errno != 0 {
-		return errno
 	}
 	if errno := p.udpPlaced(s); errno != 0 {
 		return errno
@@ -1012,23 +1018,25 @@ func (p *Process) udpPacketOptions(s *socket, older bool, control []byte) (servi
 	u := s.udpProto()
 	service, hops = u.service(), u.hops()
 	if older && u.six {
-		// IPV6_TCLASS is a sticky IPv6 packet option. In contrast,
-		// IPV6_UNICAST_HOPS also writes the IPv4 TTL, even for -1.
-		service = 0
-		if u.keptOpt(levelSix, 4) {
-			hops = uint32(byte(u.kept[[2]uint64{levelSix, 4}]))
-		}
+		// Mapped packets use the IPv4 TTL, even if a later
+		// IPV6_UNICAST_HOPS changed only the IPv6 hop count.
+		service, hops = 0, u.kept[[2]uint64{0, 4}]
+	}
+	// M_FIRST_CMSGHDR requires padding after the first header.
+	// M_NXT_CMSGHDR and is_cmsg_valid only require the next
+	// header and its value, even at an unaligned end.
+	if len(control) >= besideHeader && align(uint64(le.Uint32(control)), 4) > uint64(len(control)) {
+		return service, hops, 0
 	}
 	haveTOS := false
 	for len(control) >= besideHeader {
 		size := uint64(le.Uint32(control))
-		next := align(size, 4)
-		if size < besideHeader || next > uint64(len(control)) {
+		if size < besideHeader || size > uint64(len(control)) {
 			break
 		}
 		level, kind := le.Uint32(control[4:]), le.Uint32(control[8:])
 		value := control[besideHeader:size]
-		control = control[next:]
+		control = control[min(align(size, 4), uint64(len(control))):]
 		tos := level == 0 && kind == 3 || level == levelSix && kind == 36
 		hop := level == levelSix && (kind == optionIPv6OldHopLimit || kind == 47)
 		switch {
@@ -1639,10 +1647,15 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		if a[2] == optionIPv6OldHopLimit {
 			opt = 37
 		}
+		value := p.u32(a[3])
 		u.older = true
-		u.kept[[2]uint64{levelSix, opt}] = uint32(truth(p.u32(a[3]) != 0))
+		u.kept[[2]uint64{levelSix, opt}] = uint32(truth(value != 0))
 		return 0
 	case u.older && (a[2] == 61 || a[2] == 37):
+		// ip6_ctloutput copies in the int before checking RFC 2292.
+		if a[4] == 4 && !p.readableAll(a[3], 4) {
+			return -eFAULT
+		}
 		return -eINVAL
 	}
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
@@ -1936,12 +1949,20 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		return -eNOSYS
 	case (a[1] == levelSocket && (a[2] == optionNoWakeFromSleep || a[2] == optionNoAPNFallback || a[2] == optionStampContinuous) || a[1] == 0 && (a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 26 || a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1 (or option flag for SOL_SOCKET)
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
+	case a[1] == levelSix && a[2] == 4: // IPV6_UNICAST_HOPS
+		if value > 255 && value != 0xFFFFFFFF {
+			return -eINVAL
+		}
+		u.kept[[2]uint64{levelSix, 4}] = value
+		// ip6_ctloutput writes the low byte (including -1) to
+		// ip_ttl only when INP_IPV4 is set at this point.
+		if !u.only && (u.mapped || u.farOlder || u.far == 0 && (u.port == 0 || u.any)) {
+			u.kept[[2]uint64{0, 4}] = uint32(byte(value))
+		}
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value
-	case a[1] == levelSix && (a[2] == 4 || a[2] == 36) && u.six && value != 0xFFFFFFFF:
+	case a[1] == levelSix && a[2] == 36 && value != 0xFFFFFFFF:
 		return -eINVAL
-	case a[1] == levelSix && a[2] == 4 && u.six && value == 0xFFFFFFFF: // -1: whatever the machine's is, and said back as -1
-		u.kept[[2]uint64{a[1], a[2]}] = value
 	case a[1] == levelSix && a[2] == 36 && u.six && value == 0xFFFFFFFF: // and of the class, said back as 0
 		u.kept[[2]uint64{a[1], a[2]}] = 0
 	default:

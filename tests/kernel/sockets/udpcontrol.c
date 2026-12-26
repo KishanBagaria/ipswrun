@@ -27,6 +27,9 @@ static int get(int s, int option) {
 }
 
 static void formats(void) {
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	printf("v4 gets %d %d %d\n", get(s, IPV6_UNICAST_HOPS), get(s, oldInfo), get(s, oldHops));
+	close(s);
 	int options[] = {oldInfo, oldHops, recvInfo, recvHops, recvClass};
 	for (int i = 0; i < 2; i++) for (int v = 0; v <= 1; v++) {
 		int s = socket(AF_INET6, SOCK_DGRAM, 0);
@@ -36,6 +39,12 @@ static void formats(void) {
 		for (int j = 2; j < 5; j++) printf(" %d", set(s, IPPROTO_IPV6, options[j], 1));
 		printf(" get");
 		for (int j = 0; j < 5; j++) printf(" %d", get(s, options[j]));
+		if (i == 1 && v) {
+			for (int j = 2; j < 4; j++) for (int size = 3; size <= 5; size++) {
+				int r = setsockopt(s, IPPROTO_IPV6, options[j], (void *)1, size);
+				printf(" bad%d/%d=%d", options[j], size, r < 0 ? errno : 0);
+			}
+		}
 		puts("");
 		close(s);
 	}
@@ -121,8 +130,62 @@ static void run(int send6, int dest, int connected, int old, int hops, int *cont
 	close(s);
 }
 
+// udp6_send checks the address, then udp6_output checks controls,
+// the destination port and the connection. Observe binding on errors too.
+static void errors(void) {
+	int r = socket(AF_INET6, SOCK_DGRAM, 0);
+	struct sockaddr_in6 a = {sizeof a, AF_INET6};
+	a.sin6_addr = in6addr_loopback;
+	socklen_t size = sizeof a;
+	if (bind(r, (void *)&a, size) || getsockname(r, (void *)&a, &size)) exit(15);
+	int types[] = {trafficClass, hopLimit, 99};
+	enum { zero = 6, connected, connectedZero, wrongFamily, badName, longName, shortName };
+	const char *cases[] = {"13", "16+13", "14", "16+14", "15", "16+15", "port0", "peer",
+		"peer-port0", "family", "bad-name", "long-name", "short-name"};
+	for (int i = 0; i < 3; i++) for (int test = 0; test <= shortName; test++) {
+		int s = socket(AF_INET6, SOCK_DGRAM, 0);
+		struct sockaddr_in6 to = a, src;
+		if ((test == connected || test == connectedZero) && connect(s, (void *)&a, size)) exit(16);
+		if (test == zero || test == connectedZero) to.sin6_port = 0;
+		if (test == wrongFamily) to.sin6_family = AF_INET;
+		int n = test < zero ? 13 + test / 2 : test >= badName ? 11 : 16;
+		int prefix = test < zero && test % 2;
+		int c[] = {16, 41, trafficClass, 8, n, 41, types[i], 256};
+		struct iovec v = {"a", 1};
+		struct msghdr msg = {test == badName ? (void *)1 : (void *)&to,
+			test == longName ? 256 : test == shortName ? 1 : size, &v, 1, c + (prefix ? 0 : 4), n + prefix * 16, 0};
+		int err = sendmsg(s, &msg, 0) < 0 ? errno : 0;
+		if (getsockname(s, (void *)&src, &size)) exit(17);
+		printf("type %d %s error %d bound %d\n", types[i], cases[test], err, !!src.sin6_port);
+		close(s);
+	}
+	close(r);
+}
+
+static void mappedTTL(void) {
+	int r = socket(AF_INET, SOCK_DGRAM, 0);
+	struct sockaddr_in a = {sizeof a, AF_INET, 0, {htonl(INADDR_LOOPBACK)}};
+	socklen_t n = sizeof a;
+	if (bind(r, (void *)&a, n) || getsockname(r, (void *)&a, &n) || set(r, 0, IP_RECVTTL, 1)) exit(18);
+	struct sockaddr_in6 b = {sizeof b, AF_INET6, a.sin_port};
+	inet_pton(AF_INET6, "::ffff:127.0.0.1", &b.sin6_addr);
+	for (int prior = 0; prior <= 1; prior++) {
+		int s = socket(AF_INET6, SOCK_DGRAM, 0);
+		if ((prior && set(s, 41, IPV6_UNICAST_HOPS, 38)) || set(s, 41, IPV6_V6ONLY, 1)
+			|| set(s, 41, IPV6_UNICAST_HOPS, 51) || set(s, 41, IPV6_V6ONLY, 0)) exit(19);
+		printf("prior %d hops %d", prior, get(s, IPV6_UNICAST_HOPS));
+		if (sendto(s, "abc", 3, 0, (void *)&b, sizeof b) != 3) exit(20);
+		receive(r, 0);
+		puts("");
+		close(s);
+	}
+	close(r);
+}
+
 int main(void) {
 	formats();
+	errors();
+	mappedTTL();
 	int tos[] = {16, 0, IP_TOS, 124}, tc[] = {16, 41, trafficClass, 104}, unknown[] = {16, 41, 99, 0};
 	int *controls[] = {NULL, tos, tc, unknown};
 	for (int six = 0; six <= 1; six++) {
