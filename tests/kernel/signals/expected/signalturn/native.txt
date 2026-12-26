@@ -1,0 +1,4 @@
+pthread_kill: handler ran while the sender kept calling the kernel
+watched port: a dispatch worker received the message while the sender spun
+a syscall loop used more profiling time than virtual time
+virtual and profiling timers: computing thread first, sigwait if blocked

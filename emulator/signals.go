@@ -858,13 +858,7 @@ func (p *Process) sendSignal(s pendingSignal) {
 		}
 		return
 	}
-	var takers []*thread
-	for _, t := range p.threads {
-		if s.takes(t) {
-			takers = append(takers, t)
-		}
-	}
-	if handler == 0 && len(takers) > 0 {
+	if handler == 0 && takes {
 		p.endBySignal(int(s.sig))
 		return
 	}
@@ -886,27 +880,32 @@ func (p *Process) pend(s pendingSignal) {
 // nudge brings a thread that could take a signal that waits back from the call it waits in,
 // unless one that could is running anyway.
 func (p *Process) nudge(s pendingSignal) {
-	var takers []*thread
-	for _, t := range p.threads {
-		if s.takes(t) {
-			takers = append(takers, t)
-		}
-	}
-	if containsThread(takers, func(t *thread) bool { return t.canRun() }) {
+	if slices.ContainsFunc(p.threads, func(t *thread) bool { return t.canRun() && s.takes(t) }) {
 		p.kickForSignal(s)
-		return // taken when that thread next comes back from the kernel
-	}
-	for _, t := range takers {
-		if t.suspendCount == 0 && p.interrupt4(t, s.sig) {
+	} else {
+		woke := false
+		for _, t := range p.threads {
+			if t.suspendCount == 0 && s.takes(t) && p.interrupt4(t, s.sig) {
+				woke = true
+				break
+			}
+		}
+		if !woke {
 			return
 		}
+	}
+	// A sender that goes on computing could otherwise delay a handler
+	// on the only CPU. A signal the sender can take itself is delivered
+	// on the way back from this very call.
+	if m := p.m; !m.multiCore() && m.stepping && m.running != nil &&
+		(m.running != p || !s.takes(p.current)) {
+		m.running.yield = true
 	}
 }
 
 // interrupt4 brings a thread back from a call that a signal interrupts, to take the signal: the
 // call fails as interrupted, or is made again once the handler has run, if the handler says so
-// and the call is one that can be. False for a thread that waits in no such call: for a lock, a
-// Mach message or work, which it comes back from in its own time.
+// and the call is one that can be. A thread waiting for a lock or work stays asleep.
 func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	if t.state != waiting {
 		return false
@@ -945,11 +944,30 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	case waitMachSleep: // mach_wait_until returns KERN_ABORTED (14) on signal, as measured on macOS 27.2.1
 		again = false
 		t.answer = &result{x0: kernAborted}
-	case waitSemaphore:
-		if !t.sleeping { // a semaphore of Mach's, which is not a call a signal's handler is run from here
+	case waitPort, waitSend:
+		if cancel {
 			return false
 		}
+		// XNU's ipc_mqueue waits are abort-safe. The Mach library alone
+		// decides whether to retry, and retries just the receive after a
+		// successful send. SA_RESTART does not apply (machinterrupt.c).
 		again = false
+		if t.kind == waitSend {
+			p.returnSend(t.sending)
+			p.m.sendWaiters--
+			t.answer = &result{x0: sendInterrupted}
+		} else {
+			t.receiving = nil
+			t.answer = &result{x0: rcvInterrupted}
+		}
+	case waitSemaphore:
+		again = false
+		if !t.sleeping {
+			if cancel {
+				return false
+			}
+			t.answer = &result{x0: kernAborted} // sync_sema.c, measured on macOS 27.3.1
+		}
 	case waitSignal:
 		if cancel {
 			t.sigwait, t.sigwaitOut = 0, 0
@@ -998,15 +1016,6 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	}
 	t.wake()
 	return true
-}
-
-func containsThread(threads []*thread, f func(*thread) bool) bool {
-	for _, t := range threads {
-		if f(t) {
-			return true
-		}
-	}
-	return false
 }
 
 // takeSignals has the thread that is coming back from the kernel take the signals that wait

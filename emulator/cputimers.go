@@ -36,12 +36,11 @@ type cpuTimer struct {
 
 // cpuTimes is what a process has of them.
 type cpuTimes struct {
-	timers  [2]cpuTimer      // ITIMER_VIRTUAL and ITIMER_PROF
-	limit   time.Duration    // what is left before SIGXCPU, while limited
-	limited bool             // the limit still counts
-	seen    [3]time.Duration // what it had used when each of the three was last counted down: as itself for the first, in all for the others
-	looked  time.Time        // when its turn was last ended for it to be looked at
-	spun    int              // how many times on end it has run its instructions out
+	timers  [2]cpuTimer   // ITIMER_VIRTUAL and ITIMER_PROF
+	limit   time.Duration // what is left before SIGXCPU, while limited
+	limited bool          // the limit still counts
+	looked  time.Time     // when its turn was last ended for it to be looked at
+	spun    int           // how many times on end it has run its instructions out
 	// The stretch it is running was started to run so many instructions; and until when it
 	// goes on being run so after the last thing that asked for it is gone, since to change
 	// from one way to the other has the engine translate all its code again.
@@ -76,21 +75,22 @@ func (p *Process) counted() bool {
 // timed says whether the process has a timer or a limit of its own to be told of.
 func (p *Process) timed() bool {
 	c := &p.cpu
-	return c.timers[0].left > 0 || c.timers[1].left > 0 || c.limited || !p.itimer.due.IsZero()
+	return c.active() || !p.itimer.due.IsZero()
+}
+
+func (c *cpuTimes) active() bool {
+	return c.timers[0].left > 0 || c.timers[1].left > 0 || c.limited
 }
 
 // spins is how many times running its instructions out, with nothing asked of the kernel in
 // between, a thread is taken to compute and no more: its turn is then ended for another that
-// could use it. A program that starts, or does its work, asks the kernel things far oftener,
-// and keeps its turn until it waits, as it always has here: a turn ended sooner would have
-// what is slow here and quick on a Mac, a program's start above all, lose to a short sleep
-// of another's that it wins on a Mac.
+// could use it. A thread that calls into the kernel more often can still use up
+// its timesharing quantum (turn).
 const spins = 25
 
-// turn is how long a thread that never waits keeps the engine while another could use it,
-// whatever it asks the kernel meanwhile: a shell's loop asks something every time round. It
-// is long, for the same reason: a second is more than a program takes to start here.
-const turn = time.Second
+// A thread in a tight system call loop still uses up a timesharing quantum.
+// See threadrr.c for the measured standard quantum.
+const turn = standardQuantumMS * time.Millisecond
 
 // turnUp says whether the thread that runs in p has had its turn, another wanting one.
 func (p *Process) turnUp() bool {
@@ -101,8 +101,7 @@ func (p *Process) turnUp() bool {
 // wanted says whether anyone else could use the turn of the thread that runs in p: another
 // thread, of any process, that can run, or that waits for a time to come; a kqueue with work,
 // events or a timer to bring a thread for; or another process with a timer of the clock's
-// time. One that waits for good has nothing to gain by it. Not seen: a message sent to a
-// port a kqueue watches, by a thread that then computes.
+// time. One that waits for good has nothing to gain by it.
 func (m *Machine) wanted(p *Process) bool {
 	for _, q := range m.procs {
 		if q.exited || q.stopped {
@@ -117,6 +116,13 @@ func (m *Machine) wanted(p *Process) bool {
 		for _, k := range q.kqueues {
 			if k.request != nil || len(k.ready) > 0 || len(k.timers) > 0 {
 				return true
+			}
+			// A Mach message can be the only thing that would start a
+			// worker. Don't consume a port set's preposts in this check.
+			for key, w := range k.ports {
+				if w.flags&evDisable == 0 && q.owned(uint32(key.ident)).hasMessage() {
+					return true
+				}
 			}
 			for key, w := range k.kqs {
 				if w.flags&evDisable != 0 {
@@ -150,56 +156,91 @@ func (m *Machine) wanted(p *Process) bool {
 	return false
 }
 
-// cpuUsed is what the process has used up to now, as itself and in all.
-func (p *Process) cpuUsed() [2]time.Duration {
-	u := p.usage
-	if p.m.multiCore() {
-		p.inFlight(&u)
-	} else {
-		u.enter(p.m.clock, u.kernel) // up to now, if it is the one running
-	}
-	return [2]time.Duration{u.user, u.user + u.system}
+// Each thread keeps a separate starting point for each process timer.
+// XNU task_vtimer_set resets all threads together, even on a periodic
+// reload. task_vtimer_update debits just the thread returning to user mode.
+func (t *thread) timerTicks() [3]uint64 {
+	total := durationTicks(t.user + t.system)
+	return [3]uint64{durationTicks(t.user), total, total}
 }
 
-// cpuLook counts down by what the process has used since it was last looked at, in whole
-// millionths of a second, and sends the signals that are due. It is done when the process's
-// turn ends, as the kernel does it when a thread comes back from an interruption: what
-// getitimer says is what was left then.
+func (p *Process) resetTimer(which int) {
+	p.charge()
+	for _, t := range p.threads {
+		t.timerSeen[which] = t.timerTicks()[which]
+	}
+}
+
+// XNU takes the microsecond part of the elapsed Mach time. Only ITIMER_PROF
+// keeps a sub-microsecond interval for the next update. A tight syscall loop
+// on a Mac barely advances ITIMER_VIRTUAL despite appreciable user time.
+func (t *thread) timerDelta(which int, now uint64) time.Duration {
+	us := uint32(now-t.timerSeen[which]) / ticksPerUS % 1_000_000
+	if us != 0 || which != 1 {
+		t.timerSeen[which] = now
+	}
+	return time.Duration(us) * time.Microsecond
+}
+
+// cpuLook runs on the way back from a trap or a preemption (XNU bsd_ast).
+// getitimer itself reads the amount left at the previous update.
 func (p *Process) cpuLook() {
 	c := &p.cpu
-	used := p.cpuUsed()
-	spent := func(i int) time.Duration {
-		d := (used[min(i, 1)] - c.seen[i]).Truncate(time.Microsecond)
-		c.seen[i] += d
-		return d
+	if !c.active() {
+		return
 	}
+	thread := p.current
+	if p.m.multiCore() {
+		p.account(thread, thread.inKernel)
+	} else {
+		p.charge()
+	}
+	used := thread.timerTicks()
 	for i, sig := range []uint64{sigVTAlrm, sigProf} {
-		t, d := &c.timers[i], spent(i)
-		switch {
-		case t.left == 0:
-		case t.left > d:
+		t := &c.timers[i]
+		if t.left == 0 {
+			continue
+		}
+		d := thread.timerDelta(i, used[i])
+		if t.left > d {
 			t.left -= d
-		default:
-			over := d - t.left
-			t.left = t.interval
-			if t.interval >= time.Second { // only then is what it ran past taken from the next, as the source has it
-				t.left -= min(over, t.interval-time.Microsecond)
-			}
-			p.sendSignal(pendingSignal{sig: sig, status: int32(sig)})
+			continue
 		}
+		over := d - t.left
+		t.left = t.interval
+		if t.interval >= time.Second { // itimerdecr only carries over in this case
+			t.left -= over
+		}
+		if t.left != 0 {
+			p.resetTimer(i)
+		}
+		p.cpuSignal(sig)
 	}
-	if d := spent(2); c.limited {
-		if c.limit -= d; c.limit <= 0 {
+	if c.limited {
+		c.limit -= thread.timerDelta(2, used[2])
+		if c.limit <= 0 {
 			c.limit, c.limited = 0, false
-			p.sendSignal(pendingSignal{sig: sigXCPU, status: sigXCPU})
+			p.cpuSignal(sigXCPU)
 		}
 	}
+}
+
+// bsd_ast uses psignal_try_thread: try the thread whose time ran out
+// first, then any willing thread. It remains a process signal for kqueue.
+func (p *Process) cpuSignal(sig uint64) {
+	s := pendingSignal{sig: sig, status: int32(sig)}
+	if t := p.current; s.takes(t) || t.state == waiting && t.kind == waitSignal && t.sigwait>>(sig-1)&1 != 0 {
+		s.to = t
+	}
+	p.sendSignal(s)
 }
 
 // setCPUTimer is setitimer of one of the two: it counts from now, and is not counted down
 // for being set.
 func (p *Process) setCPUTimer(which int, value, interval time.Duration) {
-	p.cpu.seen[which] = p.cpuUsed()[which]
+	if value > 0 {
+		p.resetTimer(which)
+	}
 	p.cpu.timers[which] = cpuTimer{value, interval}
 }
 
@@ -211,8 +252,8 @@ func (p *Process) limitCPU(soft uint64) {
 	if soft == rlimInfinity {
 		return
 	}
-	used := p.cpuUsed()[1]
-	c.seen[2] = used
+	p.resetTimer(2)
+	used := p.charged[0] + p.charged[1]
 	left := time.Duration(min(soft, 1<<31-1))*time.Second - used
 	if left > 0 {
 		c.limit, c.limited = left, true
@@ -232,7 +273,6 @@ func (p *Process) cpuCopied(child *Process) {
 // cpuBecomes is what a program the process becomes has: its timers, as measured, and all of
 // the limit again, from the source.
 func (p *Process) cpuBecomes(next *Process) {
-	used := next.cpuUsed()
-	next.cpu.timers, next.cpu.seen = p.cpu.timers, [3]time.Duration{used[0], used[1], used[1]}
+	next.cpu.timers = p.cpu.timers
 	p.cpuCopied(next)
 }

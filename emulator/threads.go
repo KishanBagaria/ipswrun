@@ -70,6 +70,7 @@ type thread struct {
 	// What it has had of the CPU, as the user and in the kernel: its part of the process's usage.
 	user, system time.Duration
 	load         threadLoad
+	timerSeen    [3]uint64         // saved Mach ticks for ITIMER_VIRTUAL, ITIMER_PROF and RLIMIT_CPU
 	since        time.Time         // multi-core: when this thread entered user/kernel execution; zero when not running
 	inKernel     bool              // multi-core: whether this thread is currently in kernel (syscall/trap/fault)
 	dit          uint64            // PSTATE.DIT (ARMv8.4 data-independent timing), per-thread architectural state
@@ -439,9 +440,6 @@ func (p *Process) charge() {
 func (p *Process) switchTo(t *thread) {
 	p.stir()
 	run := func() {
-		if p.m.turnOf != t {
-			p.m.turnOf, p.m.turnSince = t, p.m.clock.now()
-		}
 		p.charge()
 		if cur := p.current; t != cur || t.relaunched {
 			if t != cur && cur.state != dead && !cur.relaunched {
@@ -754,7 +752,6 @@ func (p *Process) contended() bool {
 	return false
 }
 
-// sysSigsuspend waits for a signal. None is ever sent, so the thread is never heard from again.
 // sysSigsuspend is sigsuspend(mask): the thread blocks those signals and no others, and waits
 // for one it does not block to have its handler run, or to end the process. sysSigwait waits
 // for one of a set of signals to be sent, with no handler run, which nothing here ends.

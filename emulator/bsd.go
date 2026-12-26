@@ -401,7 +401,7 @@ func (p *Process) bsd(n int64) {
 			args[i] = uint64(uint32(args[i]))
 		}
 	}
-	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again
+	p.current.arg0, p.current.sleeping = first, base == "__semwait_signal" // what was in the first register, for a call that is made again
 	t := p.current
 	point := cancellationPoint(name, args[0])
 	// __pthread_testcancel(0) only interrupts an actual wait. In

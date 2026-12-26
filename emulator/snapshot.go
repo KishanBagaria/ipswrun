@@ -781,6 +781,7 @@ type snapThread struct {
 	ThreadNum    int
 	User, System time.Duration
 	Load         threadLoad
+	TimerSeen    [3]uint64
 	DIT          uint64
 	Port         uint32
 	Name         string
@@ -1140,14 +1141,14 @@ type snapIdentity struct {
 }
 
 type snapCPUTimes struct {
-	Timers   [2]snapCPUTimer
-	Limit    time.Duration
-	Limited  bool
-	Seen     [3]time.Duration
-	LookedNs int64
-	Spun     int
-	Counting bool
-	UntilNs  int64
+	Timers    [2]snapCPUTimer
+	Limit     time.Duration
+	Limited   bool
+	PerThread bool
+	LookedNs  int64
+	Spun      int
+	Counting  bool
+	UntilNs   int64
 }
 
 type snapMappedFile struct {
@@ -3437,7 +3438,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 				{Left: int64(p.cpu.timers[0].left), Interval: int64(p.cpu.timers[0].interval)},
 				{Left: int64(p.cpu.timers[1].left), Interval: int64(p.cpu.timers[1].interval)},
 			},
-			Limit: p.cpu.limit, Limited: p.cpu.limited, Seen: p.cpu.seen,
+			Limit: p.cpu.limit, Limited: p.cpu.limited, PerThread: true,
 			LookedNs: e.relTime(p.cpu.looked), Spun: p.cpu.spun, Counting: p.cpu.counting, UntilNs: e.relTime(p.cpu.until),
 		},
 		Sugid:     p.sugid,
@@ -3673,6 +3674,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			User:         th.user,
 			System:       th.system,
 			Load:         th.load,
+			TimerSeen:    th.timerSeen,
 			DIT:          th.dit,
 			Port:         th.port,
 			Name:         th.name,
@@ -6728,7 +6730,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			{left: time.Duration(ps.CPU.Timers[0].Left), interval: time.Duration(ps.CPU.Timers[0].Interval)},
 			{left: time.Duration(ps.CPU.Timers[1].Left), interval: time.Duration(ps.CPU.Timers[1].Interval)},
 		},
-		limit: ps.CPU.Limit, limited: ps.CPU.Limited, seen: ps.CPU.Seen,
+		limit: ps.CPU.Limit, limited: ps.CPU.Limited,
 		looked: d.absTime(ps.CPU.LookedNs), spun: ps.CPU.Spun, counting: ps.CPU.Counting, until: d.absTime(ps.CPU.UntilNs),
 	}
 	p.sugid = ps.Sugid
@@ -6900,6 +6902,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	for _, ts := range ps.Threads {
 		th := d.threads[ts.ID]
 		th.user, th.system, th.dit, th.load = ts.User, ts.System, ts.DIT, ts.Load
+		th.timerSeen = ts.TimerSeen
+		if !ps.CPU.PerThread { // old snapshots already debited the combined process time
+			th.timerSeen = th.timerTicks()
+		}
 		th.port, th.name = ts.Port, ts.Name
 		if ts.Taken != nil {
 			th.taken = &takenPlace{uid: ts.Taken.UID, gid: ts.Taken.GID, groups: slices.Clone(ts.Taken.Groups)}

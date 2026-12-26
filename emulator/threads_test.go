@@ -374,6 +374,9 @@ func TestMachPortSetWakeAndDisable(t *testing.T) {
 		c := kevent{ident: uint64(member.name), filter: filterMachport, flags: evAdd | evEnable, udata: 0x55}
 		p.changeMachport(kq, c)
 		enqueue(member, moveSend<<8, 43, nil, 0)
+		if !p.m.wanted(p) || len(kq.ready) != 0 {
+			t.Fatal("queued message must invite a worker without delivering its event")
+		}
 		p.watched(kq)
 		if len(kq.ready) != 1 {
 			t.Fatalf("expected 1 ready machport event, got %d", len(kq.ready))
@@ -381,6 +384,9 @@ func TestMachPortSetWakeAndDisable(t *testing.T) {
 		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evDisable, udata: 0x55})
 		if len(kq.ready) != 0 {
 			t.Errorf("EV_DISABLE left %d stale ready machport events", len(kq.ready))
+		}
+		if p.m.wanted(p) {
+			t.Fatal("disabled port watch should not end the sender's turn")
 		}
 		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evEnable, udata: 0x55})
 		p.watched(kq)
@@ -390,6 +396,19 @@ func TestMachPortSetWakeAndDisable(t *testing.T) {
 		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evDelete, udata: 0x55})
 		if len(kq.ready) != 0 {
 			t.Errorf("EV_DELETE left %d stale ready machport events", len(kq.ready))
+		}
+
+		// Polling for a worker must leave even the empty preposts in place.
+		c.ident = uint64(set.name)
+		p.changeMachport(kq, c)
+		empty := p.newReceive()
+		set.line = []*port{empty, member}
+		if !p.m.wanted(p) || !slices.Equal(set.line, []*port{empty, member}) {
+			t.Fatal("missed work or reordered the set while checking for it")
+		}
+		member.queue = nil
+		if p.m.wanted(p) {
+			t.Fatal("stale preposts invited a worker")
 		}
 	})
 }

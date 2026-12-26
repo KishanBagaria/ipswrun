@@ -150,3 +150,48 @@ func TestProcessorTimeInFlight(t *testing.T) {
 		t.Fatalf("per-CPU split after task sample: %+v", totals)
 	}
 }
+
+func TestCPUTimerAccounting(t *testing.T) {
+	const us = time.Microsecond
+	m := &Machine{clock: &clock{stopped: time.Unix(100, 0)}}
+	a, b := &thread{user: 50 * us}, &thread{system: 10 * us}
+	p := &Process{m: m, current: a, threads: []*thread{a, b}}
+	p.sigactions[sigProf] = sigAction{handler: codeAddr}
+	p.sigactions[sigVTAlrm] = sigAction{handler: codeAddr}
+	p.setCPUTimer(0, 12*us, 0)
+	p.setCPUTimer(1, 10*us, 20*us)
+
+	// A busy second thread is charged on its own return. Its system
+	// time goes to the profiling timer only.
+	a.user += 4 * us
+	b.system += 8 * us
+	p.cpuLook()
+	if p.cpu.timers[0].left != 8*us || p.cpu.timers[1].left != 6*us || len(p.pending) != 0 {
+		t.Fatalf("charged time from a different thread: %+v", p.cpu.timers)
+	}
+	p.current = b
+	p.cpuLook()
+	if p.cpu.timers[0].left != 8*us || p.cpu.timers[1].left != 20*us ||
+		len(p.pending) != 1 || p.pending[0].sig != sigProf || p.pending[0].to != b {
+		t.Fatalf("wrong timer or computing thread: %+v %+v", p.cpu.timers, p.pending)
+	}
+	p.current = a
+	a.user += 8 * us
+	p.cpuLook()
+	if p.cpu.timers[0].left != 0 || p.cpu.timers[1].left != 12*us ||
+		len(p.pending) != 2 || p.pending[1].sig != sigVTAlrm || p.pending[1].to != a {
+		t.Fatalf("timers after reload: %+v %+v", p.cpu.timers, p.pending)
+	}
+}
+
+func TestCPUTimerFractions(t *testing.T) {
+	var th thread
+	for i := range th.timerSeen {
+		if d := th.timerDelta(i, ticksPerUS/2); d != 0 {
+			t.Fatalf("timer %d charged half a microsecond", i)
+		}
+		if d := th.timerDelta(i, ticksPerUS); (d == time.Microsecond) != (i == 1) {
+			t.Fatalf("timer %d charged %s over two half-microsecond calls", i, d)
+		}
+	}
+}

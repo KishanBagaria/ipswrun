@@ -1,0 +1,5 @@
+send retried, restart 0: 2 send refs
+send retried, restart 1: 2 send refs
+send interrupted, restart 0: 2 send refs
+send interrupted, restart 1: 2 send refs
+handler before wake, receive retried or interrupted, single request, semaphore aborted

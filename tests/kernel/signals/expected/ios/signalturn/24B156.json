@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "pthread_kill: handler ran while the sender kept calling the kernel\nwatched port: a dispatch worker received the message while the sender spun\na syscall loop used more profiling time than virtual time\nvirtual and profiling timers: computing thread first, sigwait if blocked\n",
+  "version": "27.2.1"
+}

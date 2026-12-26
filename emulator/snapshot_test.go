@@ -228,6 +228,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				p.childrenUsed = used{signals: 3, waits: 2, involuntary: 11}
 				p.childUsage = childUsage{User: 300, System: 40, Pageins: 2, Elapsed: 900}
 				p.current.load = threadLoad{Stamp: m.clock.ticks() / schedTick, Pending: 100, Usage: 11_000}
+				p.current.timerSeen = [3]uint64{10, 22, 23}
 				m.overrides = launchOverrides{System: map[string]bool{"job": true}, User: map[string]bool{"job": false}}
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
@@ -571,7 +572,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if len(m2.processors) != 1 || m2.processors[0].used.User != 11*time.Millisecond ||
 						m2.processors[0].used.System != 24*time.Millisecond || m2.loadCache != m.loadCache ||
 						p2.usage.events.Switches != 7 || p2.usage.events.Signals != 2 || p2.childrenUsed != p.childrenUsed ||
-						p2.childUsage != p.childUsage || p2.current.load != p.current.load {
+						p2.childUsage != p.childUsage || p2.current.load != p.current.load || p2.current.timerSeen != p.current.timerSeen {
 						vErr = fmt.Errorf("%s lost CPU, signal or child accounts", name)
 						return
 					}

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "send retried, restart 0: 2 send refs\nsend retried, restart 1: 2 send refs\nsend interrupted, restart 0: 2 send refs\nsend interrupted, restart 1: 2 send refs\nhandler before wake, receive retried or interrupted, single request, semaphore aborted\n",
+  "version": "27.2.1"
+}

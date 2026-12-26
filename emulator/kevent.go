@@ -821,7 +821,9 @@ func (p *Process) signalled(number uint64) bool {
 // serve starts work queue threads for the kqueues that have something for one, and reports when
 // the next timer is due (zero: none is armed).
 func (p *Process) serve(now time.Time) (next time.Time) {
-	p.cpuLook()
+	if !p.m.multiCore() {
+		p.cpuLook() // a computing thread may not have made a call
+	}
 	p.servePending()
 	// A process nothing has touched since it was last served (see stir) has the queues and the
 	// timers it had then, so they are not looked for again; and of its queues only those are

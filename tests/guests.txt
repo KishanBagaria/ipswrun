@@ -411,6 +411,8 @@ sysvshm	tests/kernel/memory	macos
 sysvsem	tests/kernel/memory	macos
 cputimers	tests/kernel/signals	macos,ios
 sigwaits	tests/kernel/signals	macos,ios
+machinterrupt	tests/kernel/signals	macos,ios
+signalturn	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
 madvzero	tests/kernel/memory	macos,ios
 vmfidelity	tests/kernel/memory	macos

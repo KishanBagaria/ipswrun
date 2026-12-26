@@ -1312,6 +1312,7 @@ func (m *Machine) schedule() bool {
 			p.switchTo(p.current)
 			return true
 		}
+		m.turnOf = nil    // a new quantum even if the same thread wakes first
 		var main *Process // the run's program, after what was left to be done (an execve of it makes another)
 		if !m.warming && len(m.procs) > 0 {
 			main = m.procs[0]

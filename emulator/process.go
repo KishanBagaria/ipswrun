@@ -2100,6 +2100,9 @@ func (p *Process) step() bool {
 	limit, settling := p.m.runLimit(), !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
+	if p.m.turnOf != p.current {
+		p.m.turnOf, p.m.turnSince = p.current, p.usage.since
+	}
 	p.m.dispatchCPU(0, p, p.current, p.usage.since)
 	p.m.stepping = true
 	// A process with a timer or a limit of its own to be told of is run so many instructions
@@ -2150,7 +2153,6 @@ func (p *Process) step() bool {
 		p.current.pc = pc
 		if p.cpu.spun++; p.timed() || p.cpu.spun >= spins || p.turnUp() {
 			p.yield, p.cpu.looked, p.cpu.spun = true, p.m.clock.now(), 0
-			p.m.turnOf = nil
 		}
 		return true
 	}
@@ -2229,6 +2231,9 @@ func (p *Process) interrupt(number uint32) {
 	default:
 		p.bsd(n)
 	}
+	if !p.exited && !p.m.multiCore() {
+		p.cpuLook()
+	}
 	if !p.exited && !p.reschedule() {
 		p.takeSignals()
 	}
@@ -2241,7 +2246,7 @@ func (p *Process) interrupt(number uint32) {
 		if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
 			p.yield, p.cpu.looked = true, now
 		} else if counted && p.cpu.counting && p.turnUp() {
-			p.yield, p.m.turnOf = true, nil
+			p.yield = true
 		}
 		if due := p.m.nextDue; !due.IsZero() && due != p.m.dueTold && !p.yield && !p.m.clock.now().Before(due) {
 			p.yield, p.m.dueTold = true, due

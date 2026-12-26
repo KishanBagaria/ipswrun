@@ -53,6 +53,44 @@ func TestFullQueueSendTimeout(t *testing.T) {
 	})
 }
 
+func TestMachMessageInterrupted(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, reply := p.newReceive(), p.newReceive()
+		q.zeroLimit = true
+		name := p.sendRight(q)
+		call := message{msg: dataAddr, sendSize: 24, inline: true, bits: moveSend, remote: name, id: 12,
+			option: machSendMsg | machRcvMsg, rcvName: reply.name, rcvMsg: dataAddr + 128, rcvSize: 128}
+		p.write(call.msg, header(moveSend, 24, 0, 12))
+		th := p.current
+		p.sigactions[sigAlarm].flags = saRestart
+		if r := p.doMsg(call); r != 0 || th.kind != waitSend || p.m.sendWaiters != 1 {
+			t.Fatal("send did not block")
+		}
+		if p.interrupt4(th, 0) || !p.interrupt4(th, sigAlarm) || th.state != runnable ||
+			th.answer == nil || th.answer.x0 != sendInterrupted || th.answer.carry {
+			t.Fatal("send must ignore cancellation and return MACH_SEND_INTERRUPTED on signal")
+		}
+		if p.m.sendWaiters != 0 || th.sending != nil || p.names[name].sends != 1 ||
+			p.u32(call.msg+8) != name || len(q.queue) != 0 {
+			t.Fatal("interruption lost a moved right, queued the message or left a blocked sender")
+		}
+		q.zeroLimit = false
+		th.answer = nil
+		if r := p.doMsg(call); r != 0 || th.kind != waitPort || len(q.queue) != 1 {
+			t.Fatal("second try did not reach the receive")
+		}
+		if p.interrupt4(th, 0) || !p.interrupt4(th, sigAlarm) || th.state != runnable ||
+			th.answer == nil || th.answer.x0 != rcvInterrupted || th.answer.carry || th.receiving != nil {
+			t.Fatal("receive must ignore cancellation and return MACH_RCV_INTERRUPTED on signal")
+		}
+		post(reply, machMessage{data: header(0, 24, 0, 77)})
+		if len(q.queue) != 1 || len(reply.queue) != 1 || th.answer.x0 != rcvInterrupted {
+			t.Fatal("late reply consumed or completed send undone")
+		}
+	})
+}
+
 func TestMachSendTimeoutPseudoCopyout(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {

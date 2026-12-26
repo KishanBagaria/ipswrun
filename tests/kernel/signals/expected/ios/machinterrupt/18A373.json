@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "send retried, restart 0: 1 send refs\nsend retried, restart 1: 1 send refs\nsend interrupted, restart 0: 2 send refs\nsend interrupted, restart 1: 2 send refs\nhandler before wake, receive retried or interrupted, single request, semaphore aborted\n",
+  "version": "14.0"
+}

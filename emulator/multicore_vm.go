@@ -743,6 +743,9 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		}
 
 		_, dispErr := e.dispatchExit(c, ctx, cap, 0)
+		if dispErr == nil && !p.exited {
+			p.cpuLook()
+		}
 		m.stepping = false
 		t.pc = ctx.st.pc
 
@@ -793,13 +796,6 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 
 		if t.canRun() && !p.stopped && !takeSignals() {
 			return
-		}
-		if p.timed() && m.clock.now().Sub(p.cpu.looked) >= look {
-			p.cpuLook()
-			p.cpu.looked = m.clock.now()
-			if !p.exited && t.canRun() && !takeSignals() {
-				return
-			}
 		}
 
 		if !t.canRun() || p.stopped || p.inKextRPC || p.yield || m.mcMaintNeeded {

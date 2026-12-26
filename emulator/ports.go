@@ -190,6 +190,14 @@ func (p *Process) readable(q *port) *port {
 	return q.next(false)
 }
 
+// Checking for scheduler work must not change the order of a port set.
+// Even next(false) removes empty members from the head of its line.
+func (q *port) hasMessage() bool {
+	return q != nil && (len(q.queue) != 0 || slices.ContainsFunc(q.line, func(member *port) bool {
+		return len(member.queue) != 0
+	}))
+}
+
 // next is the port a receive from q gets its message from: q itself, or of a set the first member
 // in its line that has one. A set keeps its members in a line, as the kernel does (a wait queue
 // set's preposts, osfmk/kern/waitq.c): a port joins the back when a message is left waiting in it

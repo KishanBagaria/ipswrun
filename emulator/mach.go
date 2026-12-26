@@ -41,8 +41,10 @@ const (
 	kernTerminated        = 37
 	kernNotSupported      = 46
 	sendInvalidDest       = 0x10000003
+	sendInterrupted       = 0x10000007
 	sendTooSmall          = 0x10000008
 	rcvTimedOut           = 0x10004003
+	rcvInterrupted        = 0x10004005
 	bootstrapPort         = 0x707
 )
 
@@ -75,6 +77,7 @@ func init() {
 func (p *Process) machTrap(n int64) {
 	defer p.timeCall("mach", n, machNames)()
 	p.usage.events.Mach++
+	p.current.sleeping = false // distinguish a Mach semaphore wait from __semwait_signal
 	name, ok := machNames[n]
 	if !ok {
 		name = strconv.FormatInt(n, 10)
