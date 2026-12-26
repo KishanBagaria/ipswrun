@@ -30,6 +30,7 @@ type sharedMemory struct {
 	// mmap tracks references by object offset. False means resident but
 	// no longer referenced after fsync. Nil is an untracked VM object.
 	references map[uint64]bool
+	file       *mappedFile // external object, including aliases made by Mach
 	owner      *memoryOwner
 	vmID       uint32
 	data       []byte // a whole number of pages
@@ -91,9 +92,22 @@ func (s *sharedMemory) retain() *sharedMemory {
 }
 
 // release ends one reference, and with the last gives the memory back to the host.
-func (s *sharedMemory) release() {
-	if s.refs--; s.refs <= 0 {
+func (s *sharedMemory) release() { s.releaseBy(nil) }
+
+// XNU vm_object_deallocate notifies the pager when only its named
+// reference remains. The last user can be a Mach memory entry port or
+// a kernel mapping, as well as a region in a process's address space.
+func (s *sharedMemory) releaseBy(p *Process) {
+	s.refs--
+	if s.refs <= 0 {
 		s.free()
+	} else if mf := s.file; mf != nil && s.refs == 1 {
+		if p == nil {
+			p = mf.machine.running
+		}
+		mf.unmapper = p
+		// A fixed mapping can take a new reference in this same call.
+		mf.machine.settleLater()
 	}
 }
 
@@ -112,7 +126,7 @@ func (s *sharedMemory) free() {
 		syscall.Munmap(s.data)
 	}
 	s.data = nil
-	s.references, s.reusable = nil, nil
+	s.references, s.reusable, s.file = nil, nil, nil
 }
 
 // window reports whether whole pages from off, length long, are all within the memory.

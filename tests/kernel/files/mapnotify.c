@@ -1,6 +1,7 @@
 // Guest only. Watch just FSE_CONTENT_MODIFIED in this guest. The native
 // comparison uses an FSEventStream restricted to the test directory.
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,7 +64,7 @@ static int modified(int fd, const char *path) {
 	check(0);
 }
 
-enum action { reader, private, writable, dirty, rename_file, unlink_file, replace };
+enum action { reader, private, writable, dirty, rename_file, unlink_file, replace, memory_entry };
 
 static void run(const char *name, enum action action, int late) {
 	char path[] = "/tmp/mapnotify.XXXXXX", moved[64];
@@ -83,6 +84,12 @@ static void run(const char *name, enum action action, int late) {
 	check(!close(fd) && !close(ro));
 	if (late)
 		w = watch();
+	mach_port_t entry = MACH_PORT_NULL;
+	if (action == memory_entry) {
+		memory_object_size_t size = page;
+		check(!mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)p,
+		                                 VM_PROT_READ | VM_PROT_WRITE, &entry, 0));
+	}
 	if (action == dirty || action == private) {
 		*p = 1;
 		check(!msync(p, page, MS_SYNC));
@@ -104,7 +111,12 @@ static void run(const char *name, enum action action, int late) {
 		printf(" replace=%d", modified(w, at));
 	}
 	check(!munmap(other, page));
-	printf(" last=%d\n", modified(w, at));
+	printf(" last=%d", modified(w, at));
+	if (action == memory_entry) {
+		check(!mach_port_deallocate(mach_task_self(), entry));
+		printf(" release=%d", modified(w, at));
+	}
+	putchar('\n');
 	close(w);
 	if (action != unlink_file)
 		check(!unlink(at));
@@ -120,4 +132,5 @@ int main(int argc, char **argv) {
 	run("renamed", rename_file, 1);
 	run("unlinked", unlink_file, 1);
 	run("fixed", replace, 1);
+	run("memory entry", memory_entry, 0);
 }

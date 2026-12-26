@@ -26,6 +26,7 @@ import (
 // reservation backs the file and grows dynamically when the file expands past it.
 
 type mappedFile struct {
+	machine      *Machine
 	shared       *sharedMemory
 	host         int // a descriptor of the file, the machine's own
 	mtime, ctime int64
@@ -106,7 +107,8 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 		return nil, -eNOMEM
 	}
 	s.references = make(map[uint64]bool)
-	mf := &mappedFile{shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
+	mf := &mappedFile{machine: p.m, shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
+	s.file = mf
 	mf.load(0, wholeFile)
 	if p.m.mappedFiles == nil {
 		p.m.mappedFiles = map[hostFile]*mappedFile{}
@@ -385,10 +387,8 @@ func (mf *mappedFile) valid() uint64 { return align(uint64(len(mf.shadow)), page
 
 // mappedOwner is the mapped file a shared memory is, if it is one's.
 func (m *Machine) mappedOwner(s *sharedMemory) *mappedFile {
-	for _, mf := range m.mappedFiles {
-		if mf.shared == s {
-			return mf
-		}
+	if s != nil && s.file != nil && s.file.machine == m {
+		return s.file
 	}
 	return nil
 }
@@ -519,19 +519,6 @@ func (m *Machine) afterWriteHere(mf *mappedFile, host int, n int) {
 
 // wholeFile is the end of a range that is all of a file.
 const wholeFile = math.MaxInt64
-
-// releaseRegion gives back a mapping after all the engine's translations
-// have gone. Leave the file itself until the call that unmapped it ends:
-// an overlapping fixed mapping can still take another reference.
-func (p *Process) releaseRegion(s *sharedMemory) {
-	s.release()
-	if s.refs == 1 {
-		if mf := p.m.mappedOwner(s); mf != nil {
-			mf.unmapper = p
-			p.m.settleLater()
-		}
-	}
-}
 
 // settleLater has settleMapped done once the engine no longer maps what was unmapped, between
 // two stretches of emulation: once, however many unmappings asked for it meanwhile.
@@ -695,7 +682,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 		// mapping of the file and whichever of these flags it is asked: as measured.
 		for at, end := addr, addr+rounded; at < end; {
 			r := p.findRegion(at)
-			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" {
+			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion {
 				first := (r.off + at - r.start) / pageSize
 				last := (r.off + min(end, r.end) - r.start) / pageSize
 				mf.storePages(first, last)
@@ -748,6 +735,7 @@ func (m *Machine) closeMapped() {
 			m.refreshOne(mf)
 			mf.store()
 		}()
+		mf.shared.file = nil
 		syscall.Close(mf.host)
 	}
 	m.mappedFiles = nil

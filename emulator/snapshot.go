@@ -1157,6 +1157,7 @@ type snapMappedFile struct {
 	HostLoc     hostFileLoc
 	Shadow      []byte
 	SavedChange *int64
+	HasWriter   bool
 	WriterPath  string
 	WriterGone  *snapFSEPart
 	HostID      snapHostFile
@@ -2639,6 +2640,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			Evicted:     maps.Clone(mf.evicted),
 		}
 		if f := mf.writer; f != nil {
+			entry.HasWriter = true
 			entry.WriterPath, entry.WriterGone = f.path, toSnapFSEPart(f.fseGone)
 		}
 		sm.MappedFiles = append(sm.MappedFiles, entry)
@@ -5005,8 +5007,28 @@ func (d *snapDecoder) decode() error {
 	sm := &d.snap.state
 	m := d.m
 
-	// Promote files with pending truncation before remapping any lock IDs
-	// or opening read-only descriptors. All must refer to the writable copy.
+	// A descriptor opened on the base before its file is copied up would
+	// read a different inode than the shared mapping. Promote first, before
+	// opening any descriptors or assigning the restored inode numbers.
+	var existing map[uint32]bool
+	for _, file := range sm.MappedFiles {
+		loc := file.HostLoc
+		if loc.Unresolved || loc.MountIdx < 0 || loc.MountIdx >= len(m.mounts) {
+			continue
+		}
+		mt := &m.mounts[loc.MountIdx]
+		if !mt.hasOverlay() || mt.inUpper(cleanRel(loc.Rel)) {
+			// A caller-supplied file can differ from the saved copy.
+			if existing == nil {
+				existing = make(map[uint32]bool)
+			}
+			existing[file.SharedID] = true
+		} else if err := mt.ensureUpper(m, loc.Rel); err != nil {
+			return fmt.Errorf("restore mapped file %s: %w", loc.Rel, err)
+		}
+	}
+
+	// Files with pending truncation need the same early promotion.
 	for _, ps := range sm.Procs {
 		for _, ts := range ps.Threads {
 			if rw := ts.RangeWait; rw != nil && rw.Cut {
@@ -5731,10 +5753,8 @@ func (d *snapDecoder) decode() error {
 		hostFDNum := -1
 		if !mf.HostLoc.Unresolved && mf.HostLoc.MountIdx >= 0 && mf.HostLoc.MountIdx < len(m.mounts) {
 			mt := &m.mounts[mf.HostLoc.MountIdx]
-			// Written back through, as the descriptor it was made from was (see mappedFor), where
-			// the run's own writes go: a file of a base under the run's layer is copied up first,
-			// as one opened for writing is, and never written in the base.
-			if mt.ensureUpper(m, mf.HostLoc.Rel) == nil && (!mt.hasOverlay() || mt.inUpper(cleanRel(mf.HostLoc.Rel))) {
+			// Never write back into the snapshot's base.
+			if !mt.hasOverlay() || mt.inUpper(cleanRel(mf.HostLoc.Rel)) {
 				if h, err := mt.overlayOpenRead(mf.HostLoc.Rel, syscall.O_RDWR|syscall.O_CLOEXEC); err == nil {
 					hostFDNum = h
 				}
@@ -5746,17 +5766,26 @@ func (d *snapDecoder) decode() error {
 			}
 		}
 		restored := &mappedFile{
-			shared: d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
+			machine: m,
+			shared:  d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
 			id: nhf, unsynced: maps.Clone(mf.Unsynced), evicted: maps.Clone(mf.Evicted),
 		}
-		if hostFDNum >= 0 && mf.SavedChange != nil {
+		if hostFDNum >= 0 && mf.SavedChange != nil && !existing[mf.SharedID] {
 			st := restored.stat()
 			restored.ctime, restored.savedChange = fileTimes(&st)[2], mf.SavedChange
 		}
-		if mf.WriterPath != "" {
+		if restored.shared == nil {
+			return fmt.Errorf("missing shared memory %d for mapped file", mf.SharedID)
+		}
+		restored.shared.file = restored
+		if mf.HasWriter || mf.WriterPath != "" {
 			restored.writer = &hostFileFD{fdBase: fdBase{path: mf.WriterPath}, host: hostFDNum, fseGone: fromSnapFSEPart(mf.WriterGone)}
 		}
 		m.mappedFiles[nhf] = restored
+		if hostFDNum >= 0 && existing[mf.SharedID] {
+			// The first guest access may precede any system call.
+			m.reload(restored)
+		}
 	}
 
 	// kextHost (if saved).

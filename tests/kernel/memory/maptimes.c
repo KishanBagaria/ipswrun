@@ -2,12 +2,20 @@
 // descriptor writes and aliases. Check changes, never absolute times.
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t,
+                                 int, mem_entry_name_port_t, memory_object_offset_t, boolean_t,
+                                 vm_prot_t, vm_prot_t, vm_inherit_t);
+extern kern_return_t mach_vm_remap(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t,
+                                   int, vm_map_t, mach_vm_address_t, boolean_t, vm_prot_t *,
+                                   vm_prot_t *, vm_inherit_t);
 
 #define check(x) do { if (!(x)) { perror(#x); exit(1); } } while (0)
 
@@ -117,9 +125,55 @@ static void descriptor(int writable) {
 	close(fd);
 }
 
+// Both Mach calls alias a nonzero offset into the file. A live memory
+// entry keeps a reference even after the last virtual address is gone.
+static void mach_alias(int named) {
+	int reader = open_file();
+	volatile char *p = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, page);
+	check(p != MAP_FAILED);
+	mach_port_t task = mach_task_self(), entry = MACH_PORT_NULL;
+	mach_vm_address_t addr = 0;
+	vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
+	if (named) {
+		memory_object_size_t size = page;
+		check(!mach_make_memory_entry_64(task, &size, (memory_object_offset_t)(p + page), rw, &entry, 0));
+		check(!mach_vm_map(task, &addr, page, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, rw, rw, VM_INHERIT_NONE));
+	} else {
+		vm_prot_t cur, max;
+		check(!mach_vm_remap(task, &addr, page, 0, VM_FLAGS_ANYWHERE, task,
+		                     (mach_vm_address_t)(p + page), FALSE, &cur, &max, VM_INHERIT_NONE));
+	}
+	volatile char *alias = (volatile char *)addr;
+	printf("%s", named ? "memory entry" : "remap");
+	p[page] = 'y';
+	check(*alias == 'y');
+	sync_page(alias, MS_SYNC, "alias");
+	*alias = 'z';
+	check(p[page] == 'z');
+	sync_page(p + page, MS_SYNC, "original");
+	check(!munmap((void *)p, 2 * page));
+	changes("first");
+	*alias = 'v';
+	check(!munmap((void *)alias, page));
+	changes("last");
+	if (named) {
+		check(!mach_port_deallocate(task, entry));
+		changes("release");
+	}
+	char c;
+	check(pread(reader, &c, 1, 2 * page) == 1 && c == 'v');
+	check(!fsync(fd));
+	changes("fsync");
+	putchar('\n');
+	close(reader);
+	close(fd);
+}
+
 int main(void) {
 	page = getpagesize();
 	writes();
 	descriptor(0);
 	descriptor(1);
+	mach_alias(0);
+	mach_alias(1);
 }

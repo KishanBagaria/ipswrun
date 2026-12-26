@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "shared clean=-- store=-- pread=-- adjacent=-- alias=mc repeat=--\nwriteback same=mc async=mc invalidate=mc fsync=-- after=-- writer-gone=-- last=-c\ndescriptor read-only sync=-- note-write=1 punch=-- last=--\ndescriptor was writable sync=mc note-write=1 punch=mc last=-c\n",
+  "output": "shared clean=-- store=-- pread=-- adjacent=-- alias=mc repeat=--\nwriteback same=mc async=mc invalidate=mc fsync=-- after=-- writer-gone=-- last=-c\ndescriptor read-only sync=-- note-write=1 punch=-- last=--\ndescriptor was writable sync=mc note-write=1 punch=mc last=-c\nremap alias=mc original=mc first=-- last=-c fsync=--\nmemory entry alias=mc original=mc first=-- last=-- release=-c fsync=--\n",
   "version": "27.2.1"
 }

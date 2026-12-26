@@ -198,6 +198,69 @@ func copyTreePlain(t *testing.T, src, dst string) {
 	}
 }
 
+func TestSnapshotMappedChangeTime(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const file = "/var/mobile/test/alias"
+	var addr, fd uint64
+	var change int64
+	onMain(func() {
+		n := p.doOpen(file, 0x602, 0600)
+		if n < 0 || p.sysWrite(uint64(n), []byte("a")) != 1 {
+			t.Fatal("create mapped file")
+		}
+		fd = uint64(n)
+		at := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, fd, 0})
+		if at < 0 {
+			t.Fatalf("map: %d", at)
+		}
+		addr = uint64(at)
+		info, errno := p.describeFD(p.fds[fd])
+		if errno != 0 {
+			t.Fatalf("stat: %d", errno)
+		}
+		change = info.times[2]
+		p.write(addr, []byte("b")) // the snapshot must write this back without advancing ctime
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	for _, existing := range []bool{false, true} {
+		upper := t.TempDir()
+		want := byte('b')
+		if existing {
+			want = 'c'
+			if err := os.WriteFile(filepath.Join(upper, "alias"), []byte{want}, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		restored, err := snap.Instantiate(SnapshotRunConfig{
+			Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn),
+			Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: upper,
+			Mounts: []Mount{{Guest: "/var/mobile/test", Host: upper, Data: true}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		onMain(func() {
+			defer restored.Close()
+			q := restored.Main()
+			if got := q.read(addr, 1)[0]; got != want {
+				t.Errorf("restored mapping with existing file %v: %c, want %c", existing, got, want)
+			}
+			info, errno := q.describeFD(q.fds[fd])
+			if existing {
+				st := restored.mappedOf(q.fds[fd].(*hostFileFD).host).stat()
+				change = fileTimes(&st)[2]
+			}
+			if errno != 0 || info.times[2] != change {
+				t.Errorf("restored ctime with existing file %v: %d (errno %d), want %d", existing, info.times[2], errno, change)
+			}
+		})
+	}
+}
+
 func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 	backends := []Backend{BackendUnicorn}
 	if native := NativeBackend(); native != "" && vmSetup() == nil {
@@ -293,6 +356,9 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					setupErr = fmt.Errorf("create hole: %d", hole)
 					return
 				}
+				// Write permission belongs to the opening even when it has
+				// no guest path. Snapshot lookup uses the host inode.
+				p.fds[uint64(hole)].base().path = ""
 				holeMap := sysMmap(p, []uint64{0, pageSize, 3, mapShared, uint64(hole), 0})
 				if holeMap < 0 {
 					setupErr = fmt.Errorf("map hole: %d", holeMap)
@@ -508,6 +574,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s lost file page accounting", name)
 						return
 					}
+					if hole := m2.mappedOwner(p2.findRegion(holeAddr).shared); hole == nil || hole.writer == nil || hole.writer.path != "" {
+						vErr = fmt.Errorf("%s lost unnamed writable mapping", name)
+						return
+					}
 					if p2.mincorePage(holeAddr, nil) != 0 || p2.read(holeAddr, 1)[0] != 0 || p2.mincorePage(holeAddr, nil) != 3 {
 						vErr = fmt.Errorf("%s punched page lost eviction or contents", name)
 						return
@@ -515,6 +585,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					mf := m2.mappedOwner(p2.findRegion(dirtyAddr).shared)
 					if mf == nil || mf.writer == nil || mf.writer.path != p.fds[openReadFD].base().path || mf.host < 0 || mf.writer.host != mf.host {
 						vErr = fmt.Errorf("%s lost writable mapping after its descriptor closed", name)
+						return
+					}
+					if m2.mappedOf(mf.host) != mf || m2.mappedOf(p2.fds[openReadFD].(*hostFileFD).host) != mf {
+						vErr = fmt.Errorf("%s descriptor and restored mapping are different files", name)
 						return
 					}
 					if got := p2.mincorePage(dirtyAddr, nil); got != 7 {

@@ -56,7 +56,7 @@ func (p *Process) giveBackMemory() {
 	p.uc.close()
 	for _, r := range p.regions {
 		if r.shared != nil {
-			p.releaseRegion(r.shared)
+			r.shared.releaseBy(p)
 		}
 	}
 	p.regions, p.mapped = nil, map[uint64]pageSource{}
