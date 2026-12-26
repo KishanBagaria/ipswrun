@@ -149,14 +149,7 @@ func (p *Process) startDatagram(op *pipeOp, many bool) int64 {
 		p.unimplemented("sendmsg_x that has to wait", nil)
 		return -eNOSYS
 	}
-	waiter := p.current
-	waiter.pipeOp, op.timed = op, waiter
-	p.wait(waitPipe, s.pair.id, p.datagramSendDeadline(s), result{})
-	waiter.expired = func() result {
-		waiter.pipeOp = nil
-		return result{x0: eAGAIN, carry: true}
-	}
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 func (p *Process) datagramSendDeadline(s *socket) time.Time {
@@ -694,9 +687,7 @@ func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
 	// unp_disconnect clears the peer without shutting down reception.
 	// After ECONNRESET is consumed, soreceive can wait for another
 	// sender or be interrupted as usual (localdgreset.c).
-	p.current.pipeOp = op
-	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 // tryDatagram gives the first message that waits, if one does, or what went wrong.

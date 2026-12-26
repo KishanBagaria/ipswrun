@@ -604,6 +604,7 @@ type snapSocket struct {
 	IOOwner    int32
 	Async      bool
 	Gone       bool
+	Draining   bool
 	Told       [2]uint64
 	Privileged bool
 	Selecting  [2]bool
@@ -3130,6 +3131,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		IOOwner:    s.ioOwner,
 		Async:      s.async,
 		Gone:       s.gone,
+		Draining:   s.draining,
 		Told:       s.told,
 		Privileged: s.privileged, Selecting: s.selecting,
 		Restricted: s.restrictions,
@@ -5472,6 +5474,13 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 	}
+	// A blocked operation needs its decoded descriptor and socket
+	// protocol to recover the right timeout action.
+	for _, p := range d.procs {
+		for _, t := range p.threads {
+			restoreExpired(m, p, t)
+		}
+	}
 	// Different stdio descriptors can share one open file description.
 	for f := range d.fdOwners {
 		f.base().status().descriptors = 0
@@ -6269,6 +6278,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	s.lastPID, s.lastUnique, s.lastUUID = sk.LastPID, sk.LastUnique, sk.LastUUID
 	s.ioOwner, s.async = sk.IOOwner, sk.Async
 	s.gone = sk.Gone
+	s.draining = sk.Draining
 	s.told = sk.Told
 	s.privileged, s.selecting = sk.Privileged, sk.Selecting
 	s.restrictions = sk.Restricted
@@ -7262,7 +7272,6 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		if ts.HasServingKQ {
 			th.serving = p.kqueues[ts.ServingKQKey]
 		}
-		restoreExpired(d.m, p, th)
 		if p.uc != nil {
 			th.ctx = p.uc.newContext()
 			if ve, ok := p.uc.(*vmEngine); ok {
@@ -7361,42 +7370,29 @@ func (d *snapDecoder) decodeProcKqueue(sk snapKqueue) *kqueue {
 }
 
 func restoreExpired(m *Machine, p *Process, t *thread) {
-	if t.deadline.IsZero() {
-		return
-	}
 	switch {
-	case t.kind == waitRange && t.rangeWait != nil:
+	case t.kind == waitRange && t.rangeWait != nil && !t.deadline.IsZero():
 		t.expired = func() result {
 			t.rangeWait = nil
 			m.retryRanges()
 			return timedOut
 		}
-	case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil:
-		if _, ok := t.pipeOp.f.(*ttyFD); ok && t.pipeOp.timed == t {
-			p.armTerminalExpiry(t)
+	case t.kind == waitPipe && t.pipeOp != nil:
+		op := t.pipeOp
+		// An untimed datagram send can acquire its first timeout
+		// after restore when a write wakeup retries the send.
+		if t.deadline.IsZero() && op.timed != t {
+			return
 		}
-		if sf, ok := t.pipeOp.f.(*socketFD); ok && sf.sock != nil {
-			op := t.pipeOp
-			s := sf.sock
-			switch s.proto.(type) {
-			case *tcp:
-				t.expired = func() result {
-					t.pipeOp = nil
-					switch {
-					case op.closing:
-						return result{}
-					case op.sending && op.done > 0:
-						return result{x0: uint64(op.done)}
-					case !op.sending && op.done > 0:
-						return p.tcpReceiveResult(op)
-					}
-					return result{x0: eAGAIN, carry: true}
-				}
-			case *udp, *icmp, *kernControl, *datagrams:
-				t.expired = func() result {
-					t.pipeOp = nil
-					return result{x0: eAGAIN, carry: true}
-				}
+		switch f := op.f.(type) {
+		case *ttyFD:
+			if op.timed == t {
+				p.armTerminalExpiry(t)
+			}
+		case *socketFD:
+			switch f.sock.proto.(type) {
+			case *tcp, *udp, *icmp, *kernControl, *datagrams:
+				p.armSocketExpiry(t)
 			}
 		}
 	}

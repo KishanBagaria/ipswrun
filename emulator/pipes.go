@@ -79,8 +79,8 @@ type pipeOp struct {
 	accepting       bool
 	address, length uint64
 	connecting      bool // of a connect beyond the machine, which waits for the host (see outbound.go)
-	// Of a named pipe being opened (see fifos.go): that it waits for the other end, and the
-	// descriptor it will be.
+	// The fd being opened for a FIFO or used by a waiting socket
+	// operation. Closing a duplicate is distinct from closing this fd.
 	opening bool
 	number  uint64
 	trying  bool   // it waited and is being served now (see streamChanged)
@@ -105,7 +105,7 @@ type pipeWaiter interface {
 }
 
 // The thread keeps its kernel stack during these waits. thread_info
-// reports TH_STATE_WAITING without TH_FLAGS_SWAPPED (udpspace.c).
+// reports TH_STATE_WAITING without TH_FLAGS_SWAPPED (sockclose.c, udpspace.c).
 func (op *pipeOp) keepsStack(id uint64) bool {
 	if op == nil {
 		return false
@@ -114,7 +114,7 @@ func (op *pipeOp) keepsStack(id uint64) bool {
 	case *pipeFD:
 		return f.pipe != nil && id == f.pipe.id
 	case *socketFD:
-		return op.sending && f.sock.udpProto() != nil && id == f.sock.pair.id
+		return op.socketIO() && id == f.sock.pair.id
 	}
 	return false
 }

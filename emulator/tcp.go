@@ -1315,11 +1315,7 @@ func (p *Process) tcpSendPayload(f *socketFD, data []byte, flags uint64, written
 		}
 		return -eAGAIN
 	}
-	if p.tcpTimed(op).IsZero() {
-		p.current.pipeOp = op
-		p.wait(waitPipe, s.pair.id, time.Time{}, result{})
-	}
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 // tcpTrySend puts in what there is room for, and says whether that is the end of the send:
@@ -1429,11 +1425,7 @@ func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	if !waits && op.done == 0 {
 		return -eAGAIN
 	}
-	if p.tcpTimed(op).IsZero() {
-		p.current.pipeOp = op
-		p.wait(waitPipe, s.pair.id, time.Time{}, result{})
-	}
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 // A partial timed receive still copies out the sender length. Carry
@@ -1551,32 +1543,6 @@ func (t *tcp) shutdown(p *Process, s *socket, a []uint64) int64 {
 		p.tcpEnds(s)
 	}
 	return 0
-}
-
-// tcpTimed is a send or a receive that waits doing so for no longer than the socket was told
-// (SO_SNDTIMEO, SO_RCVTIMEO). As measured: a send then says how much went, or EAGAIN if
-// none; a receive says EAGAIN, or how much it had taken of more than the socket holds.
-func (p *Process) tcpTimed(op *pipeOp) time.Time {
-	s := op.f.(*socketFD).sock
-	t := s.tcpProto()
-	gives := t.gives[truth(!op.sending)]
-	if gives == 0 {
-		return time.Time{}
-	}
-	waiter := p.current
-	waiter.pipeOp, op.timed = op, waiter
-	p.wait(waitPipe, s.pair.id, p.m.clock.now().Add(gives), result{})
-	waiter.expired = func() result {
-		waiter.pipeOp = nil
-		switch {
-		case op.sending && op.done > 0:
-			return result{x0: uint64(op.done)}
-		case !op.sending && op.done > 0:
-			return p.tcpReceiveResult(op)
-		}
-		return result{x0: eAGAIN, carry: true}
-	}
-	return waiter.deadline
 }
 
 // tcpAgain begins the time of a send or a receive that waits no longer than it was told

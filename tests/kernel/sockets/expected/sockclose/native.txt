@@ -1,0 +1,58 @@
+unix-d read 0 3/0 3/0 -> -9
+unix-d readv 0 3/0 3/0 -> -9
+unix-d from 0 3/0 3/0 -> -9
+unix-d msg 0 3/0 3/0 -> -9
+unix-d list 0 3/0 3/0 -> -9
+unix-d from 1 3/0 3/0 -> -9 drain 1 nowait -35 wait -9 data 1
+unix-d from 2 3/0 3/0 -> 1 drain 0
+unix-d control 0 3/0 3/0 -> -9
+unix-s read 0 3/0 3/0 -> -9
+unix-s readv 0 3/0 3/0 -> -9
+unix-s from 0 3/0 3/0 -> -9
+unix-s msg 0 3/0 3/0 -> -9
+unix-s list 0 3/0 3/0 -> -9
+unix-s from 1 3/0 3/0 -> -9 drain 1 nowait -35 wait -9 data 1
+unix-s from 2 3/0 3/0 -> 1 drain 0
+unix-s waitall 0 3/0 3/0 -> -9
+unix-s oversized 0 3/0 3/0 -> 1
+unix-s send 0 3/0 3/0 -> -9
+unix-s write 0 3/0 3/0 -> -9
+udp4 read 0 3/0 3/0 -> -9
+udp4 readv 0 3/0 3/0 -> -9
+udp4 from 0 3/0 3/0 -> -9
+udp4 msg 0 3/0 3/0 -> -9
+udp4 list 0 3/0 3/0 -> -9
+udp4 from 1 3/0 3/0 -> -9 drain 1 nowait -35 wait -9 data 1
+udp4 from 2 3/0 3/0 -> 1 drain 0
+udp4 control 0 3/0 3/0 -> -9
+udp6 read 0 3/0 3/0 -> -9
+udp6 readv 0 3/0 3/0 -> -9
+udp6 from 0 3/0 3/0 -> -9
+udp6 msg 0 3/0 3/0 -> -9
+udp6 list 0 3/0 3/0 -> -9
+udp6 from 1 3/0 3/0 -> -9 drain 1 nowait -35 wait -9 data 1
+udp6 from 2 3/0 3/0 -> 1 drain 0
+udp6 control 0 3/0 3/0 -> -9
+tcp4 read 0 3/0 3/0 -> -9
+tcp4 readv 0 3/0 3/0 -> -9
+tcp4 from 0 3/0 3/0 -> -9
+tcp4 msg 0 3/0 3/0 -> -9
+tcp4 list 0 3/0 3/0 -> -9
+tcp4 from 1 3/0 3/0 -> -9 nowait -35 wait -9 data 1
+tcp4 from 2 3/0 3/0 -> 1
+tcp4 waitall 0 3/0 3/0 -> -9
+tcp4 oversized 0 3/0 3/0 -> 1
+tcp4 send 0 3/0 3/0 -> -9
+tcp4 write 0 3/0 3/0 -> -9
+tcp6 read 0 3/0 3/0 -> -9
+tcp6 readv 0 3/0 3/0 -> -9
+tcp6 from 0 3/0 3/0 -> -9
+tcp6 msg 0 3/0 3/0 -> -9
+tcp6 list 0 3/0 3/0 -> -9
+tcp6 from 1 3/0 3/0 -> -9 nowait -35 wait -9 data 1
+tcp6 from 2 3/0 3/0 -> 1
+tcp6 waitall 0 3/0 3/0 -> -9
+tcp6 oversized 0 3/0 3/0 -> 1
+tcp6 send 0 3/0 3/0 -> -9
+tcp6 write 0 3/0 3/0 -> -9
+accept accept 0 3/0 3/0 -> -53

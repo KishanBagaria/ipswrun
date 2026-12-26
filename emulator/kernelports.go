@@ -641,7 +641,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		// One that waits is said to wait, and of most calls to have its stack in the kernel put
 		// away, as measured of each of these: for a lock of any kind, a condition, a child
 		// (wait4), a time (sleep and usleep), a semaphore, a message, kevent, select and sigsuspend, with a time
-		// to give up at or none. Not so in a send to a full port, pipe I/O, UDP sends, poll or sigwait.
+		// to give up at or none. Not so in a send to a full port, pipe and socket I/O, poll or sigwait.
 		// A wait of any other kind was not measured.
 		state = waitingState
 		switch {

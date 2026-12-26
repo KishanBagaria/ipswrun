@@ -253,6 +253,7 @@ routeops	tests/kernel/sockets	macos,ios
 udpflags	tests/kernel/sockets	macos,ios
 udpcontrol	tests/kernel/sockets	macos,ios
 udpspace	tests/kernel/sockets	macos,ios
+sockclose	tests/kernel/sockets	macos,ios
 udpdest	tests/kernel/sockets	macos,ios
 icmpflags	tests/kernel/sockets	macos,ios
 disconn	tests/kernel/sockets	macos,ios

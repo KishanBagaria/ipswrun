@@ -1580,3 +1580,149 @@ func TestSnapshotUDPQueueAccounting(t *testing.T) {
 		t.Fatalf("restoring a legacy UDP queue returned %v", err)
 	}
 }
+
+func restoreSocketWait(t *testing.T, snap *Snapshot) *Machine {
+	t.Helper()
+	upper := t.TempDir()
+	restored, err := snap.Instantiate(SnapshotRunConfig{
+		Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn),
+		Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: upper,
+		Mounts: []Mount{{Guest: "/var/mobile/test", Host: upper, Data: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { onMain(restored.Close) })
+	return restored
+}
+
+func TestSnapshotSocketReceiveTimeout(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		name := "empty UDP"
+		if stream {
+			name = "partial TCP"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+			want := result{x0: eAGAIN, carry: true}
+			onMain(func() {
+				var s *socket
+				if stream {
+					s = m.tcpEnd()
+					s.tcpProto().state = tcpConnected
+					s.tcpProto().gives[1] = time.Second
+					s.data = []byte("ab")
+					want = result{x0: 2}
+				} else {
+					s = m.udpEnd(false, false)
+					s.udpProto().gives[1] = time.Second
+				}
+				f := newSocketFD(s, 2)
+				p.newFD(f)
+				// MSG_WAITSTREAM starts copying before the wait.
+				p.socketReceive(f, []stretch{{dataAddr, 8}}, 0x200)
+				if p.current.state != waiting || p.current.deadline.IsZero() {
+					t.Fatal("expected timed receive")
+				}
+			})
+			snap, err := m.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snap.Close()
+			q := restoreSocketWait(t, snap).Main()
+			onMain(func() {
+				w := q.current
+				if w.expired == nil {
+					t.Fatal("missing receive timeout")
+				}
+				if got := w.expired(); got.x0 != want.x0 || got.carry != want.carry || w.pipeOp != nil {
+					t.Fatalf("receive timeout %+v, want %+v", got, want)
+				}
+				if stream && string(q.read(dataAddr, 2)) != "ab" {
+					t.Error("lost bytes copied before wait")
+				}
+			})
+		})
+	}
+}
+
+// A retry after restore can acquire a timeout that wasn't set at
+// snapshot time. Closing a duplicate must not interrupt the sender.
+func TestSnapshotBlockedDatagram(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const msg, dst, control, vec, data = dataAddr, dataAddr + 64, dataAddr + 96, dataAddr + 128, dataAddr + 160
+	var fd, alias uint64
+	onMain(func() {
+		s := m.udpEnd(false, false)
+		s.udpProto().sends = 18
+		fd = p.newFD(newSocketFD(s, 2))
+		alias = uint64(p.dupFD(fd, 20, false))
+		p.write(msg, le64(dst, 16, vec, 1, control, 16))
+		p.write(dst, tcpName(false, 50000))
+		p.write(control, le32(16, 0, 3, 24))
+		p.write(vec, le64(data, 3))
+		p.write(data, []byte("abc"))
+		p.setX(0, fd)
+		p.setX(1, msg)
+		p.setX(2, 0)
+		p.bsd(number(t, "sendmsg"))
+		if p.current.state != waiting || p.current.pipeOp == nil || !p.current.deadline.IsZero() {
+			t.Fatal("sendmsg did not block indefinitely")
+		}
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	for _, mode := range []string{"close", "timeout", "fault", "send"} {
+		t.Run(mode, func(t *testing.T) {
+			restored := restoreSocketWait(t, snap)
+			onMain(func() {
+				q := restored.Main()
+				w := q.current
+				s := q.fds[fd].(*socketFD).sock
+				if q.closeFD(alias) != 0 || w.state != waiting || s.draining {
+					t.Fatal("closing unused duplicate affected sender")
+				}
+				u := s.udpProto()
+				switch mode {
+				case "close":
+					if q.closeFD(fd) != 0 || !s.draining || w.answer == nil || !w.answer.carry || w.answer.x0 != eBADF {
+						t.Fatal("closing sending descriptor failed to drain socket")
+					}
+				case "timeout":
+					u.gives[0] = time.Second
+					s.tell(false, true)
+					q.socketChanged(s)
+					if w.state != waiting || w.deadline.IsZero() || w.expired == nil {
+						t.Fatal("missing send timeout on retry")
+					}
+					if got := w.expired(); got.x0 != eAGAIN || !got.carry || w.pipeOp != nil {
+						t.Fatalf("wrong expiry: %+v", got)
+					}
+				case "fault":
+					if sysMunmap(q, []uint64{dataAddr, pageSize}) != 0 {
+						t.Fatal("unmap sending buffer")
+					}
+					u.sends = 19
+					s.tell(false, true)
+					q.socketChanged(s)
+					if w.answer == nil || !w.answer.carry || w.answer.x0 != eFAULT || u.port != 0 {
+						t.Fatalf("unmapped payload: %+v", w.answer)
+					}
+				case "send":
+					q.write(dst, make([]byte, 16))
+					q.write(control, le32(16, 41, 99, 1))
+					u.sends = 19
+					s.tell(false, true)
+					q.socketChanged(s)
+					if w.answer == nil || w.answer.carry || w.answer.x0 != 3 || u.port == 0 {
+						t.Fatalf("saved datagram did not resume: %+v", w.answer)
+					}
+				}
+			})
+		})
+	}
+}

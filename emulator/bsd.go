@@ -427,6 +427,14 @@ func (p *Process) bsd(n int64) {
 	takeOff := p.wear()
 	p.inCall, p.calling = true, base
 	r := p.call(h, args, -eFAULT)
+	if t.state == waiting && t.kind == waitPipe && t.pipeOp.socketIO() {
+		// The fileproc held by the call, even through syscall(2).
+		// sendfile takes the output socket as its second argument.
+		t.pipeOp.number = args[0]
+		if base == "sendfile" {
+			t.pipeOp.number = args[1]
+		}
+	}
 	heldForThaw := t.state == waiting && t.kind == waitFreeze
 	if point && t.state == waiting && !heldForThaw {
 		t.cancel.AtPoint = true

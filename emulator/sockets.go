@@ -134,6 +134,7 @@ type socket struct {
 	ioOwner    int32 // so_pgid, positive for a process and negative for a group
 	async      bool  // SS_ASYNC, shared by duplicate descriptors
 	gone       bool
+	draining   bool // SS_DRAINING after close of a descriptor with outstanding I/O
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told [2]uint64
@@ -297,8 +298,61 @@ func (f *socketFD) polled(p *Process, events uint16) (uint16, bool) {
 	}
 	return f.sock.polled(events), true
 }
+
+// socketIO covers the blocking calls measured in sockclose.c. A
+// lingering close no longer holds the fd, and a host connect waits
+// for the host rather than the guest socket buffer.
+func (op *pipeOp) socketIO() bool {
+	if op == nil || op.closing || op.connecting {
+		return false
+	}
+	if f, ok := op.f.(*socketFD); ok {
+		switch f.sock.proto.(type) {
+		case *datagrams, *udp, *localStream, *tcp:
+			return true
+		}
+	}
+	return false
+}
+
+// fp_drain calls soo_drain only if this fileproc is in use. The
+// resulting socket state and wakeups apply to every descriptor and
+// process sharing the socket. Closing an idle duplicate has no effect.
+func (p *Process) drainSocket(f *socketFD, number uint64) {
+	for _, t := range p.threads {
+		op := t.pipeOp
+		if t.state == waiting && t.kind == waitPipe && op.socketIO() && op.f == f && op.number == number {
+			s := f.sock
+			s.draining = true
+			s.wakeIO(p, true, true)
+			p.socketChanged(s)
+			return
+		}
+	}
+}
+
+// sbwait returns EBADF before and after sleeping on a draining
+// socket. A stream receive interrupted in its second wait returns
+// the bytes already taken. accept sleeps on so_timeo instead.
+func (p *Process) drainedSocketResult(op *pipeOp) int64 {
+	if op.accepting {
+		return -eCONNABORTED
+	}
+	if !op.sending && (op.done != 0 || len(op.beside) != 0) {
+		return p.received(op)
+	}
+	files := op.files
+	op.files = nil
+	for _, file := range files {
+		p.dropFD(file)
+	}
+	return -eBADF
+}
+
 func (f *socketFD) tryOp(p *Process, op *pipeOp) (int64, bool) {
 	switch {
+	case f.sock.draining && op.socketIO():
+		return p.drainedSocketResult(op), true
 	case op.closing:
 		return 0, len(f.sock.tcpProto().out) == 0
 	case op.accepting:
@@ -639,13 +693,61 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 	if !waits && (f.sock.local() == nil || op.done == 0 && len(op.beside) == 0) {
 		return -eAGAIN
 	}
-	p.current.pipeOp = op
-	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	return op.f.(*socketFD).sock.proto.tryReceive(p, op)
+}
+
+// Only a call that actually needs to wait sees SS_DRAINING. A
+// duplicate can still take queued data, write when there is room,
+// and get EAGAIN for an empty nonblocking receive.
+func (p *Process) waitSocketBuffer(op *pipeOp) int64 {
+	s := op.f.(*socketFD).sock
+	if s.draining {
+		return p.drainedSocketResult(op)
+	}
+	waiter := p.current
+	var deadline time.Time
+	switch proto := s.proto.(type) {
+	case *tcp:
+		if gives := proto.gives[truth(!op.sending)]; gives != 0 {
+			deadline = p.m.clock.now().Add(gives)
+		}
+	case *udp, *datagrams:
+		if op.sending {
+			deadline = p.datagramSendDeadline(s)
+			op.timed = waiter // a retry may acquire a timeout
+		} else if u := s.udpProto(); u != nil && u.gives[1] != 0 {
+			deadline = p.m.clock.now().Add(u.gives[1])
+		}
+	}
+	waiter.pipeOp = op
+	p.wait(waitPipe, s.pair.id, deadline, result{})
+	if !deadline.IsZero() || op.timed != nil {
+		op.timed = waiter
+		p.armSocketExpiry(waiter)
+	}
+	return 0
+}
+
+// A timed stream operation returns any progress made before the
+// timeout. For a datagram the entire operation is still pending.
+func (p *Process) armSocketExpiry(waiter *thread) {
+	op := waiter.pipeOp
+	waiter.expired = func() result {
+		waiter.pipeOp = nil
+		switch {
+		case op.closing:
+			return result{}
+		case op.sending && op.done > 0:
+			return result{x0: uint64(op.done)}
+		case !op.sending && op.done > 0:
+			return p.tcpReceiveResult(op)
+		}
+		return result{x0: eAGAIN, carry: true}
+	}
 }
 
 // socketSend writes to a socket: all of it, waiting for room as often as it takes, or for one that
@@ -676,9 +778,7 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 		op.files = nil
 		return -eAGAIN
 	}
-	p.current.pipeOp = op
-	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
-	return 0
+	return p.waitSocketBuffer(op)
 }
 
 // trySend puts in what there is room for, and says whether that is the end of the send. A
