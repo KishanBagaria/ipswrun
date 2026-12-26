@@ -381,13 +381,17 @@ func (m *Machine) hostLive() bool {
 	return m.hostLiveExternal()
 }
 
-// hostBusy says whether the host is in the middle of something for the machine: a connection on
-// its way, something sent or come not yet passed on, or a lookup or datagram socket open. A
-// connection that is made and has nothing in flight is not: a warmup settles with it, and the
-// snapshot taken then has it reset (see resetBeyond).
+// A connection by itself need not keep warmup running. TCP resets
+// on restore. A connected UDP socket can reopen before its first send.
+// Once it sends there is no protocol-independent end to the replies.
 func (m *Machine) hostBusy() bool {
-	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
+	}
+	for o := range m.dgramHosts {
+		if u := o.s.udpProto(); u == nil || !u.outsidePeer() || u.sent {
+			return true
+		}
 	}
 	for o := range m.hosts {
 		if o.connecting || o.writing || o.held || o.remote != nil && len(o.remote.data) > 0 {

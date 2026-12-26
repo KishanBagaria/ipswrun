@@ -185,7 +185,7 @@ What [binary surveys](tests/survey/run.sh) of `/bin`, `/sbin`, `/usr/bin`, `/usr
 - **Snapshots across backends:** objects signed with `pacga` fail authentication (`brk #0xc470`) when restored on another `--backend`, Unicorn computing it in software and Hypervisor with the hardware key.
 - **Snapshot storage.** Restoring `VirtualMac2,1` discards later NVRAM and xART writes even with `--data`.
 - **Snapshot identity.** A snapshot saved without `--identity` cannot be restored with one once its machine has made the device tree.
-- **Snapshot connections.** Restored host TCP connections reset. Outside UDP peers lose unread host data and may change wire ports on the next send.
+- **Snapshot connections.** Restored host TCP connections reset. Open host UDP sockets block warmup unless connected and still unsent. Restore loses unread host data and may change wire ports.
 
 ## Desktop and apps
 

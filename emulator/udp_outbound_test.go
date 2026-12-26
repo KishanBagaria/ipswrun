@@ -234,6 +234,9 @@ func TestUDPRestoreOutsidePeer(t *testing.T) {
 			t.Errorf("host connect: %d", got)
 			return
 		}
+		if m.hostBusy() {
+			t.Error("idle UDP connection prevents warmup from settling")
+		}
 		e := snapEncoder{pairIDs: make(map[*socketPair]uint32)}
 		saved := e.encodeSocket(s, 1)
 		port := s.udpProto().port
@@ -265,6 +268,9 @@ func TestUDPRestoreOutsidePeer(t *testing.T) {
 				t.Errorf("restored send: %d guest port %d", got, r.udpProto().port)
 				return
 			}
+			if !m.hostBusy() {
+				t.Error("warmup settled while a reply could be pending")
+			}
 			buf := make([]byte, 16)
 			n, _, err := peer.ReadFromUDP(buf)
 			if err != nil || string(buf[:n]) != "host" {
@@ -284,7 +290,7 @@ func TestUDPRestoreInvalidPeer(t *testing.T) {
 	u.connected, u.far = true, 50002
 	d := snapDecoder{m: m, sockets: map[uint32]*socket{1: s}}
 	sm := snapshotMachine{Sockets: []snapSocket{{ID: 1, UDP: &snapUDP{Local: u.local}}}}
-	for _, peer := range [][]byte{nil, {16, 2}, tcpName(false, 50003), (&udp{six: true}).address(50002, false, false)} {
+	for _, peer := range [][]byte{{16, 2}, tcpName(false, 50003), (&udp{six: true}).address(50002, false, false)} {
 		u.distant = peer
 		if err := d.restoreUDPPorts(&sm); err == nil {
 			t.Fatalf("accepted bad peer %x", peer)
@@ -294,5 +300,61 @@ func TestUDPRestoreInvalidPeer(t *testing.T) {
 	m.udpHold(m.udpEnd(false, false), u.port, true)
 	if err := d.restoreUDPPorts(&sm); err == nil {
 		t.Fatal("restored an ambiguous binding")
+	}
+}
+
+func TestUDPRestoreSharedPort(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		m.mbufs = layoutFor(288, 288)
+		s := m.udpEnd(false, false)
+		u := s.udpProto()
+		u.local, u.port = tcpName(true, 50001), 50001
+		u.connected, u.far, u.farOlder, u.distant = true, 50002, true, tcpName(false, 50002)
+		local := m.udpEnd(false, false)
+		m.udpHold(local, u.port, false)
+		d := snapDecoder{m: m, sockets: map[uint32]*socket{1: s}}
+		sm := snapshotMachine{Sockets: []snapSocket{{ID: 1, UDP: &snapUDP{Local: u.local}}}}
+		if err := d.restoreUDPPorts(&sm); err != nil {
+			t.Error(err)
+			return
+		}
+		sender := m.udpEnd(false, false)
+		m.udpHold(sender, u.far, false)
+		p.write(dataAddr, tcpName(false, u.port))
+		send := func() int64 { return p.udpSend(newSocketFD(sender, 2), []byte{1}, 0, dataAddr, 16, nil) }
+		if got := send(); got != 1 || len(local.udpProto().waiting) != 1 || len(u.waiting) != 0 {
+			t.Errorf("shared port send: %d, local %d, outside %d", got, len(local.udpProto().waiting), len(u.waiting))
+			return
+		}
+		// Old saves retained Local after connecting back to loopback.
+		p.udpClosed(local)
+		u.distant = nil
+		if err := d.restoreUDPPorts(&sm); err != nil {
+			t.Error(err)
+			return
+		}
+		if got := send(); got != 1 || len(u.waiting) != 1 || u.local != nil || len(m.udpPorts[u.port]) != 1 {
+			t.Errorf("reconnected local send: %d, queued %d, name %x", got, len(u.waiting), u.local)
+		}
+	})
+}
+
+func TestUDPRestoreMappedAfterHost(t *testing.T) {
+	m := &Machine{udpPorts: map[uint16][]*socket{}}
+	s := m.udpEnd(true, false)
+	u := s.udpProto()
+	u.port, u.far, u.farOlder, u.connected, u.mapped = 50001, 50002, true, true, true
+	u.local = u.address(u.port, true, false)
+	u.distant = u.address(u.far, false, true)
+	u.distant[23] = 0 // a mapped loopback peer whose literal address was retained
+	d := snapDecoder{m: m, sockets: map[uint32]*socket{1: s}}
+	sm := snapshotMachine{Sockets: []snapSocket{{ID: 1, UDP: &snapUDP{Local: u.local}}}}
+	if err := d.restoreUDPPorts(&sm); err != nil {
+		t.Fatal(err)
+	}
+	if u.local != nil || u.outsidePeer() || len(u.distant) != 28 || u.distant[23] != 0 {
+		t.Fatalf("restored local=%x peer=%x", u.local, u.distant)
 	}
 }

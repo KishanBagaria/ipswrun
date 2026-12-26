@@ -5939,16 +5939,32 @@ func (d *snapDecoder) restoreUDPPorts(sm *snapshotMachine) error {
 			return port != 0 && ((u.six && len(name) == 28 && name[1] == domainSix) ||
 				(!u.six && len(name) == 16 && name[1] == domainInternet)) && be16(name[2:]) == port
 		}
-		if u == nil || !valid(u.local, u.port) || u.connected && !valid(u.distant, u.far) {
+		if u == nil || !valid(u.local, u.port) || u.connected && (u.far == 0 || len(u.distant) != 0 && !valid(u.distant, u.far)) {
 			return fmt.Errorf("socket %d: snapshot has an invalid outside UDP address", sk.ID)
 		}
+		if u.connected && (len(u.distant) == 0 || u.six && u.farOlder) {
+			// A local reconnect used to retain the old host name.
+			// Outside connections always saved their peer and never
+			// used IPv4-mapped IPv6 addresses.
+			u.local = nil
+			if len(u.distant) == 0 {
+				u.distant = nil
+			}
+		}
 		u.any = !u.connected
-		if held := m.udpPorts[u.port]; !slices.Contains(held, s) {
-			if len(held) != 0 {
+		held := m.udpPorts[u.port]
+		if slices.Contains(held, s) {
+			continue
+		}
+		for _, other := range held {
+			// An explicit loopback bind can coexist with an
+			// outside association on the same port.
+			if other == nil || other.udpProto() == nil || u.any || other.udpProto().any ||
+				!u.outsidePeer() && !other.udpProto().outsidePeer() {
 				return fmt.Errorf("socket %d: conflicting legacy UDP port %d", sk.ID, u.port)
 			}
-			m.udpPorts[u.port] = []*socket{s}
 		}
+		m.udpPorts[u.port] = append(held, s)
 	}
 	return nil
 }
