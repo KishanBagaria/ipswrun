@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -393,8 +394,28 @@ func TestUDPRestoreMappedAfterHost(t *testing.T) {
 // reply arrived while A was the peer. The second arrived while only
 // the guest's loopback peer was eligible. Neither belongs to B.
 func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
+	for _, network := range []string{"udp4", "udp6"} {
+		t.Run(network, func(t *testing.T) {
+			testUDPHostQueued(t, network, false)
+		})
+		if runtime.GOOS == "linux" {
+			// Only Linux delivers the pending socket error before the
+			// queued datagram and reports it separately as POLLERR.
+			t.Run(network+"/refused", func(t *testing.T) {
+				testUDPHostQueued(t, network, true)
+			})
+		}
+	}
+}
+
+func testUDPHostQueued(t *testing.T, network string, refused bool) {
+	six := network == "udp6"
+	ip := net.IPv4(127, 0, 0, 1)
+	if six {
+		ip = net.IPv6loopback
+	}
 	listen := func() *net.UDPConn {
-		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		conn, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,11 +432,12 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 		defer m.hostClose()
 		m.cfg.Network, m.outsideAsked = true, true
 		m.mbufs = layoutFor(288, 288)
-		f := newSocketFD(m.udpEnd(false, false), 2)
+		f := newSocketFD(m.udpEnd(six, false), 2)
 		u := f.sock.udpProto()
 		connect := func(peer *net.UDPConn) bool {
-			p.write(dataAddr, tcpName(false, uint16(peer.LocalAddr().(*net.UDPAddr).Port)))
-			if got := p.udpOutboundConnect(f.sock, dataAddr, 16); got != 0 {
+			name := u.address(uint16(peer.LocalAddr().(*net.UDPAddr).Port), false, !six)
+			p.write(dataAddr, name)
+			if got := p.udpOutboundConnect(f.sock, dataAddr, uint64(len(name))); got != 0 {
 				t.Errorf("host connect: %d", got)
 				return false
 			}
@@ -433,8 +455,8 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		hold := func(data string) func() {
-			if _, err := a.WriteToUDP([]byte(data), src); err != nil {
+		hold := func(peer *net.UDPConn, data string) func() {
+			if _, err := peer.WriteToUDP([]byte(data), src); err != nil {
 				t.Error(err)
 				return nil
 			}
@@ -446,13 +468,34 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 				return nil
 			}
 		}
-		first := hold("first")
+		first := hold(a, "first")
 		if first == nil {
 			return
 		}
-		p.write(dataAddr, tcpName(false, 50005))
-		if got := p.udpConnect(f.sock, []uint64{3, dataAddr, 16}); got != 0 {
-			t.Errorf("connect to loopback: %d", got)
+		old := u.address(uint16(a.LocalAddr().(*net.UDPAddr).Port), false, !six)
+		var want int64
+		if refused {
+			a.Close()
+			if got := p.udpSend(f, []byte{2}, 0, 0, 0, nil); got != 1 {
+				t.Errorf("send after peer closed: %d", got)
+				return
+			}
+			var events int16
+			ctl := u.host.control(func(fd int) {
+				set := []unix.PollFd{{Fd: int32(fd)}}
+				_, err = unix.Poll(set, 1000)
+				events = set[0].Revents
+			})
+			if ctl != nil || err != nil || events&unix.POLLERR == 0 {
+				t.Errorf("waiting for a pending socket error: %#x, %v, %v", events, ctl, err)
+				return
+			}
+			want = -eCONNREFUSED
+		}
+		name := u.address(50005, false, !six)
+		p.write(dataAddr, name)
+		if got := p.udpConnect(f.sock, []uint64{3, dataAddr, uint64(len(name))}); got != want || !u.connected || u.far != 50005 {
+			t.Errorf("connect to loopback: %d, want %d, connected %t port %d", got, want, u.connected, u.far)
 			return
 		}
 		first()
@@ -460,7 +503,7 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 			t.Errorf("lost queued reply, %d packets", len(u.waiting))
 		}
 		u.udpQueue = udpQueue{}
-		second := hold("second")
+		second := hold(b, "second")
 		if second == nil {
 			return
 		}
@@ -475,7 +518,6 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 		if len(u.waiting) != 0 {
 			t.Error("outside packet accepted after a switch from loopback")
 		}
-		old := tcpName(false, uint16(a.LocalAddr().(*net.UDPAddr).Port))
 		if u.host.onPacket([]byte("old peer"), old) {
 			t.Error("accepted a stale source after reconnect")
 		}

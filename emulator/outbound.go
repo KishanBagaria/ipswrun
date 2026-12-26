@@ -252,7 +252,27 @@ func (o *outboundDgram) receiveHost(drain bool) {
 	if o.buf == nil {
 		o.buf = make([]byte, o.bufSize)
 	}
-	for i := 0; !o.gone && (drain || i < cap(o.m.events)); i++ {
+	// XNU soreceive delivers queued data before so_error. Linux can
+	// yield the pending error first. Defer waking a blocked reader for
+	// that error until it has had a chance to take the older data.
+	var pending int64
+	defer func() {
+		if pending != 0 && !o.gone {
+			o.onError(pending)
+			o.wake()
+		}
+	}()
+	for i := 0; !o.gone; i++ {
+		if i == cap(o.m.events) {
+			if !drain {
+				return
+			}
+			// Continuous traffic cannot extend a reconnect past the run.
+			if !o.m.deadline.IsZero() && !o.m.clock.now().Before(o.m.deadline) {
+				stopKind(StopTimeout, "timed out draining the host socket before changing UDP peers")
+			}
+			i = 0
+		}
 		var n int
 		var from unix.Sockaddr
 		var err error
@@ -277,9 +297,14 @@ func (o *outboundDgram) receiveHost(drain bool) {
 			if !ok {
 				stopf("receiving on the host's %s socket failed in a way the host says as %d (%v), which has no number of a Mac's here", o.what, int(e), e)
 			}
-			o.onError(mapped)
-			o.wake()
-			return
+			// A repeated error need not be a one-shot socket error.
+			if pending != 0 {
+				return
+			}
+			pending = mapped
+			if o.proto != unix.IPPROTO_UDP {
+				return
+			}
 		}
 	}
 }
