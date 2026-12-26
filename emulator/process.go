@@ -562,6 +562,7 @@ type Process struct {
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte
 	endSignal                    int             // the signal that ended it, if one did (see signals.go)
 	pending                      []pendingSignal // the signals no thread has taken yet
+	execSignals                  uint32          // pending bits from retired threads, visible only after exec
 	guestFault                   *pendingSignal  // the fault the thread that has the CPU just made, on its way out of the hook
 	crash                        string          // of a process a fault ended: what it was, and where
 	crashInfo                    []CrashMessage  // of a process a crash ended: what its images said of it (crashinfo.go)

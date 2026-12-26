@@ -10,6 +10,7 @@ func TestTTYAsyncForeground(t *testing.T) {
 	member := &Process{m: m, pid: 23, session: leader.pid, pgroup: front.pid, controlt: true}
 	detached := &Process{m: m, pid: 24, session: leader.pid, pgroup: front.pid}
 	m.procs = []*Process{writer, leader, front, member, detached}
+	catchAsyncSignals(m)
 	tty := &terminal{clock: m.clock, firsts: 1, seconds: 1, was: true}
 	tty.reset()
 	leader.takeTerminal(tty)
@@ -42,6 +43,7 @@ func TestTTYAsyncForeground(t *testing.T) {
 	writer.terminalType(tty, []byte{'\n'})
 	want := pendingSignal{sig: 23, pid: writer.pid, uid: writer.uid, status: 23}
 	for _, p := range []*Process{front, member} {
+		want.to = p.current
 		if len(p.pending) != 1 || p.pending[0] != want {
 			t.Fatalf("PID %d pending %+v", p.pid, p.pending)
 		}

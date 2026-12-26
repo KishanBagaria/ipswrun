@@ -995,6 +995,7 @@ type snapProcess struct {
 	ExitWhole   uint32
 	EndSignal   int
 	Pending     []snapPendingSignal
+	ExecSignals uint32
 	Crash       string
 	CrashInfo   []CrashMessage
 	ITimerDue   int64
@@ -3571,6 +3572,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		data, _ := xpcEncode(dict) // which carries no port (see routineSetBootstrap)
 		sp.Bootstraps[name] = &snapXPCDict{Data: data}
 	}
+	sp.ExecSignals = p.execSignals
 	for _, ps := range p.pending {
 		sp.Pending = append(sp.Pending, snapPendingSignal{
 			Sig: ps.sig, Code: ps.code, Status: ps.status, PID: ps.pid, UID: ps.uid,
@@ -7017,6 +7019,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.leafPages = make(map[uint64]uint16)
 	p.mapped = map[uint64]pageSource{}
 
+	p.execSignals = ps.ExecSignals
 	for _, sig := range ps.Pending {
 		p.pending = append(p.pending, pendingSignal{
 			sig: sig.Sig, code: sig.Code, status: sig.Status, pid: sig.PID, uid: sig.UID,

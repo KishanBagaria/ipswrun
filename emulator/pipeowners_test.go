@@ -12,6 +12,7 @@ func TestPipeAsyncOwnerChanges(t *testing.T) {
 	leader := &Process{m: m, pid: 12}
 	member := &Process{m: m, pid: 13, pgroup: leader.pid}
 	m.procs = []*Process{writer, leader, member}
+	catchAsyncSignals(m)
 	q := &pipe{size: pipeSize, alloc: pipeBuf, readers: 1, writers: 1}
 	r, w := &pipeFD{pipe: q}, &pipeFD{pipe: q}
 	w.flags = flagWriteOnly
@@ -30,7 +31,7 @@ func TestPipeAsyncOwnerChanges(t *testing.T) {
 		for _, p := range m.procs {
 			var expected []pendingSignal
 			if slices.Contains(want, p) {
-				expected = []pendingSignal{{sig: 23, pid: writer.pid, uid: 501, status: 23}}
+				expected = []pendingSignal{{sig: 23, pid: writer.pid, uid: 501, status: 23, to: p.current}}
 			}
 			if !slices.Equal(p.pending, expected) {
 				t.Fatalf("owner %d, PID %d got %+v, want %+v", q.owner[pipeReadEnd], p.pid, p.pending, expected)

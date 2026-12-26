@@ -1846,3 +1846,56 @@ func TestSnapshotBlockedDatagram(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotThreadSignals(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const usr1, usr2, alarm = 30, 31, 14
+	const one, two = 1 << (usr1 - 1), 1 << (usr2 - 1)
+	onMain(func() {
+		p.current.sigmask = one | two
+		other := p.newThread()
+		p.launch(other, codeAddr+0x20, dataAddr+0x400)
+		other.sigmask = one
+		p.sendSignal(pendingSignal{sig: usr1})
+		p.sigactions[usr2].handler = codeAddr
+		p.sendSignal(pendingSignal{sig: usr2})
+		gone := p.newThread()
+		gone.sigmask = one | 1<<(alarm-1)
+		for _, sig := range []uint64{usr1, alarm} {
+			p.sendSignal(pendingSignal{sig: sig, to: gone, threadOnly: true})
+		}
+		p.end(gone)
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	q := restoreSocketWait(t, snap).Main()
+	onMain(func() {
+		if q.execSignals != one || len(q.pending) != 2 || q.pending[0].to != q.current ||
+			q.pending[1].to != q.threads[1] {
+			t.Fatalf("saved %#x, pending %+v", q.execSignals, q.pending)
+		}
+		q.write(dataAddr, le32(one))
+		if sysSigwait(q, []uint64{dataAddr, 0}) != 0 || len(q.pending) != 1 {
+			t.Fatal("could not consume main thread signal")
+		}
+		sysSigpending(q, []uint64{dataAddr})
+		if got := q.u32(dataAddr); got != 0 {
+			t.Fatalf("another thread's signals visible before exec: %#x", got)
+		}
+		next := &Process{current: &thread{}}
+		q.execPending(next)
+		var set uint32
+		for _, s := range next.pending {
+			if s.to != next.current {
+				t.Error("exec retained an old thread")
+			}
+			set |= 1 << (s.sig - 1)
+		}
+		if set != one|two || len(next.pending) != 2 {
+			t.Fatalf("signals after exec: %#x %+v", set, next.pending)
+		}
+	})
+}

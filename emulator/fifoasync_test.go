@@ -6,6 +6,7 @@ func TestFIFOAsyncNoWriter(t *testing.T) {
 	m := &Machine{clock: newClock()}
 	p := &Process{m: m, pid: 12}
 	m.procs = []*Process{p}
+	catchAsyncSignals(m)
 	q := &pipe{fifo: true, readers: 2, size: fifoSize}
 	first, second := &pipeFD{pipe: q}, &pipeFD{pipe: q}
 	first.refs, second.refs = 1, 1
@@ -27,6 +28,7 @@ func TestFIFOAsyncWriteFault(t *testing.T) {
 	m := &Machine{clock: newClock()}
 	p := &Process{m: m, pid: 12}
 	m.procs = []*Process{p}
+	catchAsyncSignals(m)
 	q := &pipe{fifo: true, readers: 1, writers: 1, size: fifoSize}
 	f := &pipeFD{pipe: q}
 	f.flags = flagWriteOnly

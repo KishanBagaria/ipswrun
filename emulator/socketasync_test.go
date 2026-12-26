@@ -20,7 +20,8 @@ func TestSocketAsyncSnapshot(t *testing.T) {
 				f := p.fds[r].(*socketFD)
 				f.fcntlSpecial(p, 6, uint64(-p.group()))
 				f.fcntlSpecial(p, 4, flagAsync)
-				p.current.sigmask |= 1 << (23 - 1)
+				p.sigactions[sigIO].handler = dataAddr
+				p.current.sigmask |= 1 << (sigIO - 1)
 				snap, err := m.Snapshot()
 				if err != nil {
 					t.Error(err)
@@ -103,7 +104,7 @@ func TestTCPAsyncAccept(t *testing.T) {
 		}
 		p.sigactions[sigIO].handler = dataAddr
 		p.current.sigmask |= 1 << (sigIO - 1)
-		if n := p.socketSend(c, []byte("x"), 0, true); n != 1 || len(p.pending) != 1 || p.pending[0] != (pendingSignal{sig: sigIO}) {
+		if n := p.socketSend(c, []byte("x"), 0, true); n != 1 || len(p.pending) != 1 || p.pending[0] != (pendingSignal{sig: sigIO, to: p.current}) {
 			t.Errorf("write %d, masked SIGIO %+v", n, p.pending)
 		}
 	})

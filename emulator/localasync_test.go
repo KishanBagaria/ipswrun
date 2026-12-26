@@ -12,7 +12,8 @@ func TestLocalStreamLowWaterWake(t *testing.T) {
 		}
 		w, r := uint64(p.u32(dataAddr)), uint64(p.u32(dataAddr+4))
 		f := p.fds[w].(*socketFD)
-		p.current.sigmask |= 1 << (23 - 1)
+		p.sigactions[sigIO].handler = dataAddr
+		p.current.sigmask |= 1 << (sigIO - 1)
 		f.fcntlSpecial(p, 6, uint64(p.pid))
 		f.fcntlSpecial(p, 4, flagAsync)
 		q := p.fds[uint64(sysKqueue(p, nil))].(*userKqueue)

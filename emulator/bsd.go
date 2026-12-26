@@ -1567,7 +1567,8 @@ func sysSigaction(p *Process, a []uint64) int64 {
 		// takes back the signal it sent its own group. The source has it gone too when one
 		// whose usual end is to be ignored is set back to that; the Mac measured kept it.
 		if p.sigactions[sig].handler == sigIgnore {
-			p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return uint64(w.sig) == sig })
+			p.execSignals &^= 1 << (sig - 1)
+			p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return w.sig == sig })
 		}
 	}
 	return 0

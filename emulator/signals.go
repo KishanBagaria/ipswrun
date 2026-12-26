@@ -784,20 +784,92 @@ func sysSigpending(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// forThread says whether a signal that waits is one a thread could be given: the process's, or
-// the thread's own.
+// Older snapshots can contain a process signal without a chosen thread.
 func (s pendingSignal) forThread(t *thread) bool { return s.to == nil || s.to == t }
 
-// takes says whether a thread can take a signal now: it is for it, and it does not block it.
 func (s pendingSignal) takes(t *thread) bool {
-	return t.state != dead && !t.deaf && s.forThread(t) && (s.sig == sigKill || t.sigmask>>(s.sig-1)&1 == 0)
+	if t.state == dead || t.deaf || !s.forThread(t) {
+		return false
+	}
+	if s.sig == sigKill || s.sig == sigStop {
+		return true
+	}
+	if t.sigwait != 0 { // __sigwait temporarily blocks everything else
+		return t.sigwait>>(s.sig-1)&1 != 0
+	}
+	return t.sigmask>>(s.sig-1)&1 == 0
+}
+
+// get_signalthread in kern_sig.c picks a recipient at posting time. If
+// everybody blocks it, get_signalact still picks the first live thread.
+// Unblocking it later on a different thread does not move the signal.
+func (p *Process) signalThread(s pendingSignal) *thread {
+	var first, worker *thread
+	for _, t := range p.threads {
+		if t.state != dead && first == nil {
+			first = t
+		}
+		if s.takes(t) {
+			// Prefer ordinary threads to workqueue threads (sigtarget.c).
+			if t.pthread == 0 {
+				return t
+			}
+			if worker == nil {
+				worker = t
+			}
+		}
+	}
+	if worker != nil {
+		return worker
+	}
+	return first
+}
+
+// uthread_cleanup in kern_fork.c saves only execmask (sys/signal.h)
+// from a departing thread. Only execsigs makes these bits visible again.
+func (s pendingSignal) execBit() uint32 {
+	switch s.sig {
+	case sigHangup, sigInterrupt, sigQuit, sigKill, 15, sigStop, sigTerminalStop,
+		sigCont, sigTerminalIn, sigTerminalOut, 30, 31: // TERM, USR1 and USR2
+		return 1 << (s.sig - 1)
+	}
+	return 0
+}
+
+func (p *Process) retireSignals(t *thread) {
+	p.pending = slices.DeleteFunc(p.pending, func(s pendingSignal) bool {
+		if s.to != t {
+			return false
+		}
+		p.execSignals |= s.execBit()
+		return true
+	})
+}
+
+// exec also retires any other live threads. Keep the caller's own set
+// intact, including caught SIGWINCH, as measured in sigtarget.c.
+func (p *Process) execPending(next *Process) {
+	saved := p.execSignals
+	for _, s := range p.pending {
+		if s.forThread(p.current) {
+			s.to = next.current
+			next.pend(s)
+		} else {
+			saved |= s.execBit()
+		}
+	}
+	for sig := uint64(1); sig < numSignals && saved != 0; sig++ {
+		if saved>>(sig-1)&1 != 0 {
+			next.pend(pendingSignal{sig: sig, to: next.current})
+			saved &^= 1 << (sig - 1)
+		}
+	}
 }
 
 const sigIO = 23
 
-// sendSignal sends the process a signal. It ends the process or does nothing at once, if that is
-// what it does. One with a handler, or that every thread it could go to blocks, waits for a
-// thread to take it, and a thread that waits in a call a signal interrupts is brought back.
+// sendSignal posts a signal to one thread. The signal's disposition
+// determines whether it waits for a handler or takes effect immediately.
 func (p *Process) sendSignal(s pendingSignal) {
 	p.quiet = false
 	if p.exited {
@@ -806,59 +878,56 @@ func (p *Process) sendSignal(s pendingSignal) {
 	if !s.threadOnly {
 		p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
 	}
-	woke := false
-	if s.sig == sigCont && p.stopped {
-		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return signalsStop[w.sig] })
-		p.goOn()
-		woke = true
-	}
-	if s.sig != sigKill && s.sig != sigStop && p.handed(s) {
-		return // a thread that waited for it in sigwait has it, and nothing else is done with it
-	}
 	handler := p.sigactions[s.sig].handler
-	if s.sig == sigCont {
-		// A stop that waited is let go. One that is stopped goes on, whatever it then does
-		// with the signal; one that is going is marked as sent it unless every thread
-		// blocks it. As measured.
-		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return signalsStop[w.sig] })
-		if !woke && (p.stopped || slices.ContainsFunc(p.threads, s.takes)) {
-			p.goOn()
+	// psignal_internal reports ignored signals to kqueue, but discards
+	// them even for sigwait. SIGCONT always retains its resume action.
+	if s.sig != sigCont && (handler == sigIgnore || handler == 0 && signalsIgnored[s.sig]) {
+		return
+	}
+	if s.to == nil {
+		s.to = p.signalThread(s)
+		if s.to == nil {
+			return
 		}
 	}
-	// A signal that stops, unless it is ignored or is one of a terminal's sent to a group
-	// with nobody to see to it, lets go a SIGCONT that waited, as measured.
+	takes := s.takes(s.to)
 	stops := signalsStop[s.sig] && (handler == 0 || s.sig == sigStop)
-	takes := slices.ContainsFunc(p.threads, s.takes)
+	if s.sig == sigCont {
+		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool {
+			return w.forThread(s.to) && signalsStop[w.sig]
+		})
+		if p.stopped || takes {
+			p.goOn()
+		}
+	} else if signalsStop[s.sig] {
+		if stops && s.sig != sigStop && takes && s.to.sigwait == 0 && p.m.orphaned(p.group()) {
+			return
+		}
+		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool {
+			return w.forThread(s.to) && w.sig == sigCont
+		})
+	}
+	if s.sig != sigKill && s.sig != sigStop && p.handed(s) {
+		return
+	}
 	// XNU psignal_internal returns for KERN_SIG_HOLD before recording
 	// sender details. A caught SIGIO unblocked later has zero siginfo fields.
 	if !takes && handler != 0 && s.sig == sigIO {
 		s.pid, s.uid, s.status, s.code = 0, 0, 0, 0
 	}
-	left := stops && s.sig != sigStop && p.m.orphaned(p.group()) && takes
-	if signalsStop[s.sig] && handler != sigIgnore && !left {
-		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return w.sig == sigCont })
-	}
 	switch {
 	case s.sig == sigKill:
 		p.endBySignal(sigKill)
 		return
-	case left: // nobody would set it going again
-		return
-	case stops && (s.sig == sigStop || takes):
-		p.stop(s.sig)
-		return
-	case stops: // every thread blocks it: it waits, and stops the process when one lets it through (or sigwait takes it)
+	case !takes && s.sig != sigStop:
 		p.pend(s)
 		return
-	case handler == sigIgnore:
+	case stops:
+		p.stop(s.sig)
 		return
-	case handler == 0 && signalsIgnored[s.sig]:
-		if !takes {
-			p.pend(s)
-		}
+	case handler == sigIgnore || handler == 0 && signalsIgnored[s.sig]:
 		return
-	}
-	if handler == 0 && takes {
+	case handler == 0:
 		p.endBySignal(int(s.sig))
 		return
 	}

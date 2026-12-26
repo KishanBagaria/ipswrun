@@ -694,6 +694,7 @@ func (t *thread) releaseExcPorts() {
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	p.retireSignals(t)
 	t.abandonSend()
 	if t.of != nil {
 		t.of.quiet = false
@@ -784,41 +785,58 @@ func (t *thread) restoreWaitMask() {
 	}
 }
 
-// sysSigwait is sigwait(set, &which): the thread waits to be handed one of a set of signals,
-// and is: with no handler run, whether or not it blocks the signal and whatever is to be done
-// with it otherwise, as measured (tests/kernel/signals/sigwaits.c) and as the source has it
-// (psignal looks for a thread that waits for the signal before anything else). One that
-// already waits to be taken is handed over at once. A set of no signals is EINVAL.
+// __sigwait_nocancel in kern_sig.c searches the process in thread order,
+// then takes the lowest numbered matching signal on the first such thread.
+// Even pthread_kill can be collected by another thread this way (sigtarget.c).
 func sysSigwait(p *Process, a []uint64) int64 {
-	t := p.current
+	if a[0] == 0 {
+		return -eINVAL
+	}
 	set := p.u32(a[0]) &^ (1<<(sigKill-1) | 1<<(sigStop-1))
 	if set == 0 {
 		return -eINVAL
 	}
-	for i, s := range p.pending {
-		if set>>(s.sig-1)&1 != 0 && (s.to == nil || s.to == t) {
-			p.pending = slices.Delete(p.pending, i, i+1)
-			p.write(a[1], le32(uint32(s.sig)))
+	for _, t := range p.threads {
+		at := -1
+		for i, s := range p.pending {
+			if s.forThread(t) && set>>(s.sig-1)&1 != 0 && (at < 0 || s.sig < p.pending[at].sig) {
+				at = i
+			}
+		}
+		if at >= 0 {
+			sig := p.pending[at].sig
+			p.pending = slices.Delete(p.pending, at, at+1)
+			if a[1] != 0 {
+				p.write(a[1], le32(uint32(sig)))
+			}
 			return 0
 		}
 	}
+	t := p.current
 	t.sigwait, t.sigwaitOut = set, a[1]
 	p.wait(waitSignal, 0, time.Time{}, result{})
 	return 0
 }
 
-// handed gives a signal to a thread that waits for it in sigwait, if one does.
+// Once asleep, only a signal posted to this waiter can complete the call.
+// A bad output address fails the wait after consuming the signal.
 func (p *Process) handed(s pendingSignal) bool {
-	for _, t := range p.threads {
-		if t.state != waiting || t.kind != waitSignal || t.sigwait>>(s.sig-1)&1 == 0 || s.to != nil && s.to != t {
-			continue
-		}
-		p.write(t.sigwaitOut, le32(uint32(s.sig)))
-		t.sigwait, t.answer = 0, &result{}
-		t.wake()
-		return true
+	t := s.to
+	if t.sigwait>>(s.sig-1)&1 == 0 {
+		return false
 	}
-	return false
+	t.answer = &result{}
+	if t.sigwaitOut != 0 {
+		was := p.checkProt
+		p.checkProt = true
+		if !p.writes(t.sigwaitOut, le32(uint32(s.sig))) {
+			t.answer = &result{x0: eFAULT, carry: true}
+		}
+		p.checkProt = was
+	}
+	t.sigwait, t.sigwaitOut = 0, 0
+	t.wake()
+	return true
 }
 
 // sysSemwaitSignal is how libc sleeps: a wait on no semaphore, with a timeout relative or, with

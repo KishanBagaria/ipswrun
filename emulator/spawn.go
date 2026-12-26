@@ -911,13 +911,8 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	next.controlt = p.controlt // the same process
 	p.keepIgnored(next, sigdefault)
 	next.current.sigmask, next.itimer, next.execed = sigmask, p.itimer, true
-	p.cpuLook()                   // a timer that ran out as it came here has its signal wait with the others
-	for _, s := range p.pending { // a signal that waits goes on waiting, for the one thread there now is
-		if s.forThread(p.current) {
-			s.to = nil
-			next.pending = append(next.pending, s)
-		}
-	}
+	p.cpuLook() // a timer that ran out as it came here has its signal wait with the others
+	p.execPending(next)
 	customFDs := len(actions) > 0 || closeAll
 	if customFDs {
 		if errno := next.inheritFDs(p, actions, closeAll, true); errno != 0 {

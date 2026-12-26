@@ -1,0 +1,59 @@
+exec 0 posted 68847007 before 68847007 after 68847007
+exec 1 posted 68847007 before 0 after 60044007
+exec 2 posted 68847007 before 0 after 60044007
+exec 3 posted 68847007 before 0 after 40044007
+exec 4 posted 68847007 before 0 after 40044007
+exec 5 posted 68847007 before 0 after 60044007
+null set 22
+signal 30 ignored 0 pending 1 got 30
+signal 30 ignored 1 pending 0 got 31
+signal 20 ignored 0 pending 0 got 31
+signal 20 ignored 1 pending 0 got 31
+signal 23 ignored 0 pending 0 got 31
+signal 23 ignored 1 pending 0 got 31
+signal 28 ignored 0 pending 0 got 31
+signal 28 ignored 1 pending 0 got 31
+signal 16 ignored 0 pending 0 got 31
+signal 16 ignored 1 pending 0 got 31
+signal 29 ignored 0 pending 0 got 31
+signal 29 ignored 1 pending 0 got 31
+signal 19 ignored 0 pending 1 got 19
+signal 19 ignored 1 pending 1 got 19
+block 0 send 0 step 0 worker 0/0 main 0 before 1 who 1 calls 1
+block 0 send 1 step 0 worker 0/0 main 0 before 1 who 1 calls 1
+block 0 send 2 step 0 worker 0/0 main 0 before 1 who 2 calls 1
+block 0 send 3 step 0 worker 0/0 main 0 before 1 who 2 calls 1
+block 1 send 0 step 0 worker 0/0 main 0 before 1 who 2 calls 1
+block 1 send 1 step 0 worker 0/0 main 1 before 0 who 1 calls 1
+block 1 send 2 step 0 worker 0/0 main 0 before 1 who 2 calls 1
+block 1 send 3 step 0 worker 0/0 main 0 before 1 who 2 calls 1
+block 2 send 0 step 0 worker 0/0 main 0 before 1 who 1 calls 1
+block 2 send 1 step 0 worker 0/0 main 0 before 1 who 1 calls 1
+block 2 send 2 step 0 worker 1/1 main 0 before 0 who 0 calls 0
+block 2 send 3 step 0 worker 1/1 main 0 before 0 who 0 calls 0
+block 3 send 0 step 0 worker 0/0 main 1 before 0 who 1 calls 1
+block 3 send 1 step 0 worker 0/0 main 1 before 0 who 1 calls 1
+block 3 send 2 step 0 worker 1/1 main 0 before 0 who 0 calls 0
+block 3 send 3 step 0 worker 1/1 main 0 before 0 who 0 calls 0
+block 3 send 0 step 1 worker 0/0 main 1 before 0 who 1 calls 1
+block 3 send 1 step 1 worker 0/0 main 1 before 0 who 1 calls 1
+block 3 send 2 step 1 worker 1/0 main 0 before 1 who 2 calls 1
+block 3 send 3 step 1 worker 1/0 main 0 before 1 who 2 calls 1
+block 3 send 0 step 2 worker 0/0 main 0 before 0 who 0 calls 0
+block 3 send 1 step 2 worker 0/0 main 0 before 0 who 0 calls 0
+block 3 send 2 step 2 worker 1/0 main 0 before 0 who 0 calls 0
+block 3 send 3 step 2 worker 1/0 main 0 before 0 who 0 calls 0
+two 0 first 30 pending 0
+two 1 first 30 pending 2
+two 2 first 30 pending 0
+two 3 first 30 pending 2
+immediate 0 result 0 pending 0
+immediate 1 result 14 pending 0
+wait 0 result 0 got 30 worker 0 main 0 early 0 calls 0 who 0
+wait 1 result 0 got 31 worker 1 main 0 early 0 calls 0 who 0
+wait 2 result 0 got 30 worker 0 main 0 early 0 calls 1 who 2
+wait 3 result 0 got 0 worker 0 main 0 early 0 calls 0 who 0
+wait 4 result 14 got 0 worker 0 main 0 early 0 calls 0 who 0
+wait 5 result 0 got 30 worker 0 main 0 early 0 calls 1 who 1
+workqueue competing 0 calls 1 who 3
+workqueue competing 1 calls 1 who 2

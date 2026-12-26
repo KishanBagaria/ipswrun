@@ -2,6 +2,16 @@ package emulator
 
 import "testing"
 
+// SIGIO is discarded under SIG_DFL. Give each synthetic process a
+// thread and a handler so a notification to the wrong owner is seen too.
+func catchAsyncSignals(m *Machine) {
+	for _, p := range m.procs {
+		p.current = &thread{of: p}
+		p.threads = []*thread{p.current}
+		p.sigactions[sigIO].handler = dataAddr
+	}
+}
+
 func TestPipeAsyncGuestGroup(t *testing.T) {
 	m := &Machine{}
 	writer := &Process{m: m, pid: 11, uid: 501}
@@ -9,6 +19,7 @@ func TestPipeAsyncGuestGroup(t *testing.T) {
 	member := &Process{m: m, pid: 13, pgroup: 12}
 	exited := &Process{m: m, pid: 14, pgroup: 12, exited: true}
 	m.procs = []*Process{writer, leader, member, exited}
+	catchAsyncSignals(m)
 	q := &pipe{size: pipeSize, alloc: pipeBuf, readers: 1, writers: 1}
 	f := &pipeFD{pipe: q}
 	f.fcntlSpecial(leader, 6, uint64(-leader.pid))
