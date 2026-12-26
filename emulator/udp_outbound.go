@@ -5,7 +5,7 @@ import "golang.org/x/sys/unix"
 // Outbound UDP beyond the machine for runs given --network (Config.Network): mirrors
 // outbound.go for TCP. When a UDP socket connects or sends to an address beyond the machine,
 // it opens a non-blocking host UDP socket, forwards sends through the host's kernel, and runs
-// a background reader goroutine that posts incoming datagrams back onto the machine thread.
+// a goroutine that tells the machine when to read the host socket.
 
 func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 	u := s.udpProto()
@@ -92,6 +92,62 @@ func sameUDPSource(from, peer []byte) bool {
 // A saved outside association, conversely, has no open host socket.
 func (u *udp) outsidePeer() bool {
 	return u.connected && u.local != nil && u.distant != nil
+}
+
+// A receive-first protocol can be waiting for an unsolicited packet
+// without ever having sent on this socket. Keep the host binding alive
+// while a thread or an enabled read filter is waiting for it.
+func (m *Machine) udpReadPending(s *socket) bool {
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		same := func(f fd) bool {
+			sf, ok := f.(*socketFD)
+			return ok && sf.sock == s
+		}
+		for _, t := range p.threads {
+			if t.state != waiting {
+				continue
+			}
+			if t.kind == waitPipe && t.pipeOp != nil && !t.pipeOp.sending && same(t.pipeOp.f) {
+				return true
+			}
+			if t.polling != nil {
+				for b := t.polling.entries; len(b) >= 8; b = b[8:] {
+					if le.Uint16(b[4:])&(pollReading|pollHangup) != 0 && same(p.fds[uint64(le.Uint32(b))]) {
+						return true
+					}
+				}
+			}
+			if t.selecting != nil {
+				set := t.selecting.asked[0]
+				for n, f := range p.fds {
+					if n/8 < uint64(len(set)) && set[n/8]>>(n%8)&1 != 0 && same(f) {
+						return true
+					}
+				}
+			}
+		}
+		// A user kqueue can itself be watched by poll or another kqueue.
+		for _, f := range p.fds {
+			if q, ok := f.(*userKqueue); ok {
+				for _, note := range q.notes {
+					if !note.disabled && !note.vanished && note.event.filter == filterRead && same(p.fds[note.event.ident]) {
+						return true
+					}
+				}
+			}
+		}
+		for _, q := range p.kqueues {
+			for key, w := range q.pipes {
+				if w.flags&evDisable == 0 && key.filter == filterRead && same(p.fds[key.ident]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // udp_output picks a source for a send without changing the wildcard

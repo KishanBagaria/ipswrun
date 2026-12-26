@@ -5959,8 +5959,14 @@ func (d *snapDecoder) restoreUDPPorts(sm *snapshotMachine) error {
 		for _, other := range held {
 			// An explicit loopback bind can coexist with an
 			// outside association on the same port.
-			if other == nil || other.udpProto() == nil || u.any || other.udpProto().any ||
-				!u.outsidePeer() && !other.udpProto().outsidePeer() {
+			if other == nil || other.udpProto() == nil {
+				return fmt.Errorf("socket %d: invalid legacy UDP port %d", sk.ID, u.port)
+			}
+			// in_pcbconnect and in6_pcbconnect reject an identical
+			// endpoint pair even when both sockets use SO_REUSEPORT.
+			v := other.udpProto()
+			if u.any || v.any || !u.outsidePeer() && !v.outsidePeer() ||
+				sameUDPSource(u.local, v.local) && sameUDPSource(u.distant, v.distant) {
 				return fmt.Errorf("socket %d: conflicting legacy UDP port %d", sk.ID, u.port)
 			}
 		}

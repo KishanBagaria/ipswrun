@@ -219,17 +219,18 @@ func (o *outboundDgram) wake() {
 	o.m.streamChanged(o.s.pair.id)
 }
 
+func datagramReady(fd uintptr) bool {
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(poll, 0)
+	return err != nil || n != 0
+}
+
 // Wait for readiness without consuming any data or pending error.
 // The machine can then drain the old receive queue synchronously before
 // changing UDP peers, even if the event is still waiting to be served.
 func (o *outboundDgram) readLoop() {
-	ready := func(fd uintptr) bool {
-		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		n, err := unix.Poll(poll, 0)
-		return err != nil || n != 0
-	}
 	taken := make(chan struct{}, 1)
-	for o.raw.Read(ready) == nil {
+	for o.raw.Read(datagramReady) == nil {
 		o.m.post(func() {
 			o.receiveHost(false)
 			taken <- struct{}{}
@@ -396,7 +397,13 @@ func (m *Machine) hostBusy() bool {
 		return true
 	}
 	for o := range m.dgramHosts {
-		if u := o.s.udpProto(); u == nil || !u.outsidePeer() || u.sent {
+		if u := o.s.udpProto(); u == nil || !u.outsidePeer() || u.sent || m.udpReadPending(o.s) {
+			return true
+		}
+		// Guest-queued packets and errors are saved. Those still on
+		// the host need their readiness event to run first.
+		var ready bool
+		if err := o.raw.Control(func(fd uintptr) { ready = datagramReady(fd) }); err != nil || ready {
 			return true
 		}
 	}

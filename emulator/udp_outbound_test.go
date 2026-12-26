@@ -4,6 +4,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Exercise the host send path directly with a peer on the host's own
@@ -237,6 +239,30 @@ func TestUDPRestoreOutsidePeer(t *testing.T) {
 		if m.hostBusy() {
 			t.Error("idle UDP connection prevents warmup from settling")
 		}
+		m.mbufs = layoutFor(288, 288)
+		var local unix.Sockaddr
+		if ctl := s.udpProto().host.control(func(fd int) { local, err = unix.Getsockname(fd) }); ctl != nil || err != nil {
+			t.Errorf("host address: %v, %v", ctl, err)
+			return
+		}
+		to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: local.(*unix.SockaddrInet4).Port}
+		if _, err := peer.WriteToUDP([]byte("inbound"), to); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case ready := <-m.events:
+			if !m.hostBusy() {
+				t.Error("warmup settled before reading a pending host packet")
+			}
+			ready()
+		case <-time.After(3 * time.Second):
+			t.Error("no readiness for inbound datagram")
+			return
+		}
+		if m.hostBusy() {
+			t.Error("guest-queued packet cannot settle")
+		}
 		e := snapEncoder{pairIDs: make(map[*socketPair]uint32)}
 		saved := e.encodeSocket(s, 1)
 		port := s.udpProto().port
@@ -253,6 +279,10 @@ func TestUDPRestoreOutsidePeer(t *testing.T) {
 				return
 			}
 			r := d.sockets[1]
+			if got := r.udpProto().waiting; len(got) != 1 || string(got[0].data) != "inbound" {
+				t.Errorf("legacy %t: lost inbound UDP packet", legacy)
+				return
+			}
 			f := newSocketFD(r, 2)
 			if held := m.udpPorts[port]; len(held) != 1 || held[0] != r || r.udpProto().host != nil {
 				t.Errorf("legacy %t: lost binding or opened host on restore", legacy)
@@ -450,4 +480,76 @@ func TestUDPHostQueuedBeforeSwitch(t *testing.T) {
 			t.Error("accepted a stale source after reconnect")
 		}
 	})
+}
+
+func TestUDPReadPending(t *testing.T) {
+	m := &Machine{}
+	s, other := m.udpEnd(false, false), m.udpEnd(false, false)
+	f, alt := newSocketFD(s, 2), newSocketFD(other, 2)
+	p := &Process{fds: map[uint64]fd{3: f, 4: alt}}
+	m.procs = []*Process{p}
+	check := func(name string, want bool) {
+		t.Helper()
+		if got := m.udpReadPending(s); got != want {
+			t.Errorf("%s: pending %t, want %t", name, got, want)
+		}
+	}
+	w := &thread{state: waiting, kind: waitPipe, pipeOp: &pipeOp{f: alt}}
+	p.threads = []*thread{w}
+	check("unrelated receive", false)
+	w.pipeOp.f = f
+	check("recv", true)
+	w.pipeOp = nil
+	w.polling = &polling{entries: le32(4, pollIn, 3, pollOut)}
+	check("poll output", false)
+	w.polling.entries = le32(4, pollIn, 3, pollRdNorm)
+	check("poll input", true)
+	w.polling = nil
+	w.selecting = &selecting{}
+	w.selecting.asked[0] = []byte{1 << 4}
+	check("unrelated select", false)
+	w.selecting.asked[0][0] |= 1 << 3
+	check("select", true)
+	w.selecting = nil
+	n := &knote{event: kevent{filter: filterRead, ident: 3}}
+	q := &userKqueue{notes: []*knote{n}}
+	p.fds[5] = q
+	w.kevent = &keventWait{q: q}
+	check("kevent", true)
+	w.kevent = nil
+	w.polling = &polling{entries: le32(5, pollIn)}
+	check("nested kqueue", true)
+	n.disabled = true
+	check("disabled", false)
+	key := pipeWatch{filter: filterRead, ident: 3}
+	p.kqueues = map[uint64]*kqueue{1: {pipes: map[pipeWatch]kevent{key: {}}}}
+	check("workqueue", true)
+	p.kqueues[1].pipes[key] = kevent{flags: evDisable}
+	check("disabled workqueue", false)
+}
+
+// Native connect with two SO_REUSEPORT bindings to the same local
+// address returns EADDRINUSE for equal peers and 0 for distinct peers.
+func TestUDPRestoreDuplicateAssociation(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		m := &Machine{udpPorts: map[uint16][]*socket{}}
+		d := snapDecoder{m: m, sockets: map[uint32]*socket{}}
+		sm := &snapshotMachine{}
+		for id := uint32(1); id <= 2; id++ {
+			s := m.udpEnd(false, false)
+			u := s.udpProto()
+			u.local, u.port = tcpName(false, 50001), 50001
+			u.connected, u.far, u.farOlder = true, 50002, true
+			if !same && id == 2 {
+				u.far++
+			}
+			u.distant = tcpName(false, u.far)
+			u.distant[15] = byte(id) // sin_zero padding
+			d.sockets[id] = s
+			sm.Sockets = append(sm.Sockets, snapSocket{ID: id, UDP: &snapUDP{Local: u.local}})
+		}
+		if err := d.restoreUDPPorts(sm); (err != nil) != same {
+			t.Errorf("same peer %t: restore returned %v", same, err)
+		}
+	}
 }
