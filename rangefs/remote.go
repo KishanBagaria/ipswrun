@@ -59,7 +59,7 @@ type inflightFetch struct {
 	done chan struct{}
 }
 
-// extent is a run of remote bytes held in memory when no disk cache is configured.
+// extent is a run of remote bytes held in memory without a writable disk cache.
 type extent struct {
 	off, n int64
 	data   []byte
@@ -68,10 +68,10 @@ type extent struct {
 // rangeReader is an HTTP io.ReaderAt. A read fetches the bytes it asks for and no more, unless it
 // is small and starts where the previous read ended: scattered lookups stay exact, and only a
 // sequential stream of small reads is read ahead. Large reads and concurrent callers fetch
-// disjoint ranges in parallel while committing contiguous chunks in offset order. With a cache
-// directory, fetched bytes are kept packed in an append-only data file plus a compact binary
-// index; without one, they are kept in memory up to memBytes. A response that is not exactly the
-// requested range is an error.
+// disjoint ranges in parallel while committing contiguous chunks in offset order. A writable
+// cache keeps fetched bytes in a packed data file with a compact binary index. Otherwise
+// they are held in memory up to memBytes. A read-only mount can still supply cached ranges.
+// A response that is not exactly the requested range is an error.
 type rangeReader struct {
 	mu          sync.Mutex
 	client      *http.Client
@@ -82,8 +82,9 @@ type rangeReader struct {
 	size        int64
 	dir         string
 	disk        *diskCache
-	extents     []*extent        // in-memory extents by offset (when disk == nil)
-	loaded      []*extent        // in-memory extents, oldest first (when disk == nil)
+	writeErr    error            // why an online reader could only open the disk cache for reading
+	extents     []*extent        // in-memory extents by offset
+	loaded      []*extent        // in-memory extents, oldest first
 	inflight    []*inflightFetch // ranges currently being fetched over HTTP
 	held        int64
 	lastEnd     int64   // where the previous read ended
@@ -170,6 +171,14 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 	}
 	if cacheDir != "" {
 		dc, err := openDiskCache(cacheDir, url, r.size, offline)
+		if !offline && (errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EACCES)) {
+			// A VM can share the host's warm cache read-only. Reopen
+			// under the same prune lock and keep new ranges in memory.
+			// Preserve the original error if there is no readable cache.
+			if ro, readErr := openDiskCache(cacheDir, url, r.size, true); readErr == nil {
+				r.writeErr, dc, err = err, ro, nil
+			}
+		}
 		if offline && os.IsNotExist(err) {
 			return fail(fmt.Errorf("%w: no cached ranges for %s", ErrOfflineMiss, url))
 		}
@@ -248,7 +257,7 @@ func (r *rangeReader) storeLocked(start int64, b []byte) error {
 	if r.closed {
 		return os.ErrClosed
 	}
-	if r.disk != nil {
+	if r.disk != nil && r.writeErr == nil {
 		if err := r.disk.put(start, b); err != nil {
 			return fmt.Errorf("write cache: %w", err)
 		}
@@ -290,14 +299,16 @@ func (r *rangeReader) fetchRange(ctx context.Context, client *http.Client, start
 
 // cached copies into p what is already held at pos, or returns 0 and where the next held byte is.
 func (r *rangeReader) cached(p []byte, pos int64) (int, int64) {
-	if r.disk != nil {
-		return r.disk.read(p, pos)
-	}
 	e, next := r.find(pos)
-	if e == nil {
-		return 0, next
+	if e != nil {
+		return copy(p, e.data[pos-e.off:]), 0
 	}
-	return copy(p, e.data[pos-e.off:]), 0
+	if r.disk != nil {
+		n, diskNext := r.disk.read(p, pos)
+		// A gap ends at the next extent in either cache.
+		return n, min(next, diskNext)
+	}
+	return 0, next
 }
 
 type chunkResult struct {

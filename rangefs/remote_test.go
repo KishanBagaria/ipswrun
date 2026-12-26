@@ -1050,3 +1050,67 @@ func TestUnmendableRequestEndsTheReadAtOnce(t *testing.T) {
 		t.Errorf("an unmendable request was asked again: %s", said)
 	}
 }
+
+// A Linux VM can share the Mac's range cache on a read-only mount.
+// A networked run may need ranges on both sides of a cached one.
+func TestOnlineReadOnlyCache(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open a 0400 data file for writing")
+	}
+	o, url := serve(t, 1024)
+	dir := t.TempDir()
+	const size = 1024
+	w, err := openDiskCache(dir, url, size, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.put(64, o.data[64:192]); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.put(256, o.data[256:320]); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	writeCachedSize(dir, url, size)
+	for _, name := range []string{"data", "index"} {
+		if err := os.Chmod(filepath.Join(w.dir, name), 0400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := newRangeReader(url, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	read(t, r, o, 32, 352)
+	read(t, r, o, 0, 384)
+	read(t, r, o, 0, 384)
+	o.mu.Lock()
+	got := slices.Clone(o.ranges)
+	o.mu.Unlock()
+	want := [][2]int64{{32, 32}, {192, 64}, {320, 64}, {0, 32}}
+	if !slices.Equal(got, want) {
+		t.Errorf("GETs %v, want %v", got, want)
+	}
+	image := &Image{remote: r}
+	if err := image.Prefetch(t.Context(), []Range{{64, 128}}, nil); err != nil {
+		t.Errorf("prefetch already on disk: %v", err)
+	}
+	if err := image.Prefetch(t.Context(), []Range{{0, 32}}, nil); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("prefetch missing on disk returned %v", err)
+	}
+	if st := InspectCache(url, dir); st.CachedBytes != 192 {
+		t.Errorf("cache on disk changed: %+v", st)
+	}
+	off, err := newRangeReaderMode(url, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer off.Close()
+	read(t, off, o, 64, 128)
+	if _, err := off.ReadAt(make([]byte, 32), 32); !errors.Is(err, ErrOfflineMiss) {
+		t.Errorf("offline read of memory-only bytes returned %v", err)
+	}
+}

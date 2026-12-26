@@ -168,7 +168,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--disk <image>` | give a `VirtualMac2,1` a disk: a raw disk image, whose partitions and APFS containers and volumes Apple's own drivers publish in the I/O Registry. The guests' files are not on it (see `--data`), and what the drivers write is written to the image |
 | `--root` | run the guest as root, as `sudo` does |
 | `--network` | let the guests make TCP, UDP and ICMP connections and DNS lookups beyond the emulated machine, by sockets of this computer's ([`limits.md`](limits.md#tcp-beyond-the-machine)). Without it the machine has no network but itself (127.0.0.1 and ::1), and is told there is no way to any other address, as a Mac with no network is |
-| `--cache <dir>` | where downloaded image ranges and the pinned `libunicorn` (when using Unicorn) are kept between runs (default: `ipswrun/cache` in the user cache directory) |
+| `--cache <dir>` | where downloaded image ranges and the pinned `libunicorn` (when using Unicorn) are kept between runs (default `ipswrun/cache` in the user cache directory). With an existing read-only range cache, online runs keep newly fetched ranges in memory for that run. |
 | `--prune-cache` | remove cached restore image downloads from `--cache`, skipping images locked by other runs on this host, then exit |
 | `--stream-compressed` | allow downloading one compressed disk image member front to back, for macOS 13 and 14 and iOS 16 and 17 |
 | `--report <file>` | write a JSON summary: version, build, shared cache UUID, exit code, pages mapped, requests, bytes and seconds. `{build}` and `{version}` as in `--home` |

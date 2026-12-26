@@ -38,7 +38,8 @@ func (m *Image) Reads() []Range {
 // A run fetches each part when a guest comes to need it, and the guest waits for it: where it is known
 // what a run will need, having it first takes a fraction of the time. progress, if not nil, is told how many
 // bytes of those to be fetched have been, first of none. It does nothing for a local image, or without a
-// cache directory. When it is stopped by ctx or an error, what was fetched is kept.
+// cache directory. A read-only cache that lacks a requested range returns its write error.
+// When it is stopped by ctx or an error, what was fetched is kept.
 func (m *Image) Prefetch(ctx context.Context, ranges []Range, progress func(done, total int64)) error {
 	r := m.remote
 	if r == nil || r.offline {
@@ -76,6 +77,9 @@ func (m *Image) Prefetch(ctx context.Context, ranges []Range, progress func(done
 	r.mu.Unlock()
 	if len(missing) == 0 {
 		return nil
+	}
+	if r.writeErr != nil {
+		return r.writeErr
 	}
 	var chunks []byteRange
 	var done, total int64

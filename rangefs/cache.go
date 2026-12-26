@@ -50,8 +50,8 @@ func cacheImageDir(cacheDir, url string, size int64) string {
 	return filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
 }
 
-// An offline reader may be sharing a read-only cache mount. It takes
-// the same prune lock but never creates or repairs range data or indexes.
+// A reader on a read-only cache mount takes the same prune lock but
+// never creates or repairs range data or indexes.
 func openDiskCache(cacheDir, url string, size int64, readOnly bool) (*diskCache, error) {
 	dir := cacheImageDir(cacheDir, url, size)
 	lockFile, err := lockInUse(dir, readOnly)
