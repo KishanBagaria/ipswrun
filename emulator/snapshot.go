@@ -763,6 +763,7 @@ type snapRangeWait struct {
 }
 
 type snapPolling struct {
+	Closed           []uint64
 	StdinHangupSpent bool
 	Vnodes           []snapVnodeWatch
 	Entries          []byte
@@ -3782,6 +3783,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		}
 		if th.polling != nil {
 			pl := &snapPolling{FDs: th.polling.fds, Count: uint64(len(th.polling.entries) / 8), Entries: slices.Clone(th.polling.entries), StdinFD: th.polling.stdinFD, StdinHangupSpent: th.polling.stdinHangupSpent, HasKQ: th.polling.hasKQ}
+			pl.Closed = slices.Sorted(maps.Keys(th.polling.closed))
 			for _, uq := range th.polling.kqs {
 				pl.KQIDs = append(pl.KQIDs, e.kqID(uq))
 			}
@@ -7212,6 +7214,12 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				return fmt.Errorf("snapshot lacks the private descriptor array for a pending poll")
 			}
 			pl := &polling{fds: ts.Polling.FDs, entries: slices.Clone(ts.Polling.Entries), stdinFD: d.stdinFD(ts.Polling.StdinFD), stdinHangupSpent: ts.Polling.StdinHangupSpent, hasKQ: ts.Polling.HasKQ}
+			if len(ts.Polling.Closed) != 0 {
+				pl.closed = make(map[uint64]bool)
+				for _, n := range ts.Polling.Closed {
+					pl.closed[n] = true
+				}
+			}
 			for _, qid := range ts.Polling.KQIDs {
 				pl.kqs = append(pl.kqs, d.kqs[qid])
 			}

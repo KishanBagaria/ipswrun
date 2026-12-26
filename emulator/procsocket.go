@@ -191,7 +191,7 @@ func (p *Process) socketNotes(s *socket) (notes [2]bool) {
 		fds := w.entries
 		for i := 0; i < len(fds)/8; i++ {
 			if matches(uint64(le.Uint32(fds[i*8:]))) {
-				events := le.Uint16(fds[i*8+4:])
+				events := w.events(fds[i*8:])
 				if events&(pollReading|pollHangup) != 0 {
 					notes[0] = true
 				}

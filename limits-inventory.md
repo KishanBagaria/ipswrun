@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 919 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
 | Structured `// limit(...)` annotations | 504 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -169,7 +169,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/openonce.go`](emulator/openonce.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
 | [`emulator/pageaccount.go`](emulator/pageaccount.go) | 3 | unimplemented |
-| [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
+| [`emulator/pipes.go`](emulator/pipes.go) | 7 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 5 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 6 | unimplemented |
@@ -1683,13 +1683,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/pipes.go</code> (6)</summary>
+<summary><code>emulator/pipes.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.pipeFcntl` | `unimplemented` | O_ASYNC on an unsupported descriptor |
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
+| `Process.selectPipes` | `unimplemented` | select needs the descriptor table size missing from an older snapshot |
 | `Process.selectPipes` | `unimplemented` | select of /dev/fsevents or a watcher of the files' changes for anything but reading |
 | `Process.watchedPipes` | `unimplemented` | a workqueue descriptor with no readiness filter |
 | `sysPoll` | `unimplemented` | poll that waits for a descriptor that is no pipe's and no file's |

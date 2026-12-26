@@ -792,9 +792,9 @@ func (m *Machine) streamChanged(id uint64) {
 			if t.state != waiting || t.selecting == nil {
 				continue
 			}
-			if n := owner.selected(t.selecting); n > 0 {
+			if n := owner.selected(t.selecting, false); n != 0 {
 				t.selecting = nil
-				t.answer = &result{x0: uint64(n)}
+				t.answer = &result{x0: uint64(max(n, -n)), carry: n < 0}
 				t.wake()
 			}
 		}
@@ -901,77 +901,101 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	return f.ioctl(p, a)
 }
 
-// selectPipes is select where it is asked about a pipe or a file: it answers for the pipes,
-// which are ready or become ready, and the files, which always are, and waits as long as it is
-// told to. Of the other descriptors it is asked about it says what select says here of them all,
-// that they are not ready. False if none is a pipe or a file.
-func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
+// select and pselect use the same descriptor sets, but validate different
+// time structures before reading the masks (sys_generic.c, selectclose.c).
+func sysSelect(p *Process, a []uint64) int64 {
+	var timeout time.Duration
+	if at := a[4]; at != 0 {
+		tv := p.read(at, 16)
+		sec, usec := le.Uint64(tv), le.Uint32(tv[8:])
+		if sec > 100000000 || usec >= 1000000 {
+			return -eINVAL
+		}
+		timeout = relative(sec, uint64(usec)*1000)
+	}
+	return p.selectPipes(a, timeout)
+}
+
+func sysPselect(p *Process, a []uint64) int64 {
+	var timeout time.Duration
+	if at := a[4]; at != 0 {
+		sec, nsec := p.u64(at), p.u64(at+8)
+		if sec > 1<<31-1 || nsec > uint64(time.Second) {
+			return -eINVAL
+		}
+		timeout = relative(sec, nsec)
+	}
+	return p.selectPipes(a, timeout)
+}
+
+func (p *Process) selectPipes(a []uint64, timeout time.Duration) int64 {
+	if int32(a[0]) < 0 {
+		return -eINVAL
+	}
 	s := &selecting{sets: [3]uint64{a[1], a[2], a[3]}, stdinFD: -1}
-	size, found := align(a[0], 32)/8, false
+	// select_internal caps nd at the allocated table, and copies
+	// whole 32-bit words. Bits above nd do not participate in selcount.
+	if p.fdRoom == fdRoomUnknown && a[0] > fdRoomAtFirst && s.sets != [3]uint64{} {
+		p.unimplemented("select needs the descriptor table size missing from an older snapshot", a)
+		return -eNOSYS
+	}
+	nd := min(uint64(uint32(a[0])), uint64(p.fdRoom))
+	size := align(nd, 32) / 8
 	for i, set := range s.sets {
-		if set == 0 {
+		if set == 0 || size == 0 {
 			continue
 		}
-		s.asked[i] = p.read(set, size)
-		for n := range a[0] {
-			if s.asked[i][n/8]>>(n%8)&1 == 0 {
+		mask := p.read(set, size)
+		if rem := nd % 32; rem != 0 {
+			last := mask[size-4:]
+			le.PutUint32(last, le.Uint32(last)&(1<<rem-1))
+		}
+		s.asked[i] = mask
+	}
+	for i, mask := range s.asked {
+		for n := range uint64(len(mask) * 8) {
+			if mask[n/8]>>(n%8)&1 == 0 {
+				continue
+			}
+			switch f := p.fds[n].(type) {
+			case nil:
+				return -eBADF
+			case *fseWatcher, *fseDeviceFD:
+				if i != 0 {
+					p.unimplemented("select of /dev/fsevents or a watcher of the files' changes for anything but reading", a)
+					return -eNOSYS
+				}
+			case *stdioFile:
+				if i == 0 && f.isWaitableHostStdin() {
+					s.stdinFD = f.host
+					p.m.stdinWatched = true
+				}
+			}
+		}
+	}
+	now := a[4] != 0 && timeout == 0
+	if n := p.selected(s, now); n != 0 || now {
+		return n
+	}
+	p.current.selecting = s
+	p.wait(waitSelect, 0, p.after(timeout), result{})
+	return 0
+}
+
+// selscan works on a private copy. Only success (including a timeout)
+// copies out, and all three copyouts run even if one faults.
+func (p *Process) selected(s *selecting, now bool) int64 {
+	var out [3][]byte
+	var count int64
+	for i, asked := range s.asked {
+		out[i] = make([]byte, len(asked))
+		for n := range uint64(len(asked) * 8) {
+			if asked[n/8]>>(n%8)&1 == 0 {
 				continue
 			}
 			f := p.fds[n]
 			if f == nil {
-				continue
-			}
-			switch f.(type) {
-			case *fseWatcher, *fseDeviceFD:
-				if i != 0 { // only whether it can be read was measured
-					p.unimplemented("select of /dev/fsevents or a watcher of the files' changes for anything but reading", a)
-					return -eNOSYS, true
-				}
-			}
-			if supported, _ := f.selectCheck(i == 1); supported {
-				found = true
-				if i == 0 {
-					if sf, ok := f.(*stdioFile); ok && sf.isWaitableHostStdin() {
-						s.stdinFD = sf.host
-						p.m.stdinWatched = true
-					}
-				}
-			}
-		}
-	}
-	if !found {
-		return 0, false
-	}
-	if n := p.selected(s); n > 0 {
-		return n, true
-	}
-	for _, set := range s.sets { // none, unless one becomes ready
-		if set != 0 {
-			p.write(set, make([]byte, size))
-		}
-	}
-	var deadline time.Time
-	if a[4] != 0 {
-		if deadline = p.after(relative(p.u64(a[4]), p.u64(a[4]+8)*nanoseconds)); deadline.IsZero() {
-			return 0, true // not to wait at all
-		}
-	}
-	p.current.selecting = s
-	p.wait(waitSelect, 0, deadline, result{})
-	return 0, true
-}
-
-// selected writes which of the descriptors a select asked about are ready, if any is, and
-// returns how many.
-func (p *Process) selected(s *selecting) int64 {
-	var out [3][]byte
-	count := int64(0)
-	for i, asked := range s.asked {
-		out[i] = make([]byte, len(asked))
-		for n := range uint64(len(asked) * 8) {
-			f := p.fds[n]
-			if asked[n/8]>>(n%8)&1 == 0 || f == nil {
-				continue
+				return -eBADF
 			}
 			if i == 2 {
 				sf, ok := f.(*socketFD)
@@ -989,14 +1013,71 @@ func (p *Process) selected(s *selecting) int64 {
 			count++
 		}
 	}
-	if count > 0 {
-		for i, set := range s.sets {
-			if set != 0 {
-				p.write(set, out[i])
+	if (count > 0 || now) && !p.copySelect(s, out) {
+		return -eFAULT
+	}
+	return count
+}
+
+func (p *Process) copySelect(s *selecting, out [3][]byte) bool {
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() { p.checkProt = prev }()
+	ok := true
+	for i, set := range s.sets {
+		if set != 0 && !p.writes(set, out[i]) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+func (p *Process) selectTimeout(t *thread) result {
+	s := t.selecting
+	t.selecting = nil
+	for _, mask := range s.asked {
+		clear(mask)
+	}
+	if !p.copySelect(s, s.asked) {
+		return result{x0: eFAULT, carry: true}
+	}
+	return result{}
+}
+
+// selcount retains a fileproc until the wait ends. fp_drain wakes
+// select with EBADF, even on dup2 of a different descriptor referring
+// to the same open file. poll has only temporary knotes, dropped by
+// knote_fdclose. It must not notice reuse of the descriptor number.
+func (p *Process) closeSelect(n uint64) (held bool) {
+	for _, t := range p.threads {
+		if t.state != waiting || t.kind != waitSelect {
+			continue
+		}
+		if w := t.polling; w != nil {
+			for b := w.entries; len(b) >= 8; b = b[8:] {
+				if uint64(le.Uint32(b)) == n && w.events(b) != 0 {
+					if w.closed == nil {
+						w.closed = make(map[uint64]bool)
+					}
+					w.closed[n] = true
+					delete(w.vnodes, n)
+					p.wakePoll(t)
+					break
+				}
+			}
+		} else if s := t.selecting; s != nil {
+			for _, mask := range s.asked {
+				if n/8 < uint64(len(mask)) && mask[n/8]>>(n%8)&1 != 0 {
+					held = true
+					t.selecting = nil
+					t.answer = &result{x0: eBADF, carry: true}
+					t.wake()
+					break
+				}
 			}
 		}
 	}
-	return count
+	return held
 }
 
 // pipeWatch names a kqueue's interest in reading or in writing an end of a pipe, which is kept
@@ -1210,6 +1291,7 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 
 // polling is a poll that waits: for which descriptors, and where to answer.
 type polling struct {
+	closed           map[uint64]bool // one-shot watches detached while asleep
 	stdinHangupSpent bool
 	fds              uint64
 	vnodes           map[uint64]*vnodeWatch
@@ -1261,6 +1343,13 @@ func (p *Process) pollFileEvents(w *polling, n uint64, events uint16) uint16 {
 	return answer
 }
 
+func (w *polling) events(entry []byte) uint16 {
+	if w.closed[uint64(le.Uint32(entry))] {
+		return 0
+	}
+	return le.Uint16(entry[4:])
+}
+
 // pollAll answers a poll's descriptors, and returns how many have something to say; false if
 // one of them is of a kind nothing here answers for.
 func (p *Process) pollAll(w *polling) (count int64, known bool) {
@@ -1275,7 +1364,7 @@ func (p *Process) pollAll(w *polling) (count int64, known bool) {
 	seen := make(map[int32]uint16)
 	for i := len(out)/8 - 1; i >= 0; i-- {
 		fdNum := int32(le.Uint32(out[8*i:]))
-		events := le.Uint16(out[8*i+4:])
+		events := w.events(out[8*i:])
 		if fdNum >= 0 && len(out) > 8 {
 			events &^= seen[fdNum]
 		}

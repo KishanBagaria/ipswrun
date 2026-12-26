@@ -1486,6 +1486,8 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 					p.returnSend(s)
 				} else if t.kind == waitSelect && t.polling != nil {
 					late = p.finishPoll(t, 0)
+				} else if t.kind == waitSelect && t.selecting != nil {
+					late = p.selectTimeout(t)
 				} else if t.expired != nil {
 					late, t.expired = t.expired(), nil
 				}

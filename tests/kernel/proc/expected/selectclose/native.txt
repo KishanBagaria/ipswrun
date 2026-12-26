@@ -1,0 +1,73 @@
+nfds -1 bit 4 -> -22 kept 1
+nfds 0 bit 4 -> 0 kept 1
+nfds 4 bit 4 -> 0 kept 0
+nfds 5 bit 4 -> -9 kept 1
+nfds 32 bit 31 -> 0 kept 0
+nfds 65 bit 64 -> 0 kept 1
+nfds 32 bit 31 -> -9 kept 1
+nfds 65 bit 64 -> -9 kept 1
+nfds 70 bit 69 -> 1 kept 1
+nfds 69 bit 69 -> 0 kept 0
+time -1/0 -> -22/-22
+time 0/-1 -> -22/-22
+time 0/999999 -> 1/1
+time 0/1000000 -> -22/1
+time 0/1000000000 -> -22/1
+time 0/1000000001 -> -22/-22
+time 100000000/0 -> 1/1
+time 100000001/0 -> -22/1
+time 2147483647/0 -> -22/1
+time 2147483648/0 -> -22/-22
+type 0 call 0 change 0 -> -9 sets 3/3
+type 0 call 0 change 2 -> -9 sets 3/3
+type 0 call 0 change 3 -> -9 sets 3/3
+type 0 call 0 change 1 -> 1 sets 3/2
+type 0 call 1 change 0 -> -9 sets 3/3
+type 0 call 1 change 2 -> -9 sets 3/3
+type 0 call 2 change 0 -> -9 sets 3/3
+type 0 call 2 change 2 -> -9 sets 3/3
+type 0 call 2 change 3 -> -9 sets 3/3
+type 0 call 2 change 1 -> 1 sets 3/2
+type 0 call 3 change 0 -> 1 events 0/1
+type 0 call 3 change 2 -> 1 events 0/1
+type 0 call 3 change 3 -> 1 events 0/1
+type 0 call 3 change 1 -> 1 events 0/1
+type 1 call 0 change 0 -> -9 sets 3/3 drain 1
+type 1 call 0 change 2 -> -9 sets 3/3 drain 1
+type 1 call 0 change 3 -> -9 sets 3/3 drain 1
+type 1 call 0 change 1 -> 1 sets 3/2 drain 0
+type 1 call 1 change 0 -> -9 sets 3/3 drain 1
+type 1 call 1 change 2 -> -9 sets 3/3 drain 1
+type 1 call 2 change 0 -> -9 sets 3/3 drain 1
+type 1 call 2 change 2 -> -9 sets 3/3 drain 1
+type 1 call 2 change 3 -> -9 sets 3/3 drain 1
+type 1 call 2 change 1 -> 1 sets 3/2 drain 0
+type 1 call 3 change 0 -> 1 events 0/1 drain 0
+type 1 call 3 change 2 -> 1 events 0/1 drain 0
+type 1 call 3 change 3 -> 1 events 0/1 drain 0
+type 1 call 3 change 1 -> 1 events 0/1 drain 0
+type 2 call 0 change 0 -> -9 sets 3/3 drain 1
+type 2 call 0 change 2 -> -9 sets 3/3 drain 1
+type 2 call 0 change 3 -> -9 sets 3/3 drain 1
+type 2 call 0 change 1 -> 1 sets 3/2 drain 0
+type 2 call 1 change 0 -> -9 sets 3/3 drain 1
+type 2 call 1 change 2 -> -9 sets 3/3 drain 1
+type 2 call 2 change 0 -> -9 sets 3/3 drain 1
+type 2 call 2 change 2 -> -9 sets 3/3 drain 1
+type 2 call 2 change 3 -> -9 sets 3/3 drain 1
+type 2 call 2 change 1 -> 1 sets 3/2 drain 0
+type 2 call 3 change 0 -> 1 events 0/1 drain 0
+type 2 call 3 change 2 -> 1 events 0/1 drain 0
+type 2 call 3 change 3 -> 1 events 0/1 drain 0
+type 2 call 3 change 1 -> 1 events 0/1 drain 0
+type 1 call 0 change 4 -> 1 sets 3/2 drain 0
+type 1 call 0 change 5 -> 0 sets 3/0 drain 0
+type 1 call 0 change 7 -> -4 sets 3/3 drain 0
+type 1 call 0 change 6 -> -14 sets 3/3 drain 0
+type 1 call 2 change 4 -> 1 sets 3/2 drain 0
+type 1 call 2 change 5 -> 0 sets 3/0 drain 0
+type 1 call 2 change 7 -> -4 sets 3/3 drain 0
+type 1 call 2 change 6 -> -14 sets 3/3 drain 0
+type 1 call 3 change 4 -> 1 events 0/1 drain 0
+type 1 call 3 change 5 -> 0 events 0/0 drain 0
+type 1 call 3 change 7 -> -4 events 1234/1234 drain 0

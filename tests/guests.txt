@@ -280,6 +280,7 @@ poll	tests/kernel/io	macos,ios
 hostpoll	tests/kernel/io	macos,ios
 hostread	tests/kernel/io	macos,ios	@feed
 pollcopy	tests/kernel/proc	macos,ios
+selectclose	tests/kernel/proc	macos,ios
 fifometa	tests/kernel/io	macos,ios
 fifoattrs	tests/kernel/io	macos,ios
 fifomodex	tests/kernel/io	macos,ios

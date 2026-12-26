@@ -1882,31 +1882,6 @@ func (p *Process) signatureStatus() (uint32, bool) {
 	return flags | p.extraCSFlags, true
 }
 
-// selectNothing is select on descriptors nothing ever happens to: none is ready, once the time
-// the caller would wait has passed. It never passes for a caller that set none.
-func (p *Process) selectNothing(a []uint64, nanoseconds uint64) int64 {
-	if r, ok := p.selectPipes(a, nanoseconds); ok {
-		return r
-	}
-	for _, set := range a[1:4] {
-		if set != 0 {
-			p.write(set, make([]byte, align(a[0], 32)/8))
-		}
-	}
-	if a[4] == 0 {
-		return sysSigsuspend(p, a)
-	}
-	if deadline := p.after(relative(p.u64(a[4]), p.u64(a[4]+8)*nanoseconds)); !deadline.IsZero() {
-		p.waits++ // select's tsleep1 even when it watches no descriptors
-		p.wait(waitSleep, 0, deadline, result{})
-	}
-	return 0
-}
-
-// The timeout of select is seconds and microseconds, that of pselect seconds and nanoseconds.
-func sysSelect(p *Process, a []uint64) int64  { return p.selectNothing(a, 1000) }
-func sysPselect(p *Process, a []uint64) int64 { return p.selectNothing(a, 1) }
-
 const ptDenyAttach = 31
 
 // sysPtrace lets a guest refuse a debugger (PT_DENY_ATTACH), which Apple's daemons do before

@@ -115,7 +115,7 @@ func (m *Machine) udpReadPending(s *socket) bool {
 			}
 			if t.polling != nil {
 				for b := t.polling.entries; len(b) >= 8; b = b[8:] {
-					if le.Uint16(b[4:])&(pollReading|pollHangup) != 0 && same(p.fds[uint64(le.Uint32(b))]) {
+					if t.polling.events(b)&(pollReading|pollHangup) != 0 && same(p.fds[uint64(le.Uint32(b))]) {
 						return true
 					}
 				}

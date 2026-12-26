@@ -1596,6 +1596,58 @@ func restoreSocketWait(t *testing.T, snap *Snapshot) *Machine {
 	return restored
 }
 
+// A select retains a fileproc. A poll that lost a temporary knote
+// must not start watching a new file at the old number on restore.
+func TestSnapshotSelectAndPollClose(t *testing.T) {
+	for _, name := range []string{"select", "poll"} {
+		t.Run(name, func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+			var first, other, writer uint64
+			onMain(func() {
+				if r := sysSocketpair(p, []uint64{domainLocal, socketStream, 0, dataAddr}); r != 0 {
+					t.Fatalf("socketpair = %d", r)
+				}
+				first = uint64(p.u32(dataAddr))
+				other = uint64(p.makePipe(0))
+				writer = p.xr(1)
+				if name == "select" {
+					p.write(dataAddr, le32(1<<first|1<<other))
+					sysSelect(p, []uint64{other + 1, dataAddr, 0, 0, 0})
+				} else {
+					p.write(dataAddr, le32(uint32(first), pollIn, uint32(other), pollIn))
+					sysPoll(p, []uint64{dataAddr, 2, 0xffffffff})
+					if got := p.dupFD(other, first, true); got != int64(first) {
+						t.Fatalf("dup2 = %d", got)
+					}
+				}
+				if p.current.state != waiting {
+					t.Fatal("call did not block")
+				}
+			})
+			snap, err := m.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snap.Close()
+			q := restoreSocketWait(t, snap).Main()
+			onMain(func() {
+				if name == "select" {
+					s := q.fds[first].(*socketFD).sock
+					q.closeFD(first)
+					if a := q.current.answer; a == nil || !a.carry || a.x0 != eBADF || !s.draining || q.u32(dataAddr) != 1<<first|1<<other {
+						t.Fatalf("select on close = %+v draining=%t", a, s.draining)
+					}
+				} else {
+					q.pipeWrite(q.fds[writer].(*pipeFD), []byte("x"))
+					if a := q.current.answer; a == nil || a.carry || a.x0 != 1 || q.u32(dataAddr+4) != pollIn || q.u32(dataAddr+12) != pollIn|pollIn<<16 {
+						t.Fatalf("poll on write = %+v entries %x", a, q.read(dataAddr, 16))
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestSnapshotSocketReceiveTimeout(t *testing.T) {
 	for _, name := range []string{"empty UDP", "empty ICMP", "partial TCP"} {
 		t.Run(name, func(t *testing.T) {

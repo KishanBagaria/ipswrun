@@ -3176,10 +3176,11 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.clofork, n)
 	delete(p.guards, n)
 	delete(p.guardVals, n)
+	selected := p.closeSelect(n)
 	p.vnodeClosed(n)
 	p.fdClosedKevents(n)
 	if sf, ok := f.(*socketFD); ok {
-		p.drainSocket(sf, n)
+		p.drainSocket(sf, n, selected)
 	}
 	if hf, ok := f.(*hostFileFD); ok {
 		hf.unlockOnClose(p)

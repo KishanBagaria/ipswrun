@@ -318,17 +318,17 @@ func (op *pipeOp) socketIO() bool {
 // fp_drain calls soo_drain only if this fileproc is in use. The
 // resulting socket state and wakeups apply to every descriptor and
 // process sharing the socket. Closing an idle duplicate has no effect.
-func (p *Process) drainSocket(f *socketFD, number uint64) {
-	for _, t := range p.threads {
+func (p *Process) drainSocket(f *socketFD, number uint64, selected bool) {
+	if !selected && !slices.ContainsFunc(p.threads, func(t *thread) bool {
 		op := t.pipeOp
-		if t.state == waiting && t.kind == waitPipe && op.socketIO() && op.f == f && op.number == number {
-			s := f.sock
-			s.draining = true
-			s.wakeIO(p, true, true)
-			p.socketChanged(s)
-			return
-		}
+		return t.state == waiting && t.kind == waitPipe && op.socketIO() && op.f == f && op.number == number
+	}) {
+		return
 	}
+	s := f.sock
+	s.draining = true
+	s.wakeIO(p, true, true)
+	p.socketChanged(s)
 }
 
 // sbwait returns EBADF before and after sleeping on a draining
