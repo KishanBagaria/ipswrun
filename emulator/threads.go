@@ -143,7 +143,7 @@ type thread struct {
 	deaf      bool      // it takes no more signals at all (__disable_threadsignal)
 	altstack  [2]uint64 // its alternate signal stack, if it has one: where, and its size
 	onstack   bool      // a handler of its is running on that stack
-	suspended *uint32   // of a thread in sigsuspend: the mask it had before, which it has again after
+	suspended *uint32   // mask before sigsuspend or pselect, restored by return or sigreturn
 	sleeping  bool      // that call is the one libc sleeps with, which a signal interrupts
 	arg0      uint64    // the first argument of the system call it is in, which the answer is put in place of
 
@@ -758,19 +758,30 @@ func (p *Process) contended() bool {
 // for one it does not block to have its handler run, or to end the process. sysSigwait waits
 // for one of a set of signals to be sent, with no handler run, which nothing here ends.
 func sysSigsuspend(p *Process, a []uint64) int64 {
+	p.wait(waitSignal, 0, time.Time{}, result{})
+	p.waitWithMask(uint32(a[0]))
+	return 0
+}
+
+// Both pselect and sigsuspend use UT_SAS_OLDMASK. A handler runs
+// with the temporary mask but returns to the one before the call.
+func (p *Process) waitWithMask(mask uint32) {
 	t := p.current
 	before := t.sigmask
-	t.suspended, t.sigmask = &before, uint32(a[0])&^(1<<(sigKill-1)|1<<(sigStop-1))
-	p.wait(waitSignal, 0, time.Time{}, result{})
-	// One that waited already is taken now.
+	t.suspended, t.sigmask = &before, mask&^(1<<(sigKill-1)|1<<(sigStop-1))
 	for _, s := range p.pending {
-		if s.takes(t) {
-			t.state = runnable
-			t.answer = &result{x0: eINTR, carry: true}
+		handler := p.sigactions[s.sig].handler
+		if s.takes(t) && handler != sigIgnore && (handler != 0 || !signalsIgnored[s.sig]) {
+			p.interrupt4(t, s.sig)
 			break
 		}
 	}
-	return 0
+}
+
+func (t *thread) restoreWaitMask() {
+	if t.suspended != nil {
+		t.sigmask, t.suspended = *t.suspended, nil
+	}
 }
 
 // sysSigwait is sigwait(set, &which): the thread waits to be handed one of a set of signals,

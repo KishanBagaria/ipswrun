@@ -1478,7 +1478,8 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 			case t.deadline.IsZero():
 				// A wait for a message or a signal, or for the kernel to ask the resolver of
 				// users something, may go on for good: that is a service with no client. Any other wait with no end is one that nothing can end.
-				own = own || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
+				own = own || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver &&
+					!(t.kind == waitSelect && t.selecting != nil && t.selecting.empty())
 			case !t.deadline.After(now):
 				p.timerWake(t.timerDelay)
 				late := t.late

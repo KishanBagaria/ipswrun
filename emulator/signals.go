@@ -936,7 +936,12 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 			again = false
 		}
 	case waitChild, waitResolver, waitRange, waitFsevents: // a read of the files' changes is made again, by the source; // a lock on part of a file as measured (EINTR); // the last from the source (the worker sleeps so that a signal ends it), not measured
-	case waitSelect, waitKevent, waitSleep, waitNamed, waitSysV: // the last as measured of a handler that says calls are to be made again
+	case waitSelect:
+		if cancel {
+			t.restoreWaitMask()
+		}
+		again = false
+	case waitKevent, waitSleep, waitNamed, waitSysV: // the last as measured of a handler that says calls are to be made again
 		again = false
 	case waitEventlink:
 		again = false
@@ -971,9 +976,7 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	case waitSignal:
 		if cancel {
 			t.sigwait, t.sigwaitOut = 0, 0
-			if t.suspended != nil {
-				t.sigmask, t.suspended = *t.suspended, nil
-			}
+			t.restoreWaitMask()
 		} else if t.suspended == nil { // sigwait, which no handler ends
 			return false
 		}
@@ -1065,7 +1068,7 @@ func (p *Process) runHandlerLocked(s pendingSignal) {
 	t, act := p.current, p.sigactions[s.sig]
 	sp, pc, wasOnStack := p.uc.reg(regSP), p.uc.reg(regPC), t.onstack
 	interrupted := t.sigmask
-	if t.suspended != nil { // sigsuspend's mask is for the wait: the handler returns to the one before it
+	if t.suspended != nil { // the handler returns to the mask before sigsuspend or pselect
 		interrupted, t.suspended = *t.suspended, nil
 	}
 	var stackSize uint64

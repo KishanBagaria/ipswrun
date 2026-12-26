@@ -1648,6 +1648,71 @@ func TestSnapshotSelectAndPollClose(t *testing.T) {
 	}
 }
 
+func TestSnapshotPselectMask(t *testing.T) {
+	for _, name := range []string{"direct", "indirect"} {
+		t.Run(name, func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+			const before, during = 0x28000000, 0x40000000
+			var reader, writer, ignored uint64
+			onMain(func() {
+				reader = uint64(p.makePipe(0))
+				writer = p.xr(1)
+				ignored = uint64(p.makePipe(0))
+				p.current.sigmask = before
+				p.write(dataAddr, le32(1<<reader, during))
+				call := number(t, "pselect")
+				args := []uint64{reader + 1, dataAddr, 0, 0, 0, dataAddr + 4}
+				if name == "indirect" {
+					args = append([]uint64{uint64(call)}, args...)
+					call = 0
+				}
+				for i, a := range args {
+					p.setX(i, a)
+				}
+				p.setX(16, uint64(call))
+				p.bsd(call)
+				w := p.current
+				if w.state != waiting || w.selecting == nil || w.sigmask != during {
+					t.Fatal("expected pselect with temporary mask")
+				}
+				// Legacy snapshots copied the whole final word. Include
+				// both an open and a closed fd above nfds.
+				le.PutUint32(w.selecting.asked[0], 1<<reader|1<<ignored|1<<23)
+			})
+			snap, err := m.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snap.Close()
+			q := restoreSocketWait(t, snap).Main()
+			onMain(func() {
+				q.closeFD(ignored)
+				w := q.current
+				if w.state != waiting || w.sigmask != during || q.u32(dataAddr) != 1<<reader {
+					t.Fatalf("padding bit interrupted pselect, result %+v", w.answer)
+				}
+				q.pipeWrite(q.fds[writer].(*pipeFD), []byte("x"))
+				if w.state != runnable || w.answer == nil || *w.answer != (result{x0: 1}) || w.sigmask != before || w.suspended != nil {
+					t.Fatalf("pselect result %+v mask %#x", w.answer, w.sigmask)
+				}
+			})
+		})
+	}
+}
+
+func TestEmptySelectWaitsForSignal(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.current.sigmask = 0x28000000
+		p.write(dataAddr, le32(0))
+		sysSelect(p, []uint64{8, dataAddr, 0, 0, 0})
+		until, live, stuck := p.m.sweep(p.m.clock.now())
+		if !live || stuck || !until.IsZero() || p.current.sigmask != 0x28000000 {
+			t.Fatalf("empty select live=%v stuck=%v deadline=%v mask=%#x", live, stuck, until, p.current.sigmask)
+		}
+	})
+}
+
 func TestSnapshotSocketReceiveTimeout(t *testing.T) {
 	for _, name := range []string{"empty UDP", "empty ICMP", "partial TCP"} {
 		t.Run(name, func(t *testing.T) {

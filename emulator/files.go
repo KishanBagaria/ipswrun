@@ -3176,9 +3176,9 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.clofork, n)
 	delete(p.guards, n)
 	delete(p.guardVals, n)
-	selected := p.closeSelect(n)
 	p.vnodeClosed(n)
 	p.fdClosedKevents(n)
+	selected := p.closeSelect(n) // a poll may also be watching the kqueue
 	if sf, ok := f.(*socketFD); ok {
 		p.drainSocket(sf, n, selected)
 	}

@@ -7202,10 +7202,24 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			th.suspended = &s
 		}
 		th.waiting4 = fromSnapWaiting4(ts.Waiting4)
-		if ts.Selecting != nil {
+		if ts.Selecting != nil && ts.Polling == nil && th.state == waiting && th.kind == waitSelect {
 			sel := &selecting{sets: ts.Selecting.Sets, stdinFD: d.stdinFD(ts.Selecting.StdinFD)}
+			// Older snapshots saved the whole last word, including
+			// padding, and skipped closed descriptors on each scan.
+			// X0 has since received the result, but arg0 keeps nfds.
+			// For syscall(number, ...) the first argument is in X1.
+			nd := uint64(uint32(ts.Arg0))
+			if ts.Regs.X[16] == 0 && ts.Arg0 != 0 {
+				nd = uint64(uint32(ts.Regs.X[1]))
+			}
 			for i := range sel.asked {
-				sel.asked[i] = slices.Clone(ts.Selecting.Asked[i])
+				mask := slices.Clone(ts.Selecting.Asked[i])
+				for n := range uint64(len(mask) * 8) {
+					if nd != 0 && n >= nd || p.fds[n] == nil {
+						mask[n/8] &^= 1 << (n % 8)
+					}
+				}
+				sel.asked[i] = mask
 			}
 			th.selecting = sel
 		}

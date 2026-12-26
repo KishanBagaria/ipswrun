@@ -463,6 +463,19 @@ type selecting struct {
 	stdinFD int // host fd >= 0 if waiting on readable host stdin, else -1
 }
 
+// An indefinite select with no descriptors is waiting only for a
+// signal, like sigsuspend, even with non-null empty sets.
+func (s *selecting) empty() bool {
+	for _, mask := range s.asked {
+		for _, b := range mask {
+			if b != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // sysPipe makes a pipe, and answers with its two descriptors in the two result registers.
 func sysPipe(p *Process, a []uint64) int64 {
 	return p.makePipe(0)
@@ -793,7 +806,7 @@ func (m *Machine) streamChanged(id uint64) {
 				continue
 			}
 			if n := owner.selected(t.selecting, false); n != 0 {
-				t.selecting = nil
+				t.endSelect()
 				t.answer = &result{x0: uint64(max(n, -n)), carry: n < 0}
 				t.wake()
 			}
@@ -925,7 +938,17 @@ func sysPselect(p *Process, a []uint64) int64 {
 		}
 		timeout = relative(sec, nsec)
 	}
-	return p.selectPipes(a, timeout)
+	if a[5] == 0 {
+		return p.selectPipes(a, timeout)
+	}
+	// Copy the mask before the descriptor sets. Only a call that
+	// sleeps can be interrupted by a newly unblocked pending signal.
+	mask := p.u32(a[5])
+	r := p.selectPipes(a, timeout)
+	if p.current.state == waiting {
+		p.waitWithMask(mask)
+	}
+	return r
 }
 
 func (p *Process) selectPipes(a []uint64, timeout time.Duration) int64 {
@@ -1032,9 +1055,16 @@ func (p *Process) copySelect(s *selecting, out [3][]byte) bool {
 	return ok
 }
 
+// On EINTR postsig saves the original mask in the signal context.
+// For every other continuation selprocess restores it itself.
+func (t *thread) endSelect() {
+	t.selecting = nil
+	t.restoreWaitMask()
+}
+
 func (p *Process) selectTimeout(t *thread) result {
 	s := t.selecting
-	t.selecting = nil
+	t.endSelect()
 	for _, mask := range s.asked {
 		clear(mask)
 	}
@@ -1049,7 +1079,7 @@ func (p *Process) selectTimeout(t *thread) result {
 // to the same open file. poll has only temporary knotes, dropped by
 // knote_fdclose. It must not notice reuse of the descriptor number.
 func (p *Process) closeSelect(n uint64) (held bool) {
-	for _, t := range p.threads {
+	for _, t := range p.waiters(waitSelect, 0) {
 		if t.state != waiting || t.kind != waitSelect {
 			continue
 		}
@@ -1069,7 +1099,7 @@ func (p *Process) closeSelect(n uint64) (held bool) {
 			for _, mask := range s.asked {
 				if n/8 < uint64(len(mask)) && mask[n/8]>>(n%8)&1 != 0 {
 					held = true
-					t.selecting = nil
+					t.endSelect()
 					t.answer = &result{x0: eBADF, carry: true}
 					t.wake()
 					break
