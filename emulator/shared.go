@@ -134,10 +134,10 @@ func (s *sharedMemory) window(off, length uint64) bool {
 	return off%pageSize == 0 && length > 0 && off <= uint64(len(s.data)) && length <= uint64(len(s.data))-off
 }
 
-// grow replaces s.data with a larger MAP_NORESERVE host reservation after callers have unmapped
-// all live engine mappings to the old backing. If keepOld is true (an exited engine still holds a
-// stale host pointer until Machine.Close), the old backing is kept in m.shared to be freed at Close.
-func (m *Machine) growShared(s *sharedMemory, size uint64, keepOld bool) bool {
+// growShared moves the used prefix to a larger MAP_NORESERVE reservation
+// once all live engine mappings are gone. An exited engine may hold a
+// stale pointer until Machine.Close, in which case keep its backing too.
+func (m *Machine) growShared(s *sharedMemory, used, size uint64, keepOld bool) bool {
 	size = align(size, max(pageSize, uint64(os.Getpagesize())))
 	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
 	if err != nil {
@@ -147,6 +147,9 @@ func (m *Machine) growShared(s *sharedMemory, size uint64, keepOld bool) bool {
 		stopf("shared memory the host's graphics devices were shown (at %#x) is grown: it cannot be moved from where they have it", s.home)
 	}
 	old := s.data
+	// load merges only bytes that changed since the last read. Keep
+	// both unchanged file bytes and stores the guest has yet to sync.
+	copy(data, old[:used])
 	s.data = data
 	if old != nil {
 		if keepOld {

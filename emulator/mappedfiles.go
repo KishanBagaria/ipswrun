@@ -474,7 +474,7 @@ func (m *Machine) reloadMapped(mf *mappedFile, lo, hi int64) {
 			}
 		}
 		newRoom := max(uint64(len(mf.shared.data))*2, align(uint64(size), mappedGrowAlign))
-		if !m.growShared(mf.shared, newRoom, keepOld) {
+		if !m.growShared(mf.shared, mf.valid(), newRoom, keepOld) {
 			stopf("a mapped file grown to %d bytes: host could not reserve %d bytes", size, newRoom)
 		}
 	}

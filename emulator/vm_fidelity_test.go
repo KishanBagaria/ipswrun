@@ -140,48 +140,61 @@ func TestVMRegionRecurseAndProtections(t *testing.T) {
 }
 
 func TestMappedFileDynamicGrowth(t *testing.T) {
-	// Exercise mappedFile growth past its initial reservation cleanly without hitting any 1 GiB cap.
 	origRoom := mappedInitialRoom
 	mappedInitialRoom = 2 * pageSize
 	defer func() { mappedInitialRoom = origRoom }()
 
-	p := newProcess(t)
+	t.Run("unicorn", func(t *testing.T) { testMappedFileGrowth(t, BackendUnicorn) })
+	if backend := NativeBackend(); backend != "" && vmSetup() == nil {
+		t.Run(string(backend), func(t *testing.T) { testMappedFileGrowth(t, backend) })
+	}
+}
+
+func testMappedFileGrowth(t *testing.T, backend Backend) {
+	_, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
 	onMain(func() {
 		path := filepath.Join(t.TempDir(), "grow.bin")
 		host, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_TRUNC, 0600)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer syscall.Close(host)
+		// Map while empty. A nonempty file rounds the reservation up to
+		// mappedGrowAlign and a four-page test never grows the backing.
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: host})
+		defer p.closeFD(n)
+		mapped := sysMmap(p, []uint64{0, 4 * pageSize, protRead | protWrite, mapShared, n, 0})
+		if mapped < 0 {
+			t.Fatalf("mmap shared failed: %d", mapped)
+		}
+		addr := uint64(mapped)
+		mf := p.m.mappedOf(host)
+		if got := uint64(len(mf.shared.data)); got != mappedInitialRoom {
+			t.Fatalf("initial room = %d, want %d", got, mappedInitialRoom)
+		}
 		if err := syscall.Ftruncate(host, pageSize); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := syscall.Pwrite(host, []byte("head"), 0); err != nil {
 			t.Fatal(err)
 		}
-		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path}, host: host})
-		mapped := sysMmap(p, []uint64{0, 4 * pageSize, protRead | protWrite, mapShared, n, 0})
-		if mapped < 0 {
-			t.Fatalf("mmap shared failed: %d", mapped)
-		}
-		addr := uint64(mapped)
+		p.m.refreshOne(mf)
 		if got := string(p.read(addr, 4)); got != "head" {
 			t.Fatalf("initial read = %q, want head", got)
 		}
-		// Grow the file past mappedInitialRoom (2 pages -> 4 pages) and write at page 3.
-		mf := p.m.beforeRead(host)
+		// The host grows the file while a guest store is still pending.
+		p.write(addr+4, []byte("G"))
 		if err := syscall.Ftruncate(host, 4*pageSize); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := syscall.Pwrite(host, []byte("tail"), 3*pageSize); err != nil {
 			t.Fatal(err)
 		}
-		p.m.afterWrite(mf, 0, wholeFile)
+		p.m.refreshOne(mf)
 		if got := string(p.read(addr+3*pageSize, 4)); got != "tail" {
 			t.Fatalf("after growth read page 3 = %q, want tail", got)
 		}
-		if got := string(p.read(addr, 4)); got != "head" {
-			t.Fatalf("after growth read page 0 = %q, want head", got)
+		if got := string(p.read(addr, 5)); got != "headG" {
+			t.Errorf("after growth read page 0 = %q, want headG", got)
 		}
 		p.write(addr+3*pageSize, []byte("DONE"))
 		p.m.beforeRead(host)
@@ -189,7 +202,10 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 		if _, err := syscall.Pread(host, check, 3*pageSize); err != nil || string(check) != "DONE" {
 			t.Fatalf("host file after write through grown mapping = %q (%v), want DONE", string(check), err)
 		}
-		p.closeFD(n)
+		check = make([]byte, 5)
+		if _, err := syscall.Pread(host, check, 0); err != nil || string(check) != "headG" {
+			t.Errorf("after writeback page 0 = %q (%v), want headG", check, err)
+		}
 	})
 }
 
