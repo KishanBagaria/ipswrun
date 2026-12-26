@@ -161,12 +161,13 @@ func (*udp) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 
 		return -ePERM
 	}
 	var beside []byte
-	if h.beside != 0 && h.room != 0 {
-		if h.room != 16 {
-			p.udpStops(f.sock, "sendmsg with something beside the bytes that is not one number", a)
-			return -eNOSYS
+	if h.beside != 0 {
+		// sockargs reserves space to expand int descriptors to pointers
+		// for every MT_CONTROL, including datagram socket options.
+		if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
+			return -eINVAL
 		}
-		beside = p.read(h.beside, 16)
+		beside = p.read(h.beside, uint64(h.room))
 	}
 	return p.udpSend(f, p.readMessage(h), a[2], h.name, uint64(h.nameSize), beside)
 }
@@ -879,6 +880,12 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 			return errno
 		}
 	}
+	// udp6_output parses options before in6_pcbsetport. They can
+	// fail the send even when no socket is listening.
+	service, hops, errno := p.udpPacketOptions(s, older, beside)
+	if errno != 0 {
+		return errno
+	}
 	if errno := p.udpPlaced(s); errno != 0 {
 		return errno
 	}
@@ -961,30 +968,11 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		p.m.nstatDatagram(s, r, len(data))
 		return int64(len(data))
 	}
-	// Its kind of service, or its class: what was beside the send (one int, of the kind IP_TOS
-	// or IPV6_TCLASS) or else what the socket was told. One of the older domain sent something
-	// else beside sends it all the same, and one of the newer is told ENOPROTOOPT, as measured
-	// of the kind 99.
-	service := u.service()
-	if len(beside) != 0 {
-		size, level, kind := le.Uint32(beside), le.Uint32(beside[4:]), le.Uint32(beside[8:])
-		switch {
-		case len(beside) == 16 && size == 16 && (!u.six && level == 0 && kind == 3 || u.six && level == levelSix && kind == 36):
-			service = le.Uint32(beside[12:])
-		case len(beside) == 16 && size == 16 && !u.six && level == 0 && kind == 99:
-		case len(beside) == 16 && size == 16 && u.six && level == levelSix && kind == 99:
-			return -eNOPROTOOPT
-		default:
-			p.udpStops(s, "sendmsg with something beside the bytes that was not measured", nil)
-			return -eNOSYS
-		}
+	var destination []byte
+	if older && ru.six {
+		destination = []byte{127, 0, 0, 1}
 	}
-	wants := ru.kept[[2]uint64{levelSocket, optionStamp}] != 0 || ru.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 || ru.kept[[2]uint64{0, 7}] != 0 || ru.kept[[2]uint64{0, 20}] != 0 || ru.kept[[2]uint64{0, 24}] != 0 || ru.kept[[2]uint64{0, 26}] != 0 || ru.kept[[2]uint64{0, 27}] != 0 || ru.kept[[2]uint64{levelSix, 35}] != 0 || ru.kept[[2]uint64{levelSix, 37}] != 0 || ru.kept[[2]uint64{levelSix, 61}] != 0
-	if wants && ru.six != u.six || wants && older != !ru.six {
-		p.udpStops(s, "a datagram between the two Internet domains to a socket that asked to be told more beside it", nil)
-		return -eNOSYS
-	}
-	stamp, contStamp, rest := p.m.udpBeside(ru, service, u.hops())
+	stamp, contStamp, rest := p.m.udpBesideTo(ru, service, hops, destination)
 	p.m.nstatDatagram(s, r, len(data))
 	packet := udpDatagram{
 		headroom: u.info.Headroom, overhead: ru.recordOverhead(p.m), data: data, port: u.port,
@@ -1015,6 +1003,63 @@ func (p *Process) udpDeliver(s, r *socket, packet udpDatagram) bool {
 	r.networkWake(p.m, true, false)
 	p.socketChanged(r)
 	return true
+}
+
+// udp6_send passes mapped datagrams to IPv4. ip_tos_from_control
+// uses the low byte of the first int of either kind. ip6_setpktopts
+// applies each IPv6 option in turn. See udpcontrol.c.
+func (p *Process) udpPacketOptions(s *socket, older bool, control []byte) (service, hops uint32, errno int64) {
+	u := s.udpProto()
+	service, hops = u.service(), u.hops()
+	if older && u.six {
+		// IPV6_TCLASS is a sticky IPv6 packet option. In contrast,
+		// IPV6_UNICAST_HOPS also writes the IPv4 TTL, even for -1.
+		service = 0
+		if u.keptOpt(levelSix, 4) {
+			hops = uint32(byte(u.kept[[2]uint64{levelSix, 4}]))
+		}
+	}
+	haveTOS := false
+	for len(control) >= besideHeader {
+		size := uint64(le.Uint32(control))
+		next := align(size, 4)
+		if size < besideHeader || next > uint64(len(control)) {
+			break
+		}
+		level, kind := le.Uint32(control[4:]), le.Uint32(control[8:])
+		value := control[besideHeader:size]
+		control = control[next:]
+		tos := level == 0 && kind == 3 || level == levelSix && kind == 36
+		hop := level == levelSix && (kind == optionIPv6OldHopLimit || kind == 47)
+		switch {
+		case !tos && !hop && !((level == 0 || level == levelSix) && kind == 99):
+			p.udpStops(s, "sendmsg with an unmeasured control message", []uint64{uint64(level), uint64(kind), size})
+			return 0, 0, -eNOSYS
+		case older:
+			if !haveTOS && tos && len(value) == 4 {
+				service, haveTOS = uint32(value[0]), true
+			}
+		case level != levelSix:
+		case kind == 99:
+			return 0, 0, -eNOPROTOOPT
+		case len(value) != 4:
+			return 0, 0, -eINVAL
+		default:
+			v := int32(le.Uint32(value))
+			if v < -1 || v > 255 {
+				return 0, 0, -eINVAL
+			}
+			if hop {
+				hops = u.hops()
+				if v >= 0 {
+					hops = uint32(v)
+				}
+			} else {
+				service = uint32(max(v, 0))
+			}
+		}
+	}
+	return service, hops, 0
 }
 
 // service is the kind of service (IP_TOS) or class (IPV6_TCLASS) the socket sends with, and hops
@@ -1279,14 +1324,14 @@ func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, res
 	return m.udpBesideTo(u, service, hops, nil)
 }
 
-// udpBesideTo is udpBeside of a datagram sent to a group, which is where it says it was sent
-// to (224.0.0.251 and ff02::fb, as measured), or to the machine itself with no group.
-func (m *Machine) udpBesideTo(u *udp, service, hops uint32, group []byte) (stamp, contStamp, rest []byte) {
+// A destination other than native loopback can be a multicast group
+// or the four-byte IPv4 destination received by an IPv6 socket.
+func (m *Machine) udpBesideTo(u *udp, service, hops uint32, destination []byte) (stamp, contStamp, rest []byte) {
 	var out []byte
 	sentTo := func() []byte { // where a datagram of the older Internet was sent
 		switch {
-		case group != nil:
-			return group
+		case destination != nil:
+			return destination
 		case len(u.local) >= 8 && ([4]byte(u.local[4:8]) != [4]byte{}):
 			return u.local[4:8]
 		}
@@ -1327,19 +1372,36 @@ func (m *Machine) udpBesideTo(u *udp, service, hops uint32, group []byte) (stamp
 		// place IP_RECVDSTADDR says.
 		add(0, 26, append(le32(1, 0), sentTo()...))
 	}
-	if u.six && u.kept[[2]uint64{levelSix, 61}] != 0 { // where it was sent to, ::1, and by which interface, the loopback's: of the kind 46
+	// For an IPv4 packet ip6_savecontrol emits TCLASS before PKTINFO
+	// and returns without emitting an IPv6 hop limit.
+	mapped := u.six && len(destination) == 4
+	if mapped && u.kept[[2]uint64{levelSix, 35}] != 0 {
+		add(levelSix, 36, le32(service))
+	}
+	if u.six && u.kept[[2]uint64{levelSix, 61}] != 0 {
 		kind := uint32(46)
 		if u.older { // asked the older way, and told the older way (see optionIPv6OldPktInfo)
 			kind = optionIPv6OldPktInfo
 		}
 		to := append(make([]byte, 15), 1)
-		if group != nil {
-			to = group
+		switch {
+		case mapped:
+			to[10], to[11] = 0xff, 0xff
+			copy(to[12:], destination)
+		case destination != nil:
+			to = destination
 		}
 		add(levelSix, kind, append(append([]byte(nil), to...), le32(1)...))
 	}
-	if u.six && u.kept[[2]uint64{levelSix, 37}] != 0 { // IPV6_RECVHOPLIMIT: cmsg type 47 (IPV6_HOPLIMIT)
-		add(levelSix, 47, le32(hops))
+	if mapped {
+		return stamp, contStamp, out
+	}
+	if u.six && u.kept[[2]uint64{levelSix, 37}] != 0 {
+		kind := uint32(47) // IPV6_HOPLIMIT
+		if u.older {
+			kind = optionIPv6OldHopLimit
+		}
+		add(levelSix, kind, le32(hops))
 	}
 	if !u.six && u.kept[[2]uint64{0, 27}] != 0 {
 		add(0, 27, []byte{byte(service)})
@@ -1434,9 +1496,12 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 7 || a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 20 || a[2] == 24 || a[2] == 26 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 35 || a[2] == 37 || a[2] == optionIPv6UseMinMTU || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
-	case a[1] == levelSix && a[2] == optionIPv6OldPktInfo && u.six: // one thing with the newer option
+	case a[1] == levelSix && a[2] == optionIPv6OldPktInfo:
 		return le32(u.kept[[2]uint64{levelSix, 61}]), 0, true
-	case a[1] == levelSix && a[2] == 4 && u.six && !u.keptOpt(levelSix, 4): // not told how far a packet goes: not measured of this kind
+	case a[1] == levelSix && a[2] == optionIPv6OldHopLimit:
+		return le32(u.kept[[2]uint64{levelSix, 37}]), 0, true
+	case a[1] == levelSix && a[2] == 4 && !u.keptOpt(levelSix, 4):
+		return le32(0xffffffff), 0, true // IPV6_UNICAST_HOPS uses the route default
 	case udpKept(u, a[1], a[2]):
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 	}
@@ -1536,14 +1601,13 @@ func (p *Process) udpSetsockopt(f *socketFD, a []uint64) int64 {
 	return errno
 }
 
-// optionIPv6OldPktInfo is IPV6_2292PKTINFO, the older way to ask where a datagram was sent to,
-// which libresolv asks by. As measured (tests/kernel/sockets/oldpktinfo.c): it is four bytes
-// and no other length (EINVAL), is kept as whether it is anything, and is one thing with the
-// newer option (IPV6_RECVPKTINFO), each said to be what the other is; what then comes beside a
-// datagram is of the kind 19 and not 46; and a socket once told it, even to turn it off, will
-// not be told the newer option (EINVAL). The source refuses the other newer options to be told
-// things beside a datagram of such a socket alike, which was not measured: those stop.
-const optionIPv6OldPktInfo = 19
+// RFC 2292 packet info and hop limit share the modern receive flags.
+// Setting either, even to zero, selects the old control message kinds.
+// The traffic class can still be requested (oldpktinfo.c, udpcontrol.c).
+const (
+	optionIPv6OldPktInfo  = 19
+	optionIPv6OldHopLimit = 20
+)
 
 func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	s, u := f.sock, f.sock.udpProto()
@@ -1567,18 +1631,19 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		u.noDefunct = p.u32(a[3]) == 0
 		return 0
 	case a[1] != levelSix || !u.six:
-	case a[2] == optionIPv6OldPktInfo:
+	case a[2] == optionIPv6OldPktInfo || a[2] == optionIPv6OldHopLimit:
 		if a[4] != 4 {
 			return -eINVAL
 		}
+		opt := uint64(61)
+		if a[2] == optionIPv6OldHopLimit {
+			opt = 37
+		}
 		u.older = true
-		u.kept[[2]uint64{levelSix, 61}] = uint32(truth(p.u32(a[3]) != 0))
+		u.kept[[2]uint64{levelSix, opt}] = uint32(truth(p.u32(a[3]) != 0))
 		return 0
-	case u.older && a[2] == 61:
+	case u.older && (a[2] == 61 || a[2] == 37):
 		return -eINVAL
-	case u.older && (a[2] == 37 || a[2] == 35):
-		p.udpStops(s, "setsockopt of a newer option to be told more beside a datagram, after an older one,", a)
-		return -eNOSYS
 	}
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
 		return errno
@@ -1873,6 +1938,8 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value
+	case a[1] == levelSix && (a[2] == 4 || a[2] == 36) && u.six && value != 0xFFFFFFFF:
+		return -eINVAL
 	case a[1] == levelSix && a[2] == 4 && u.six && value == 0xFFFFFFFF: // -1: whatever the machine's is, and said back as -1
 		u.kept[[2]uint64{a[1], a[2]}] = value
 	case a[1] == levelSix && a[2] == 36 && u.six && value == 0xFFFFFFFF: // and of the class, said back as 0

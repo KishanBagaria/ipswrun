@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 923 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
 | Structured `// limit(...)` annotations | 504 |
-| Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -209,7 +209,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/tracker.go`](emulator/tracker.go) | 1 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/txm.go`](emulator/txm.go) | 6 | stopKind |
-| [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 24 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 7 | unimplemented |
 | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | 2 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
@@ -2237,7 +2237,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (27)</summary>
+<summary><code>emulator/udp.go</code> (24)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -2249,23 +2249,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpKeeps` | `unimplemented` | IP_MULTICAST_IFINDEX of the interface that leads outside |
 | `Process.udpKeeps` | `unimplemented` | setsockopt |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of IP_RECVPKTINFO on a socket beyond this machine |
-| `Process.udpKeeps` | `unimplemented` | setsockopt of a newer option to be told more beside a datagram, after an older one, |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of the range a port is chosen from, in a way that was not measured |
 | `Process.udpKeeps` | `unimplemented` | setsockopt with a value that is not four bytes |
-| `Process.udpSend` | `unimplemented` | a datagram between the two Internet domains to a socket that asked to be told more beside it |
+| `Process.udpPacketOptions` | `unimplemented` | sendmsg with an unmeasured control message |
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
 | `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
 | `Process.udpSend` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
-| `Process.udpSend` | `unimplemented` | sendmsg with something beside the bytes that was not measured |
 | `Process.udpSendGroup` | `unimplemented` | a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more |
 | `Process.udpSendGroup` | `unimplemented` | sendmsg to a group with something beside the bytes |
 | `Process.udpTo` | `unimplemented` | *(dynamic)* |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |
 | `udp.getsockopt` | `unimplemented` | getsockopt of an option |
 | `udp.ioctl` | `unimplemented` | an ioctl |
-| `udp.sendmsg` | `unimplemented` | sendmsg with something beside the bytes that is not one number |
 | `udp.trySend` | `unimplemented` | a send that waited |
 | `udp.udpBindAddress` | `unimplemented` | bind to an address of the newer Internet domain that was not measured |
 
@@ -3027,7 +3024,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (67)</summary>
+<summary>Other unmeasured (65)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -3094,8 +3091,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/trustcache.go`](emulator/trustcache.go) | A hash that only another of the release's lists has stops: the system cryptex's, which was not measured, and those a running Mac may not have loaded. |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | A process under a profile stops: which of them have a name was not measured. |
 | [`emulator/udp.go`](emulator/udp.go) | The rest was not measured, and is false with a word of what. |
-| [`emulator/udp.go`](emulator/udp.go) | The source refuses the other newer options to be told things beside a datagram of such a socket alike, which was not measured: those stop. |
-| [`emulator/udp.go`](emulator/udp.go) | not told how far a packet goes: not measured of this kind |
 | [`emulator/vmregion.go`](emulator/vmregion.go) | the other kinds there are, which were not measured |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | Stopping, as not measured: a name of 32 bytes that does not end; a workload with a name where the release has a table of them; root's or an entitled program's asking for one that is anybody's (UNRESTRICTED) in a way a user is refused. |
 
