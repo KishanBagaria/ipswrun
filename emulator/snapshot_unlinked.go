@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"syscall"
 )
 
@@ -94,10 +95,30 @@ func (id snapHostFile) unlinkedName() string {
 	return fmt.Sprintf("%x-%x", id.Dev, id.Ino)
 }
 
+// Before snapshots saved unlinked inodes, an anonymous mapping
+// still had a complete pager shadow. Recreate its private backing too.
+// Keep the snapshot reusable across concurrent instantiations.
+func (sm *snapshotMachine) unlinkedFiles() []snapUnlinkedFile {
+	files := slices.Clip(sm.UnlinkedFiles)
+	if len(sm.MappedFiles) == 0 {
+		return files
+	}
+	known := make(map[snapHostFile]bool, len(files))
+	for _, file := range files {
+		known[file.ID] = true
+	}
+	for _, mf := range sm.MappedFiles {
+		if mf.HostLoc.Unresolved && !known[mf.HostID] {
+			files = append(files, snapUnlinkedFile{ID: mf.HostID, Size: int64(len(mf.Shadow))})
+		}
+	}
+	return files
+}
+
 // Give every saved inode a private name just long enough to reopen
 // independent descriptions with their own access modes and offsets.
 // All users of remapHF must see the new inode from the outset.
-func (d *snapDecoder) prepareUnlinked() error {
+func (d *snapDecoder) prepareUnlinked(files []snapUnlinkedFile) error {
 	sm := &d.snap.state
 	shadows := make(map[snapHostFile][]byte)
 	for _, mf := range sm.MappedFiles {
@@ -105,7 +126,7 @@ func (d *snapDecoder) prepareUnlinked() error {
 			shadows[mf.HostID] = mf.Shadow
 		}
 	}
-	for _, file := range sm.UnlinkedFiles {
+	for _, file := range files {
 		name := file.ID.unlinkedName()
 		f, err := d.unlinked.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if err != nil {
@@ -158,7 +179,7 @@ func (d *snapDecoder) populateUnlinked(f *os.File, file *snapUnlinkedFile, shado
 
 // Wait until even a pending O_TRUNC has its private writer. The mode
 // may no longer permit another open. Capture ctime after the last unlink.
-func (d *snapDecoder) detachUnlinked(file *snapUnlinkedFile) error {
+func (d *snapDecoder) detachUnlinked(file *snapUnlinkedFile, hasMetadata bool) error {
 	name := file.ID.unlinkedName()
 	f, err := d.unlinked.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
@@ -169,11 +190,13 @@ func (d *snapDecoder) detachUnlinked(file *snapUnlinkedFile) error {
 		return err
 	}
 	host := int(f.Fd())
-	if err := syscall.Fchmod(host, file.Mode&^06000&07777); err != nil {
-		return err
-	}
-	if err := setFileTimes(host, file.Times[0], file.Times[1]); err != nil {
-		return err
+	if hasMetadata {
+		if err := syscall.Fchmod(host, file.Mode&01777); err != nil {
+			return err
+		}
+		if err := setFileTimes(host, file.Times[0], file.Times[1]); err != nil {
+			return err
+		}
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(host, &st); err != nil {
@@ -193,9 +216,62 @@ func (d *snapDecoder) detachUnlinked(file *snapUnlinkedFile) error {
 		syscall.CloseOnExec(reader)
 		o.reader = os.NewFile(uintptr(reader), name)
 	}
-	d.m.keepTimes(id, fileTimes(&st), file.Times[1], file.Times[2])
+	if hasMetadata {
+		d.m.keepTimes(id, fileTimes(&st), file.Times[1], file.Times[2])
+	}
 	if mf := d.m.mappedFiles[id]; mf != nil {
 		mf.remember(&st)
 	}
 	return nil
+}
+
+func (d *snapDecoder) reopenUnlinked(fd *snapFD, flags int) (int, error) {
+	name := fd.UnlinkID.unlinkedName()
+	legacy := fd.UnlinkID == (snapHostFile{})
+	if legacy {
+		// Old descriptors have bytes but no identity linking them to
+		// other opens. A duplicate still has the shared status ID.
+		if fd.Access&3 == syscall.O_WRONLY && len(fd.Unlinked) != 0 {
+			return -1, errors.New("legacy snapshot could not read a write-only file")
+		}
+		name = fmt.Sprintf("old-%d", fd.ID)
+		if err := d.unlinked.WriteFile(name, fd.Unlinked, 0600); err != nil {
+			return -1, err
+		}
+	}
+	h, err := openInRoot(d.unlinked, name, flags, 0)
+	if err != nil {
+		return -1, err
+	}
+	if _, err = syscall.Seek(h, fd.SeekPos, io.SeekStart); err == nil && legacy {
+		err = d.detachLegacyFile(h, name, fd)
+	}
+	if err != nil {
+		syscall.Close(h)
+		return -1, err
+	}
+	return h, nil
+}
+
+func (d *snapDecoder) detachLegacyFile(host int, name string, fd *snapFD) error {
+	id, _, ok := fileOf(host)
+	if !ok {
+		return errors.New("missing legacy file")
+	}
+	o := d.m.regularFile(id)
+	o.unlinked = true
+	if fd.Access&3 == syscall.O_WRONLY {
+		reader, err := d.unlinked.Open(name)
+		if err != nil {
+			return err
+		}
+		o.reader = reader
+	}
+	if err := d.unlinked.Remove(name); err != nil {
+		return err
+	}
+	if fd.OpenMode&06000 != 0 {
+		d.m.said[id] = uint16(fd.OpenMode & 07777)
+	}
+	return syscall.Fchmod(host, fd.OpenMode&01777)
 }

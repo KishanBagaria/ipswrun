@@ -9,6 +9,13 @@ import (
 	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
+func unlinkedConfig(t *testing.T, backend Backend) SnapshotRunConfig {
+	t.Helper()
+	cfg := SnapshotRunConfig{Backend: backend, Unicorn: testUnicornForBackend(t, backend), Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: t.TempDir()}
+	cfg.Mounts = []Mount{{Guest: "/var/mobile/test", Host: cfg.Data, Data: true}}
+	return cfg
+}
+
 func TestSnapshotUnlinked(t *testing.T) {
 	t.Run("unicorn", func(t *testing.T) { testSnapshotUnlinked(t, BackendUnicorn) })
 	if backend := NativeBackend(); backend != "" && vmSetup() == nil {
@@ -88,9 +95,7 @@ func testSnapshotUnlinked(t *testing.T, backend Backend) {
 	}
 	defer loaded.Close()
 	for _, s := range []*Snapshot{loaded, snap} {
-		cfg := SnapshotRunConfig{Backend: backend, Unicorn: testUnicornForBackend(t, backend), Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: t.TempDir()}
-		cfg.Mounts = []Mount{{Guest: "/var/mobile/test", Host: cfg.Data, Data: true}}
-		restored, err := s.Instantiate(cfg)
+		restored, err := s.Instantiate(unlinkedConfig(t, backend))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,9 +219,7 @@ func TestSnapshotUnlinkedWriter(t *testing.T) {
 				if _, err := reader.Stat(); err == nil {
 					t.Fatal("private reader left open")
 				}
-				cfg := SnapshotRunConfig{Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn), Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: t.TempDir()}
-				cfg.Mounts = []Mount{{Guest: "/var/mobile/test", Host: cfg.Data, Data: true}}
-				next, err := s.Instantiate(cfg)
+				next, err := s.Instantiate(unlinkedConfig(t, BackendUnicorn))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -225,5 +228,138 @@ func TestSnapshotUnlinkedWriter(t *testing.T) {
 				check(p, want)
 			}
 		})
+	}
+}
+
+func TestSnapshotLegacyUnlinkedMapping(t *testing.T) {
+	const file = "/var/mobile/test/old"
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	n := p.doOpen(file, oCreate|2, 0600)
+	if n < 0 || p.sysWrite(uint64(n), []byte("a")) != 1 {
+		t.Fatal("create")
+	}
+	addr := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, uint64(n), 0})
+	if addr < 0 || p.doUnlink(file, false) != 0 {
+		t.Fatal("map or unlink")
+	}
+	p.write(uint64(addr), []byte("b"))
+	p.closeFD(uint64(n))
+	s, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// The old format recorded only the pager shadow.
+	s.state.UnlinkedFiles = nil
+	for i, want := range []byte{'b', 'c'} {
+		next, err := s.Instantiate(unlinkedConfig(t, BackendUnicorn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer onMain(next.Close)
+		q := next.Main()
+		if got := q.read(uint64(addr), 1)[0]; got != want {
+			t.Fatalf("round %d: got %c, want %c", i, got, want)
+		}
+		if i == 0 {
+			q.write(uint64(addr), []byte("c"))
+			fd := q.doOpen(file, oCreate|2, 0600)
+			if fd < 0 || q.sysWrite(uint64(fd), []byte("new")) != 3 || q.doUnlink(file, false) != 0 {
+				t.Fatal("new anonymous file")
+			}
+			s, err = next.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if len(s.state.UnlinkedFiles) != 2 {
+				t.Fatal("did not preserve both anonymous files")
+			}
+		}
+	}
+}
+
+func TestSnapshotLegacyUnlinkedFD(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const name = "/var/mobile/test/legacy"
+	n := p.doOpen(name, oCreate|1, 0600)
+	if n < 0 || p.doUnlink(name, false) != 0 {
+		t.Fatal("open or unlink")
+	}
+	s, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.state.UnlinkedFiles = nil
+	var f *snapFD
+	for i := range s.state.FDs {
+		if s.state.FDs[i].HostKind == "unlinked" {
+			f = &s.state.FDs[i]
+		}
+	}
+	if f == nil {
+		t.Fatal("no unlinked file")
+	}
+	f.UnlinkID, f.Unlinked, f.OpenMode = snapHostFile{}, []byte("old"), 0400
+	if bad, err := s.Instantiate(unlinkedConfig(t, BackendUnicorn)); err == nil {
+		bad.Close()
+		t.Fatal("accepted unreadable legacy writer data")
+	}
+	f.Access, f.SeekPos = 0, 1
+	restored, err := s.Instantiate(unlinkedConfig(t, BackendUnicorn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer onMain(restored.Close)
+	q := restored.Main()
+	fd := uint64(n)
+	var st syscall.Stat_t
+	h := q.fds[fd].(*hostFileFD)
+	if err := syscall.Fstat(h.host, &st); err != nil || st.Nlink != 0 || st.Mode&0777 != 0400 || h.accessMode() != 0 {
+		t.Fatalf("stat: %+v, %v", st, err)
+	}
+	if sysRead(q, []uint64{fd, dataAddr, 2}) != 2 || string(q.read(dataAddr, 2)) != "ld" {
+		t.Fatal("lost legacy bytes or offset")
+	}
+}
+
+func TestSnapshotUnlinkAfterMappedClose(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const name = "/var/mobile/test/held"
+	n := p.doOpen(name, oCreate|2, 0600)
+	if n < 0 || p.sysWrite(uint64(n), []byte("a")) != 1 {
+		t.Fatal("create")
+	}
+	addr := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, uint64(n), 0})
+	if addr < 0 {
+		t.Fatalf("map: %d", addr)
+	}
+	f := p.fds[uint64(n)].(*hostFileFD)
+	id, _ := f.identity()
+	m.flags[id] = 1
+	p.write(uint64(addr), []byte("b"))
+	p.closeFD(uint64(n))
+	s, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	restored, err := s.Instantiate(unlinkedConfig(t, BackendUnicorn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer onMain(restored.Close)
+	q := restored.Main()
+	key := q.findRegion(uint64(addr)).shared.file.id
+	if restored.flags[key] != 1 || q.doUnlink(name, false) != 0 || restored.flags[key] != 1 {
+		t.Fatal("lost mapped vnode attributes at unlink")
+	}
+	if sysMunmap(q, []uint64{uint64(addr), pageSize}) != 0 {
+		t.Fatal("unmap")
+	}
+	restored.flushDeferred()
+	if restored.openRegular[key] != nil || restored.flags[key] != 0 {
+		t.Fatal("kept attributes after unmap")
 	}
 }

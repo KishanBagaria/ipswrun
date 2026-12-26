@@ -5029,7 +5029,8 @@ func (d *snapDecoder) decode() error {
 	sm := &d.snap.state
 	m := d.m
 
-	if len(sm.UnlinkedFiles) != 0 {
+	unlinked := sm.unlinkedFiles()
+	if len(unlinked) != 0 || slices.ContainsFunc(sm.FDs, func(fd snapFD) bool { return fd.HostKind == "unlinked" }) {
 		tmp, err := os.MkdirTemp("", "ipswrun-unlinked-*")
 		if err != nil {
 			return err
@@ -5039,7 +5040,7 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 		defer d.unlinked.Close()
-		if err := d.prepareUnlinked(); err != nil {
+		if err := d.prepareUnlinked(unlinked); err != nil {
 			return fmt.Errorf("restore unlinked files: %w", err)
 		}
 	}
@@ -5875,14 +5876,19 @@ func (d *snapDecoder) decode() error {
 			restored.writer = &hostFileFD{fdBase: fdBase{path: mf.WriterPath}, host: hostFDNum, fseGone: fromSnapFSEPart(mf.WriterGone)}
 		}
 		m.mappedFiles[nhf] = restored
+		if hostFDNum >= 0 {
+			// The mapping can be the only remaining reference. An
+			// unlink after restore must retain its vnode metadata.
+			m.regularFile(nhf)
+		}
 		if hostFDNum >= 0 && existing[mf.SharedID] {
 			// The first guest access may precede any system call.
 			m.reload(restored)
 		}
 	}
 
-	for i := range sm.UnlinkedFiles {
-		if err := d.detachUnlinked(&sm.UnlinkedFiles[i]); err != nil {
+	for i := range unlinked {
+		if err := d.detachUnlinked(&unlinked[i], i < len(sm.UnlinkedFiles)); err != nil {
 			return fmt.Errorf("detach restored file: %w", err)
 		}
 	}
@@ -6490,33 +6496,11 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 				}
 			}
 		case "unlinked":
-			if fdS.UnlinkID != (snapHostFile{}) {
-				if d.unlinked == nil {
-					return errors.New("missing unlinked file in snapshot")
-				}
-				h, err := openInRoot(d.unlinked, fdS.UnlinkID.unlinkedName(), hostFlags, 0)
-				if err != nil {
-					return fmt.Errorf("reopen unlinked file: %w", err)
-				}
-				if _, err := syscall.Seek(h, fdS.SeekPos, io.SeekStart); err != nil {
-					syscall.Close(h)
-					return err
-				}
-				v.host = h
-				break
+			h, err := d.reopenUnlinked(fdS, hostFlags)
+			if err != nil {
+				return fmt.Errorf("reopen unlinked file: %w", err)
 			}
-			tf, err := os.CreateTemp("", "ipswrun-unlinked-*")
-			if err == nil {
-				name := tf.Name()
-				_, _ = tf.Write(fdS.Unlinked)
-				_ = os.Remove(name)
-				if h, dupErr := syscall.Dup(int(tf.Fd())); dupErr == nil {
-					syscall.CloseOnExec(h)
-					_, _ = syscall.Seek(h, fdS.SeekPos, io.SeekStart)
-					v.host = h
-				}
-				tf.Close()
-			}
+			v.host = h
 		case "guestExe":
 			var exePath string
 			for _, p := range d.m.procs {
@@ -6542,6 +6526,7 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		}
 		if v.host >= 0 && (fdS.HostKind == "mount" || fdS.HostKind == "unlinked") {
 			d.m.retainRegular(v, fdS.Access)
+
 		}
 		if v.host >= 0 && fdS.StatusID != 0 {
 			if d.reopened == nil {
