@@ -24,7 +24,8 @@ import (
 
 const (
 	otaIndexMagic = "IOTA0002"
-	pbzxMagic     = "pbzx"
+	pbzxMagic     = "pbzx" // chunks of xz or LZFSE
+	pbzmMagic     = "pbzm" // the same with LZRaven, since the 27 systems
 )
 
 var (
@@ -112,10 +113,11 @@ func (v *otaVolume) readDir(p string) []string {
 	return v.children[key]
 }
 
-// pbzxReader streams the decompressed bytes of one pbzx chunk file.
+// pbzxReader streams the decompressed bytes of one pbzx or pbzm chunk file.
 type pbzxReader struct {
 	r        io.Reader
 	started  bool
+	lzraven  bool // the file is pbzm
 	cur      bytes.Reader
 	comp     []byte // reused compressed-chunk buffer
 	out      []byte // reused decompressed-chunk buffer
@@ -137,8 +139,12 @@ func (p *pbzxReader) nextChunk() error {
 		if _, err := io.ReadFull(p.r, hdr[:]); err != nil {
 			return err
 		}
-		if string(hdr[:4]) != pbzxMagic {
-			return fmt.Errorf("expected pbzx magic, got %q", hdr[:4])
+		switch string(hdr[:4]) {
+		case pbzxMagic:
+		case pbzmMagic:
+			p.lzraven = true
+		default:
+			return fmt.Errorf("expected pbzx or pbzm magic, got %q", hdr[:4])
 		}
 		p.started = true
 	}
@@ -164,6 +170,16 @@ func (p *pbzxReader) nextChunk() error {
 	p.out = slices.Grow(p.out[:0], int(uncompSize)+1)[:uncompSize+1]
 	out := p.out[:uncompSize]
 	switch {
+	case p.lzraven && compSize == uncompSize:
+		out = comp // it did not compress
+	case p.lzraven:
+		n, err := lzravenDecode(out, comp)
+		if err != nil {
+			return fmt.Errorf("pbzm chunk: %w", err)
+		}
+		if n != len(out) {
+			return fmt.Errorf("pbzm chunk: got %d bytes, want %d", n, uncompSize)
+		}
 	case bytes.HasPrefix(comp, xzMagic):
 		xr, err := xz.NewReader(bytes.NewReader(comp), 0)
 		if err != nil {

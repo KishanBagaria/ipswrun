@@ -45,14 +45,17 @@ func aaBlob4(b *bytes.Buffer, key string, n int) {
 	_ = binary.Write(b, binary.LittleEndian, uint32(n))
 }
 
-func buildPBZXRaw(payload []byte) []byte {
-	var out bytes.Buffer
-	out.WriteString(pbzxMagic)
-	_ = binary.Write(&out, binary.BigEndian, uint64(0x800000))
-	_ = binary.Write(&out, binary.BigEndian, uint64(len(payload)))
-	_ = binary.Write(&out, binary.BigEndian, uint64(len(payload)))
-	out.Write(payload)
-	return out.Bytes()
+// pbzChunk is a chunk of a pbzx or pbzm file: as it is there, and what it is of.
+type pbzChunk struct{ comp, plain []byte }
+
+func buildPBZ(magic string, chunks ...pbzChunk) []byte {
+	out := binary.BigEndian.AppendUint64([]byte(magic), 8<<20)
+	for _, c := range chunks {
+		out = binary.BigEndian.AppendUint64(out, uint64(len(c.plain)))
+		out = binary.BigEndian.AppendUint64(out, uint64(len(c.comp)))
+		out = append(out, c.comp...)
+	}
+	return out
 }
 
 func syntheticOTAPayload() (manifest, chunk0, chunk1 []byte) {
@@ -100,7 +103,7 @@ func syntheticOTAPayload() (manifest, chunk0, chunk1 []byte) {
 	// Split the YAA1 stream right in the middle across two pbzx chunks!
 	raw := yaa.Bytes()
 	mid := len(raw) / 2
-	return manifest, buildPBZXRaw(raw[:mid]), buildPBZXRaw(raw[mid:])
+	return manifest, buildPBZ(pbzxMagic, pbzChunk{raw[:mid], raw[:mid]}), buildPBZ(pbzxMagic, pbzChunk{raw[mid:], raw[mid:]})
 }
 
 func TestOTAArchiveAA01AndCache(t *testing.T) {
@@ -263,15 +266,8 @@ func TestPBZXCompressedChunks(t *testing.T) {
 	lzPlain := bytes.Repeat([]byte("lzfse chunk "), 1000)
 	lzChunk := lzfse.EncodeBuffer(lzPlain)
 
-	var s bytes.Buffer
-	s.WriteString(pbzxMagic)
-	_ = binary.Write(&s, binary.BigEndian, uint64(8<<20))
-	for _, c := range []struct{ comp, plain []byte }{{xzChunk, xzPlain}, {lzChunk, lzPlain}} {
-		_ = binary.Write(&s, binary.BigEndian, uint64(len(c.plain)))
-		_ = binary.Write(&s, binary.BigEndian, uint64(len(c.comp)))
-		s.Write(c.comp)
-	}
-	got, err := io.ReadAll(&pbzxReader{r: &s})
+	s := buildPBZ(pbzxMagic, pbzChunk{xzChunk, xzPlain}, pbzChunk{lzChunk, lzPlain})
+	got, err := io.ReadAll(&pbzxReader{r: bytes.NewReader(s)})
 	if err != nil {
 		t.Fatal(err)
 	}
