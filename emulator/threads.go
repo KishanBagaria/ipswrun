@@ -329,6 +329,9 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 }
 
 func (t *thread) wake() {
+	if t.kind == waitSignal {
+		t.sigwait, t.sigwaitOut = 0, 0
+	}
 	t.sending = nil
 	t.link = nil
 	t.cancel.AtPoint = false
@@ -822,7 +825,7 @@ func sysSigwait(p *Process, a []uint64) int64 {
 // A bad output address fails the wait after consuming the signal.
 func (p *Process) handed(s pendingSignal) bool {
 	t := s.to
-	if t.sigwait>>(s.sig-1)&1 == 0 {
+	if t.state != waiting || t.kind != waitSignal || t.sigwait>>(s.sig-1)&1 == 0 {
 		return false
 	}
 	t.answer = &result{}
@@ -834,7 +837,6 @@ func (p *Process) handed(s pendingSignal) bool {
 		}
 		p.checkProt = was
 	}
-	t.sigwait, t.sigwaitOut = 0, 0
 	t.wake()
 	return true
 }
@@ -1052,96 +1054,116 @@ type condPrepost struct {
 }
 
 type condvar struct {
-	preposts []condPrepost
+	lseq, sseq uint32 // sequence words L (registered) and S (completed)
+	preposts   []condPrepost
 }
 
-func (c *condvar) hasPrepost() bool {
-	return c != nil && len(c.preposts) > 0
-}
-
-func (p *Process) condvar(addr uint64) *condvar {
-	c := p.conds[addr]
-	if c == nil {
-		c = &condvar{}
-		p.conds[addr] = c
+// UPDATE_CVKWQ in libpthread's kern_synch.c. A cleared (C) bit lets
+// user space bring S forward after the kernel queue was emptied.
+func (p *Process) condvar(addr, ls uint64) *condvar {
+	l, s := uint32(ls)&rwCount, uint32(ls>>32)
+	cv := p.conds[addr]
+	if cv == nil {
+		cv = &condvar{lseq: l, sseq: s & rwCount}
+		p.conds[addr] = cv
+	} else {
+		if seqHigher(l, cv.lseq) {
+			cv.lseq = l
+		}
+		if s&condPrepostClear != 0 && seqHigher(s, cv.sseq) {
+			cv.sseq = s & rwCount
+		}
 	}
-	return c
+	return cv
 }
 
-// sysPsynchCvwait waits on a condition variable; the mutex, if given, still has to be released.
-// If a concurrent broadcast or signal already preposted a wakeup covering this waiter's sequence
-// number before it entered the kernel, it consumes one prepost and returns immediately with
-// condIncrement | (0x02 if preposts remain, else 0x01), matching XNU libpthread/kern/kern_synch.c
-// and measured on macOS 27.2.
+// ksyn_cvupdate_fixup and psynch_cvcontinue report a cleared queue
+// when S catches L, or a prepost when only future waiters remain.
+// Count registered waiters even if they haven't entered the kernel yet.
+func (p *Process) condComplete(addr uint64, n uint32, leaving *thread) uint32 {
+	cv := p.conds[addr]
+	cv.sseq += n * condIncrement
+	if cv.sseq == cv.lseq {
+		delete(p.conds, addr)
+		return condPrepostClear
+	}
+	if len(cv.preposts) != 0 {
+		for _, t := range p.threads {
+			if t != leaving && t.state == waiting && t.kind == waitCond && t.key == addr {
+				return 0
+			}
+		}
+		return condPrepostPending
+	}
+	return 0
+}
+
+// ECVCLEARED and ECVPREPOST are returned above the low byte of errno
+// on signals and timeouts, as measured in signallocks.c.
+func (p *Process) condError(t *thread, errno uint64) result {
+	if p.conds[t.key] == nil { // old snapshots saved only preposts
+		p.condvar(t.key, uint64(t.condSeq))
+	}
+	flags := p.condComplete(t.key, 1, t)
+	return result{carry: true, x0: errno | uint64(flags)<<8}
+}
+
 func sysPsynchCvwait(p *Process, a []uint64) int64 {
 	cond, lseq, mutex := a[0], uint32(a[1])&rwCount, a[3]
+	if seqHigherEq(uint32(a[1]>>32), lseq) {
+		return -eINVAL
+	}
 	if mutex != 0 {
 		p.mutexDrop(mutex)
 	}
-	if cv := p.conds[cond]; cv != nil {
-		for i := range cv.preposts {
-			pp := &cv.preposts[i]
-			if pp.rem > 0 && int32(lseq-pp.hi) <= 0 && (pp.port == 0 || pp.port == p.current.port) {
-				pp.rem--
-				if pp.rem == 0 {
-					cv.preposts = slices.Delete(cv.preposts, i, i+1)
-				}
-				if len(cv.preposts) == 0 {
-					delete(p.conds, cond)
-					return condIncrement | condPrepostClear
-				}
-				return condIncrement | condPrepostPending
+	cv := p.condvar(cond, a[1])
+	for i := range cv.preposts {
+		pp := &cv.preposts[i]
+		if pp.rem > 0 && seqLowerEq(lseq, pp.hi) && (pp.port == 0 || pp.port == p.current.port) {
+			pp.rem--
+			if pp.rem == 0 {
+				cv.preposts = slices.Delete(cv.preposts, i, i+1)
 			}
+			return condIncrement | int64(p.condComplete(cond, 1, nil))
 		}
 	}
 	p.current.condSeq = lseq
-	p.wait(waitCond, cond, p.after(relative(a[6], a[7])), timedOut)
+	p.wait(waitCond, cond, p.after(relative(a[6], a[7]&0x3fffffff)), timedOut)
 	return 0
 }
 
-// Signals answer with how many waiters they woke, plus bit 0x02 when preposts remain for
-// in-flight waiters that have incremented L in userland but not yet entered psynch_cvwait.
+// A signal can arrive before a waiter has entered psynch_cvwait.
 func sysPsynchCvsignal(p *Process, a []uint64) int64 {
 	cond, lseq, useq, port := a[0], uint32(a[1])&rwCount, uint32(a[2])&rwCount, uint32(a[3])
-	cv := p.conds[cond]
-	for _, t := range p.waiters(waitCond, cond) {
-		if (port == 0 || port == t.port) && int32(t.condSeq-lseq) <= 0 {
-			t.wake()
-			if cv.hasPrepost() {
-				return condIncrement | condPrepostPending
+	cv := p.condvar(cond, a[1])
+	if cv.lseq != cv.sseq {
+		for _, t := range p.waiters(waitCond, cond) {
+			if (port == 0 || port == t.port) && seqLowerEq(t.condSeq, lseq) {
+				t.wake()
+				return condIncrement | int64(p.condComplete(cond, 1, nil))
 			}
-			return condIncrement
+		}
+		if seqHigher(lseq, useq) {
+			cv.preposts = append(cv.preposts, condPrepost{hi: lseq, rem: 1, port: port})
 		}
 	}
-	if int32(lseq-useq) > 0 {
-		cv = p.condvar(cond)
-		cv.preposts = append(cv.preposts, condPrepost{hi: lseq, rem: 1, port: port})
-		return condPrepostPending
-	}
-	if cv.hasPrepost() {
-		return condPrepostPending
-	}
-	return 0
+	return int64(p.condComplete(cond, 0, nil))
 }
 
 func sysPsynchCvbroad(p *Process, a []uint64) int64 {
 	cond, lseq, diff := a[0], uint32(a[1])&rwCount, uint32(a[2])&rwCount
+	cv := p.condvar(cond, a[1])
 	woken := 0
 	for _, t := range p.waiters(waitCond, cond) {
-		if int32(t.condSeq-lseq) <= 0 {
+		if seqLowerEq(t.condSeq, lseq) {
 			t.wake()
 			woken++
 		}
 	}
 	if rem := int(diff/condIncrement) - woken; rem > 0 {
-		cv := p.condvar(cond)
 		cv.preposts = append(cv.preposts, condPrepost{hi: lseq, rem: rem})
 	}
-	ret := int64(woken) * condIncrement
-	if p.conds[cond].hasPrepost() {
-		ret |= condPrepostPending
-	}
-	return ret
+	return int64(woken)*condIncrement | int64(p.condComplete(cond, uint32(woken), nil))
 }
 
 func sysPsynchCvclrprepost(p *Process, a []uint64) int64 {
@@ -1150,17 +1172,13 @@ func sysPsynchCvclrprepost(p *Process, a []uint64) int64 {
 	if cv == nil {
 		return 0
 	}
-	if preposeq == 0 {
-		delete(p.conds, cond)
-		return 0
-	}
 	kept := cv.preposts[:0]
 	for _, pp := range cv.preposts {
-		if int32(pp.hi-preposeq) > 0 {
+		if preposeq != 0 && seqHigher(pp.hi, preposeq) {
 			kept = append(kept, pp)
 		}
 	}
-	if len(kept) == 0 {
+	if len(kept) == 0 && p.firstWaiter(waitCond, cond) == nil {
 		delete(p.conds, cond)
 	} else {
 		cv.preposts = kept
@@ -1259,6 +1277,14 @@ type rwlock struct {
 	preposts     uint32        // waiters an unlock that came first is still kept for
 	prepostL     uint32        // ... its place in the sequence
 	prepostS     uint32        // ... and the S it came with
+}
+
+// A signal removes the waiter's place in the kernel queue. Its sequence
+// number stays in the user lock until libpthread retries the call.
+func (l *rwlock) remove(t *thread) {
+	for i, q := range l.queues {
+		l.queues[i] = slices.DeleteFunc(q, func(w rwWaiter) bool { return w.t == t })
+	}
 }
 
 func newRWLock() *rwlock {

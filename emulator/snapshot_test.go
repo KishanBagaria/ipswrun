@@ -1899,3 +1899,34 @@ func TestSnapshotThreadSignals(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotConditionSignals(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const cv, sig = dataAddr + 0x80, 30
+	onMain(func() {
+		p.sigactions[sig] = sigAction{handler: codeAddr, flags: saRestart}
+		main := p.current
+		worker := p.newThread()
+		p.launch(worker, codeAddr+0x20, dataAddr+0x400)
+		sysPsynchCvwait(p, []uint64{cv, 0x100, 0, 0, 0, 0, 0, 0})
+		p.switchTo(worker)
+		sysPsynchCvwait(p, []uint64{cv, 0x200, 0, 0, 0, 0, 0, 0})
+		p.sendSignal(pendingSignal{sig: sig, to: worker, threadOnly: true})
+		if main.state != waiting || worker.answer == nil || *worker.answer != (result{x0: eINTR, carry: true}) {
+			t.Fatalf("first interruption: main %d worker %+v", main.state, worker.answer)
+		}
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	q := restoreSocketWait(t, snap).Main()
+	onMain(func() {
+		main := q.threads[0]
+		q.sendSignal(pendingSignal{sig: sig, to: main, threadOnly: true})
+		if main.state != runnable || main.answer == nil || *main.answer != (result{x0: 0x100 | eINTR, carry: true}) || q.conds[cv] != nil {
+			t.Fatalf("last interruption: state %d result %+v queue %+v", main.state, main.answer, q.conds[cv])
+		}
+	})
+}

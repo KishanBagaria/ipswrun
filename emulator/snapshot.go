@@ -1013,6 +1013,7 @@ type snapProcess struct {
 	Semaphores      map[uint32]int
 	Handoffs        map[uint64]int
 	Conds           map[uint64][]snapCondPrepost
+	CondSequences   map[uint64][2]uint32
 	Kqueues         map[uint64]snapKqueue
 	RWLocks         map[uint64]snapRWLock
 	Names           map[uint32]snapRight
@@ -3384,6 +3385,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Semaphores:      maps.Clone(p.semaphores),
 		Handoffs:        maps.Clone(p.handoffs),
 		Conds:           map[uint64][]snapCondPrepost{},
+		CondSequences:   map[uint64][2]uint32{},
 		Kqueues:         map[uint64]snapKqueue{},
 		RWLocks:         map[uint64]snapRWLock{},
 		Names:           map[uint32]snapRight{},
@@ -3613,7 +3615,11 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		sp.Kqueues[kqID] = e.encodeProcKqueue(kq)
 	}
 	for addr, cv := range p.conds {
-		if cv == nil || len(cv.preposts) == 0 {
+		if cv == nil {
+			continue
+		}
+		sp.CondSequences[addr] = [2]uint32{cv.lseq, cv.sseq}
+		if len(cv.preposts) == 0 {
 			continue
 		}
 		pp := make([]snapCondPrepost, len(cv.preposts))
@@ -6818,15 +6824,18 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.semaphores = cloneMapOrNew(ps.Semaphores)
 	p.handoffs = cloneMapOrNew(ps.Handoffs)
 	p.conds = map[uint64]*condvar{}
+	for addr, seq := range ps.CondSequences {
+		p.conds[addr] = &condvar{lseq: seq[0], sseq: seq[1]}
+	}
 	for addr, pp := range ps.Conds {
 		if len(pp) == 0 {
 			continue
 		}
-		cv := &condvar{preposts: make([]condPrepost, len(pp))}
+		cv := p.condvar(addr, uint64(pp[0].Hi))
+		cv.preposts = make([]condPrepost, len(pp))
 		for i, cp := range pp {
 			cv.preposts[i] = condPrepost{hi: cp.Hi, rem: cp.Rem, port: cp.Port}
 		}
-		p.conds[addr] = cv
 	}
 	p.kqueues, p.served = map[uint64]*kqueue{}, nil
 	for kqID, sk := range ps.Kqueues {

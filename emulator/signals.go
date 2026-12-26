@@ -974,7 +974,7 @@ func (p *Process) nudge(s pendingSignal) {
 
 // interrupt4 brings a thread back from a call that a signal interrupts, to take the signal: the
 // call fails as interrupted, or is made again once the handler has run, if the handler says so
-// and the call is one that can be. A thread waiting for a lock or work stays asleep.
+// and the call is one that can be.
 func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	if t.state != waiting {
 		return false
@@ -983,15 +983,25 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	cancel := sig == 0
 	again := !cancel && p.sigactions[sig].flags&saRestart != 0
 	switch t.kind {
-	case waitCond, waitUlock:
-		if !cancel {
-			return false
-		}
+	case waitUlock:
 		// ULF_NO_ERRNO applies in ulock_wait_cleanup, after blocking.
 		// The earlier __pthread_testcancel(1) always returns with carry.
-		if t.kind == waitUlock {
-			interrupted := ulockError(uint64(t.ulockOp), eINTR)
-			t.answer = &interrupted
+		again = false
+		interrupted := ulockError(uint64(t.ulockOp), eINTR)
+		t.answer = &interrupted
+	case waitCond:
+		again = false
+		interrupted := p.condError(t, eINTR)
+		t.answer = &interrupted
+	case waitMutex, waitRWLock:
+		// XNU's psynch_wait_prepare waits abort-safely. libpthread
+		// retries after the handler, even without SA_RESTART.
+		if cancel {
+			return false
+		}
+		again = false
+		if t.kind == waitRWLock {
+			p.rwlocks[t.key].remove(t)
 		}
 	case waitPipe:
 		// A connect beyond the machine is not made again, as measured.
@@ -1044,7 +1054,6 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 		}
 	case waitSignal:
 		if cancel {
-			t.sigwait, t.sigwaitOut = 0, 0
 			t.restoreWaitMask()
 		} else if t.suspended == nil { // sigwait, which no handler ends
 			return false

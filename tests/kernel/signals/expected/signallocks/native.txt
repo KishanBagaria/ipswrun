@@ -1,0 +1,55 @@
+normal restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+normal restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+normal restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+normal restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+fair restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+fair restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+fair restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+fair restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+first restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+first restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+first restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+first restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+unfair restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+unfair restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+unfair restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+unfair restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+reader restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+reader restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+reader restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+reader restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+writer restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+writer restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+writer restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+writer restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+cond restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+cond restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+cond restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+cond restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+cond-fair restart 0 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+cond-fair restart 1 variant 0 caught 1/1 result 0 errno 0 acquired early 0
+cond-fair restart 0 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+cond-fair restart 1 variant 1 caught 1/1 result 0 errno 0 acquired early 0
+mutexwait restart 0 variant 0 caught 1/1 result -1 errno 4
+mutexwait restart 1 variant 0 caught 1/1 result -1 errno 4
+cvwait restart 0 variant 0 caught 1/1 result -1 errno 260
+cvwait restart 1 variant 0 caught 1/1 result -1 errno 260
+cvwait restart 0 variant 1 caught 1/1 result -1 errno 4
+cvwait restart 1 variant 1 caught 1/1 result -1 errno 4
+ulock restart 0 variant 0 caught 1/1 result -1 errno 4
+ulock restart 1 variant 0 caught 1/1 result -1 errno 4
+ulock restart 0 variant 1 caught 1/1 result -4 errno 0
+ulock restart 1 variant 1 caught 1/1 result -4 errno 0
+ulock2 restart 0 variant 0 caught 1/1 result -1 errno 4
+ulock2 restart 1 variant 0 caught 1/1 result -1 errno 4
+ulock2 restart 0 variant 1 caught 1/1 result -4 errno 0
+ulock2 restart 1 variant 1 caught 1/1 result -4 errno 0
+cvwait first 0 caught 2 errno 4 260
+cvwait first 1 caught 2 errno 260 4
+cvwait timed 100 result -1 errno 316
+cvwait timed 200 result -1 errno 60
+cvwait timed 10000000200 result -1 errno 316
+cvwait timed 10100000200 result -1 errno 316
+cvwait timed 10000000100 result -1 errno 22
+cvwait timed 0 result -1 errno 22
+cvwait timed ffffffff00000000 result -1 errno 316

@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "targeted 0 state 3 calls 0 on reuse 1 blocked 0 pending 0 total 1\ntargeted 1 state 3 calls 0 on reuse 1 blocked 0 pending 0 total 1\n",
+  "version": "12.6"
+}
