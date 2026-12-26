@@ -345,7 +345,14 @@ func TestHostLookup(t *testing.T) {
 			continue
 		}
 		only, err := hostLookup(ctx, "localhost", protocol)
-		if err != nil || len(only) != 1 || (only[0].ip.To4() != nil) != (protocol == dnssdProtoIPv4) {
+		loopback := false
+		for _, a := range only {
+			if (a.ip.To4() != nil) != (protocol == dnssdProtoIPv4) {
+				t.Errorf("localhost protocol %d returned %v", protocol, a.ip)
+			}
+			loopback = loopback || a.ip.IsLoopback()
+		}
+		if err != nil || !loopback {
 			t.Errorf("localhost protocol %d: %v, %v", protocol, only, err)
 		}
 	}

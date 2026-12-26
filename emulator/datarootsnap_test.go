@@ -159,6 +159,39 @@ func TestDataRootSnapshot(t *testing.T) {
 	_, o := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "", over...)
 	checkDataRoot(t, "on a base", o)
 
+	// A later chmod belongs to the upper, even when the requested
+	// mode equals the one mkdir gave it before the first boot.
+	const parent = dataMount + "/System"
+	const child = parent + "/Library"
+	onMain(func() {
+		o.uid, o.gid = 0, 0
+		o.write(dataAddr, []byte(child+"\x00"))
+		if r := sysChmod(o, []uint64{dataAddr, 0700}); r != 0 {
+			t.Errorf("chmod: %d", r)
+		}
+		fd := o.doOpen(parent, 0, 0)
+		if fd < 0 {
+			t.Errorf("open: %d", fd)
+			return
+		}
+		defer o.closeFD(uint64(fd))
+		if r := sysFchmod(o, []uint64{uint64(fd), 0775}); r != 0 {
+			t.Errorf("fchmod: %d", r)
+		}
+	})
+	checkModes := func(when string, q *Process) {
+		t.Helper()
+		for dir, want := range map[string]uint16{parent: 0775, child: 0700} {
+			_, _, _, mode, _, errno := statOf(t, q, dir)
+			if errno != 0 || mode&07777 != want {
+				t.Errorf("%s: %s mode %o (errno %d), want %o", when, dir, mode, errno, want)
+			}
+		}
+	}
+	checkModes("after chmod", o)
+	_, again := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "", over...)
+	checkModes("on remount", again)
+
 	// Kept open: a file of a firmlink copied before the data volume's root, and one after.
 	files := []string{"/System/Library/AssetsV2/kept", "/Users/Shared/kept"}
 	fds := make([]int64, len(files))
