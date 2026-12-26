@@ -512,6 +512,11 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s punched page lost eviction or contents", name)
 						return
 					}
+					mf := m2.mappedOwner(p2.findRegion(dirtyAddr).shared)
+					if mf == nil || mf.writer == nil || mf.writer.path != p.fds[openReadFD].base().path || mf.host < 0 || mf.writer.host != mf.host {
+						vErr = fmt.Errorf("%s lost writable mapping after its descriptor closed", name)
+						return
+					}
 					if got := p2.mincorePage(dirtyAddr, nil); got != 7 {
 						vErr = fmt.Errorf("%s restored shared page status %#x, want 7", name, got)
 						return

@@ -123,7 +123,6 @@ func (p *Process) reclaim(want uint64) (bytes uint64, code uint32, stop bool) {
 					return bytes, 0, true // a gap in what is to be unmapped: the kernel raises a guard exception, which was not measured
 				}
 				p.unmap(start, end)
-				p.m.settleLater() // once the engine no longer maps it
 			default:
 				return bytes, 0, true
 			}

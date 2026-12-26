@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 928 sites across 153 files |
-| Structured `// limit(...)` annotations | 496 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 926 sites across 153 files |
+| Structured `// limit(...)` annotations | 497 |
 | Source-comment epistemic caveats | 179 (79 source-only, 11 sip-off, 21 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -102,7 +102,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
 | [`emulator/filesigs.go`](emulator/filesigs.go) | 4 | unimplemented |
 | [`emulator/freeze.go`](emulator/freeze.go) | 7 | unimplemented |
-| [`emulator/fsevents.go`](emulator/fsevents.go) | 13 | unimplemented |
+| [`emulator/fsevents.go`](emulator/fsevents.go) | 11 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
@@ -759,13 +759,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/fsevents.go</code> (13)</summary>
+<summary><code>emulator/fsevents.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.changing` | `unimplemented` | a file open to be written to mapped shared while the files' changes are watched (/dev/fsevents) |
 | `Process.cloned` | `unimplemented` | a copy that shares its content of what is not a file, or of a file not told by its name, while the files' changes are watched (/dev/fsevents): not measured:… |
-| `Process.fseventsClone` | `unimplemented` | a watcher of the files' changes (/dev/fsevents) after a file open to be written to was mapped shared, whose unmapping a Mac tells of |
 | `Process.fseventsRead` | `unimplemented` | a read of the files' changes that is not to wait, with none to read |
 | `Process.opening` | `unimplemented` | a file emptied by an open that is only to read, while the files' changes are watched (/dev/fsevents) |
 | `Process.part` | `unimplemented` | a change to a file named by way of a link or in other letters than its name has, while the files' changes are watched (/dev/fsevents): a Mac tells it by the… |
@@ -2792,6 +2790,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | what becomes of a freeze (F_FREEZE_FS) whose process ends without thawing |
+| `unmeasured` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Attribution to the final unmapper on process exit and raw /dev/fsevents fields follow XNU ubc_unmap. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/messages.go`](emulator/messages.go) | XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured. |

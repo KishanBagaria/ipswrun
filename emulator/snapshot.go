@@ -1152,14 +1152,16 @@ type snapCPUTimes struct {
 }
 
 type snapMappedFile struct {
-	ID       uint32
-	SharedID uint32
-	HostLoc  hostFileLoc
-	Shadow   []byte
-	Owed     bool
-	HostID   snapHostFile
-	Unsynced map[int]bool
-	Evicted  map[uint64]bool
+	ID          uint32
+	SharedID    uint32
+	HostLoc     hostFileLoc
+	Shadow      []byte
+	SavedChange *int64
+	WriterPath  string
+	WriterGone  *snapFSEPart
+	HostID      snapHostFile
+	Unsynced    map[int]bool
+	Evicted     map[uint64]bool
 }
 
 type snapIOEntry struct {
@@ -1346,7 +1348,6 @@ type snapFSEvents struct {
 	LastPath   string
 	LastNs     int64
 	LastEvent  *snapFSEvent
-	Mapped     bool
 	Linked     map[[2]uint64]bool
 }
 
@@ -2525,7 +2526,6 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		LastPath:   m.fse.last.path,
 		LastNs:     e.relTime(m.fse.last.time),
 		LastEvent:  toSnapFSEvent(m.fse.last.event),
-		Mapped:     m.fse.mapped,
 		Linked:     maps.Clone(m.fse.linked),
 	}
 
@@ -2628,16 +2628,20 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for hf, mf := range m.mappedFiles {
 		nhf, loc := e.locOf(hf)
-		sm.MappedFiles = append(sm.MappedFiles, snapMappedFile{
-			ID:       e.sharedID(mf.shared),
-			SharedID: e.sharedID(mf.shared),
-			HostLoc:  loc,
-			Shadow:   slices.Clone(mf.shadow),
-			Owed:     mf.owed,
-			HostID:   nhf,
-			Unsynced: maps.Clone(mf.unsynced),
-			Evicted:  maps.Clone(mf.evicted),
-		})
+		entry := snapMappedFile{
+			ID:          e.sharedID(mf.shared),
+			SharedID:    e.sharedID(mf.shared),
+			HostLoc:     loc,
+			Shadow:      slices.Clone(mf.shadow),
+			SavedChange: mf.savedChange,
+			HostID:      nhf,
+			Unsynced:    maps.Clone(mf.unsynced),
+			Evicted:     maps.Clone(mf.evicted),
+		}
+		if f := mf.writer; f != nil {
+			entry.WriterPath, entry.WriterGone = f.path, toSnapFSEPart(f.fseGone)
+		}
+		sm.MappedFiles = append(sm.MappedFiles, entry)
 	}
 
 	// Processes (and their threads, regions, RAM pages, kqueues, ports, fds).
@@ -5579,7 +5583,6 @@ func (d *snapDecoder) decode() error {
 	}
 	m.fse = fsEvents{
 		linked: maps.Clone(sm.FSE.Linked),
-		mapped: sm.FSE.Mapped,
 	}
 	for _, fid := range sm.FSE.WatcherIDs {
 		m.fse.watchers = append(m.fse.watchers, d.fses[fid])
@@ -5742,10 +5745,18 @@ func (d *snapDecoder) decode() error {
 				}
 			}
 		}
-		m.mappedFiles[nhf] = &mappedFile{
+		restored := &mappedFile{
 			shared: d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
-			owed: mf.Owed, id: nhf, unsynced: maps.Clone(mf.Unsynced), evicted: maps.Clone(mf.Evicted),
+			id: nhf, unsynced: maps.Clone(mf.Unsynced), evicted: maps.Clone(mf.Evicted),
 		}
+		if hostFDNum >= 0 && mf.SavedChange != nil {
+			st := restored.stat()
+			restored.ctime, restored.savedChange = fileTimes(&st)[2], mf.SavedChange
+		}
+		if mf.WriterPath != "" {
+			restored.writer = &hostFileFD{fdBase: fdBase{path: mf.WriterPath}, host: hostFDNum, fseGone: fromSnapFSEPart(mf.WriterGone)}
+		}
+		m.mappedFiles[nhf] = restored
 	}
 
 	// kextHost (if saved).

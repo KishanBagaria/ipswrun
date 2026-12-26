@@ -105,6 +105,9 @@ func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inod
 			info.blocks, info.counted = int64(st.Blocks), true
 		}
 		id := hostFileOf(&st)
+		if mf := p.m.mappedFiles[id]; mf != nil {
+			info.times[2] = mf.changeTime(info.times[2])
+		}
 		if p.m.fifos[id] { // a named pipe, which the host keeps as a file (see sysMkfifo)
 			info.mode = syscall.S_IFIFO | info.mode&0o7777
 		}

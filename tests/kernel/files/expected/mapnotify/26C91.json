@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "read-only descriptor before=0 alias=0 last=0\nprivate before=0 alias=0 last=0\nread-only view before=0 alias=0 last=1\nmsync before=0 alias=0 last=1\nrenamed before=0 alias=0 last=1\nunlinked before=0 alias=0 last=1\nfixed before=0 alias=0 replace=1 last=0\n",
+  "version": "27.3.1"
+}

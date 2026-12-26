@@ -381,8 +381,9 @@ func (p *Process) deliver() {
 }
 
 // reschedule reports whether the running thread has to give up the engine: it waits, is suspended,
-// is parked or has ended, or it offered its turn.
-func (p *Process) reschedule() bool { return !p.current.canRun() || p.yield }
+// is parked or has ended, or it offered its turn. Final unmaps must
+// finish before the next guest instruction, even on the same thread.
+func (p *Process) reschedule() bool { return !p.current.canRun() || p.yield || p.m.settleAsked }
 
 // account attributes elapsed CPU time since t.since to user or system time on both t and p.usage.
 func (p *Process) account(t *thread, kernel bool) {

@@ -5116,7 +5116,7 @@ func sysTruncate(p *Process, a []uint64) int64 {
 	}
 	defer f.Close()
 	if mf := p.m.mappedAt(t); mf != nil {
-		mf.store(false)
+		mf.store()
 		defer p.m.reload(mf)
 	}
 	r := hostCall(f.Truncate(int64(a[1])))

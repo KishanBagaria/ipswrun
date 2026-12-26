@@ -10,7 +10,7 @@ Where guests differ from a Mac or iPhone. Calls that stop the run and name thems
 | 2 | Signal latency | A runnable target can still wait behind other threads. Sampling resolution depends on the backend's preemption interval. | Scheduler |
 | 3 | [Socket domains](#networking) | Missing non-IP protocols, and raw IP beyond the loopback. Unknown domains return `EAFNOSUPPORT`. | Air-gapped by default |
 | 4 | [Drivers and hardware](#the-io-registry) | Most devices lack NVRAM, HID and `AppleKeyStore`. Display, sensors, MobileGestalt and other kexts remain incomplete. | Depends on image and hardware |
-| 5 | Shared file mappings | Host changes can remain invisible between BSD calls. `msync` always advances mtime after mapped writes. | Timing and concurrent edits |
+| 5 | Shared file mappings | Host changes can remain invisible between BSD calls. | Timing and concurrent edits |
 | 6 | Multiple CPUs | Syscalls, traps and faults share one lock. Guests see one performance level. | No multicore Unicorn or P/E topology |
 | 7 | Older releases | Pre-26 watches (`Watch1`–`6`), bridgeOS, iOS before 14 and macOS before 11 | ILP32 ABI, missing SDKs or no arm64 image |
 | 8 | Host platforms | Requires Apple silicon macOS or glibc Linux on arm64/amd64. Building guest source requires macOS. | Backend and SDK availability |
@@ -182,7 +182,7 @@ What [binary surveys](tests/survey/run.sh) of `/bin`, `/sbin`, `/usr/bin`, `/usr
 - **Unicorn** is about 13× slower than Hypervisor.framework.
 - **Compressed image members & formats (`rangefs`, `dyldcache`):** Disk images in deflate-compressed ZIP members (macOS 13–14, iOS/tvOS 16–17, OTAs) cannot be read by HTTP range and require `--stream-compressed`. iOS 12–13 root directories cannot be read by range. `dyldcache` supports slide info v2, v3 and v5 only.
 - **Host terminal & output:** Only single-release interactive runs on a host TTY attach `/dev/ttys000`. Multi-release runs and auxiliary guests cap captured stdout/stderr at 64 MB.
-- **Older snapshots** can lack a process's bootstrap domain (a changed UID or missing plist then puts it in the wrong one), senders' former credentials, stream allocation history, UDP receive metadata (refused), poll descriptor arrays (refused), event sizes (no delivery to a blocked `kevent`), UDP interface and generation numbers, TCP connection history (queries refused), socket privilege flags and selection state; detached FIFOs keep only their mode.
+- **Older snapshots** can lack a process's bootstrap domain (a changed UID or missing plist then puts it in the wrong one), senders' former credentials, stream allocation history, UDP receive metadata (refused), poll descriptor arrays (refused), event sizes (no delivery to a blocked `kevent`), writable mapping history, UDP interface and generation numbers, TCP connection history (queries refused), socket privilege flags and selection state; detached FIFOs keep only their mode.
 - **Snapshots across backends:** objects signed with `pacga` fail authentication (`brk #0xc470`) when restored on another `--backend`, Unicorn computing it in software and Hypervisor with the hardware key.
 - **Snapshot storage.** Restoring `VirtualMac2,1` discards later NVRAM and xART writes even with `--data`.
 - **Snapshot identity.** A snapshot saved without `--identity` cannot be restored with one once its machine has made the device tree.

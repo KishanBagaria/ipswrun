@@ -212,6 +212,7 @@ reallocate	tests/kernel/memory	macos,ios
 regrow	tests/kernel/memory	macos,ios
 mapfile	tests/kernel/memory	macos,ios
 mapdirty	tests/kernel/memory	macos,ios
+maptimes	tests/kernel/memory	macos,ios
 punch	tests/kernel/memory	macos,ios
 mapresident	tests/kernel/memory	macos,ios
 writeonly	tests/kernel/memory	macos,ios
@@ -427,6 +428,7 @@ sandboxto	tests/kernel/system	macos
 sandboxflags	tests/kernel/system	macos
 sandboxnamed	tests/kernel/system	macos
 fsevents	tests/kernel/files	macos	--root
+mapnotify	tests/kernel/files	macos	--root -- --guest-only
 hotfile	tests/kernel/files	macos
 renamex	tests/kernel/files	macos,ios
 renamelinks	tests/kernel/files	macos,ios

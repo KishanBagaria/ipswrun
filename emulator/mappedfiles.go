@@ -31,7 +31,12 @@ type mappedFile struct {
 	mtime, ctime int64
 	shadow       []byte // what the file was last known to hold, to tell what was written through a mapping
 	spare        []byte // a shadow that was, to read the file into next (see load)
-	owed         bool   // what was written through a mapping has reached the file with its time of change left as it was
+	// A descriptor read or fsync can copy mapped bytes to the host before
+	// the guest filesystem would advance its times. Keep the old ctime
+	// only while the host still reports the one from that copy.
+	savedChange *int64
+	writer      *hostFileFD // the mapping's own descriptor, if ever mapped with write access
+	unmapper    *Process    // the process giving up the last mapping, until settleMapped
 
 	id hostFile
 	// unsynced are the pages written through a mapping that no msync has written out yet,
@@ -214,7 +219,32 @@ func (mf *mappedFile) stat() syscall.Stat_t {
 
 func (mf *mappedFile) remember(st *syscall.Stat_t) {
 	t := fileTimes(st)
+	if mf.ctime != t[2] {
+		mf.savedChange = nil
+	}
 	mf.mtime, mf.ctime = t[1], t[2]
+}
+
+func (mf *mappedFile) changeTime(host int64) int64 {
+	if mf.savedChange != nil && host == mf.ctime {
+		return *mf.savedChange
+	}
+	return host
+}
+
+// A dirty page written back by msync advances mtime and ctime, even
+// for a store of the same value. Dropping the last shared mapping of
+// a file mapped writable advances only ctime (maptimes.c).
+func (mf *mappedFile) touch(modified bool, c *clock) {
+	st := mf.stat()
+	atime, mtime := hostTimes(&st)
+	if modified {
+		mtime = c.wall().UnixNano()
+	}
+	setFileTimes(mf.host, atime, mtime)
+	st = mf.stat()
+	mf.savedChange = nil
+	mf.remember(&st)
 }
 
 // Host writes bypass afterWrite. Compare the inode at BSD boundaries, including
@@ -261,35 +291,26 @@ func (m *Machine) refreshOne(mf *mappedFile) {
 	m.reload(mf)
 }
 
-// store writes to the file what was written through a mapping, a page at a time and no further
-// than the file's end: what is written past it in its last page is no part of the file. The
-// file's time of change is left as it was unless it is msync that asks, as measured: a read of
-// the file after a write through its mapping does not move it, and msync does.
-func (mf *mappedFile) store(moves bool) {
+// store makes the file agree with its mappings for a descriptor read.
+// XNU vm_map_msync writes back only the pages in the object range, so
+// sysMsync uses storePages directly. Never extend a partial last page.
+func (mf *mappedFile) store() {
+	mf.storePages(0, mf.valid()/pageSize)
+}
+
+func (mf *mappedFile) storePages(first, last uint64) {
 	data := mf.shared.data
 	var before syscall.Stat_t
 	wrote := false
-	defer func() {
-		switch {
-		case wrote && !moves:
-			restoreTimes(mf.host, &before)
-			mf.owed = true
-		case moves && mf.owed && !wrote:
-			unix.Futimes(mf.host, nil) // now
-			mf.owed = false
-		case moves:
-			mf.owed = false
-		}
-		if wrote || moves {
-			st := mf.stat()
-			mf.remember(&st)
-		}
-	}()
-	before = mf.stat()
-	for at := 0; at < len(mf.shadow); at += pageSize {
+	last = min(last, mf.valid()/pageSize)
+	for page := first; page < last; page++ {
+		at := int(page * pageSize)
 		end := min(at+pageSize, len(mf.shadow))
 		if bytes.Equal(data[at:end], mf.shadow[at:end]) {
 			continue
+		}
+		if !wrote {
+			before = mf.stat()
 		}
 		// The page is read once, into the shadow, and the file written from that: other vCPUs
 		// run guest code while this runs, and a store between a write from the memory and a
@@ -300,6 +321,13 @@ func (mf *mappedFile) store(moves bool) {
 		}
 		wrote = true
 		mf.unsynced[at/pageSize] = true
+	}
+	if wrote {
+		changed := mf.changeTime(fileTimes(&before)[2])
+		restoreTimes(mf.host, &before)
+		st := mf.stat()
+		mf.remember(&st)
+		mf.savedChange = &changed
 	}
 }
 
@@ -332,7 +360,7 @@ func (m *Machine) mappedOf(host int) *mappedFile {
 func (m *Machine) beforeRead(host int) *mappedFile {
 	mf := m.mappedOf(host)
 	if mf != nil {
-		mf.store(false)
+		mf.store()
 	}
 	return mf
 }
@@ -492,6 +520,19 @@ func (m *Machine) afterWriteHere(mf *mappedFile, host int, n int) {
 // wholeFile is the end of a range that is all of a file.
 const wholeFile = math.MaxInt64
 
+// releaseRegion gives back a mapping after all the engine's translations
+// have gone. Leave the file itself until the call that unmapped it ends:
+// an overlapping fixed mapping can still take another reference.
+func (p *Process) releaseRegion(s *sharedMemory) {
+	s.release()
+	if s.refs == 1 {
+		if mf := p.m.mappedOwner(s); mf != nil {
+			mf.unmapper = p
+			p.m.settleLater()
+		}
+	}
+}
+
 // settleLater has settleMapped done once the engine no longer maps what was unmapped, between
 // two stretches of emulation: once, however many unmappings asked for it meanwhile.
 func (m *Machine) settleLater() {
@@ -509,10 +550,22 @@ func (m *Machine) settleMapped() {
 	m.settleAsked = false
 	for id, mf := range m.mappedFiles {
 		if mf.shared.refs > 1 {
+			mf.unmapper = nil
 			continue
 		}
 		m.refreshOne(mf)
-		mf.store(false)
+		mf.store()
+		// ubc_unmap posts FSE_CONTENT_MODIFIED once, even if there was
+		// no store. Measured with a file event stream on macOS 27.3.1.
+		// limit(unmeasured): Attribution to the final unmapper on process exit and raw /dev/fsevents fields follow XNU ubc_unmap.
+		if f := mf.writer; f != nil {
+			mf.touch(false, m.clock)
+			if p := mf.unmapper; p != nil && f.path != "" && !under(f.path, "/dev") && m.filesWatched() {
+				if info, errno := p.describeFD(f); errno == 0 {
+					p.fseventsWritten(f, info)
+				}
+			}
+		}
 		syscall.Close(mf.host)
 		mf.shared.release()
 		delete(m.mappedFiles, id)
@@ -523,14 +576,14 @@ func (m *Machine) settleMapped() {
 func (m *Machine) storeMapped() {
 	m.refreshMapped()
 	for _, mf := range m.mappedFiles {
-		mf.store(false)
+		mf.store()
 	}
 }
 
 // beforeReadAt is beforeRead of the file a path names, for what reads it by its name: an exec.
 func (m *Machine) beforeReadAt(t target) {
 	if mf := m.mappedAt(t); mf != nil {
-		mf.store(false)
+		mf.store()
 	}
 }
 
@@ -637,18 +690,6 @@ func sysMsync(p *Process, a []uint64) int64 {
 		at = r.end
 	}
 	if flags&(msKillPages|msDeactivate) == 0 {
-		// The files mapped in the range are written out, and no other: a program that asks
-		// this many times a second (a database's) is not made to wait for every mapped file
-		// of every process to be compared with what it was.
-		var stored []*mappedFile
-		for at, end := addr, addr+rounded; at < end; {
-			r := p.findRegion(at)
-			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" && !slices.Contains(stored, mf) {
-				mf.store(true)
-				stored = append(stored, mf)
-			}
-			at = r.end
-		}
 		// The pages of the range that were written through a mapping are now written out,
 		// which a watch of the file is told of as a write (see vnodeChanges), by whichever
 		// mapping of the file and whichever of these flags it is asked: as measured.
@@ -657,9 +698,15 @@ func sysMsync(p *Process, a []uint64) int64 {
 			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" {
 				first := (r.off + at - r.start) / pageSize
 				last := (r.off + min(end, r.end) - r.start) / pageSize
+				mf.storePages(first, last)
 				descriptorWrite := p.flushWrittenRange(mf.id, uint64(len(mf.shadow)), first, last)
 				mappedWrite := p.m.cleanMapped(mf, first, last, false)
 				if (mappedWrite || descriptorWrite) && !slices.Contains(p.msynced, mf.id) {
+					// A descriptor-only write to an object mapped
+					// read-only still posts NOTE_WRITE and cleans the page.
+					if mf.writer != nil {
+						mf.touch(true, p.m.clock)
+					}
 					p.msynced = append(p.msynced, mf.id)
 				}
 			}
@@ -673,7 +720,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 // watch of the file is told nothing, then or when msync is asked after: as measured.
 func (m *Machine) synced(host int) {
 	if mf := m.mappedOf(host); mf != nil {
-		mf.store(false)
+		mf.store()
 		m.cleanMapped(mf, 0, mf.valid()/pageSize, true)
 	}
 }
@@ -699,7 +746,7 @@ func (m *Machine) closeMapped() {
 				}
 			}()
 			m.refreshOne(mf)
-			mf.store(false)
+			mf.store()
 		}()
 		syscall.Close(mf.host)
 	}

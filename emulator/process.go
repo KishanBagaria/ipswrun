@@ -1043,7 +1043,7 @@ func (p *Process) unmap(start, end uint64) {
 			p.addRegion(&tail)
 		}
 		if r.shared != nil {
-			defer r.shared.release() // once the engine no longer maps it
+			defer p.releaseRegion(r.shared) // once the engine no longer maps it
 		}
 	}
 	p.discardPages(start, end)

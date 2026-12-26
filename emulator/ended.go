@@ -54,15 +54,10 @@ func (p *Process) giveBackMemory() {
 		}
 	}
 	p.uc.close()
-	settle := false
 	for _, r := range p.regions {
 		if r.shared != nil {
-			settle = settle || len(p.m.mappedFiles) != 0 && p.m.mappedOwner(r.shared) != nil
-			r.shared.release() // once the engine no longer maps it
+			p.releaseRegion(r.shared)
 		}
 	}
 	p.regions, p.mapped = nil, map[uint64]pageSource{}
-	if settle { // a file this was the last to map is written out and let go, as at a munmap
-		p.m.settleLater()
-	}
 }

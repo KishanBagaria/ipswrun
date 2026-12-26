@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "shared clean=-- store=-- pread=-- adjacent=-- alias=mc repeat=--\nwriteback same=mc async=mc invalidate=mc fsync=-- after=-- writer-gone=-- last=-c\ndescriptor read-only sync=-- note-write=1 punch=-- last=--\ndescriptor was writable sync=mc note-write=1 punch=mc last=-c\n",
+  "version": "14.0"
+}

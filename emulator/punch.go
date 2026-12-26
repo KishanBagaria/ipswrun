@@ -65,16 +65,7 @@ func (p *Process) punchHole(f fd, arg uint64, a []uint64) int64 {
 		}
 	}
 	if mf != nil {
-		// Even if the range is rejected later, writing back a dirty
-		// mapped page advances the file time (punch.c).
-		advance := false
-		for page := range mf.unsynced {
-			if uint64(page) >= first && uint64(page) < last {
-				advance = true
-				break
-			}
-		}
-		mf.store(advance)
+		mf.storePages(first, last)
 		if mf.evicted == nil {
 			mf.evicted = make(map[uint64]bool)
 		}
@@ -89,6 +80,11 @@ func (p *Process) punchHole(f fd, arg uint64, a []uint64) int64 {
 				delete(mf.shared.references, page)
 			}
 			mf.evicted[page] = true
+		}
+		// Dirty pages are flushed even if APFS subsequently rejects
+		// the alignment of the requested hole (punch.c).
+		if wrote && mf.writer != nil {
+			mf.touch(true, p.m.clock)
 		}
 		p.m.resetMappedPages(mf, pages, true)
 	}

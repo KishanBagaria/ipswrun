@@ -140,7 +140,6 @@ type fsEvents struct {
 		time  time.Time
 		event *fsEvent
 	}
-	mapped bool // a file open to be written to was mapped shared before anything watched
 	// linked are the files that have had more than one name, by device and number: a Mac
 	// says so of every change to one from then on, though it has one name again. anyName is
 	// set while a change is told that was measured of a file with several names.
@@ -235,10 +234,6 @@ func (p *Process) fseventsClone(arg uint64) int64 {
 	want := p.read(list, uint64(count))
 	if depth <= 0 || depth > 100*fseDefaultDepth {
 		depth = fseDefaultDepth
-	}
-	if p.m.fse.mapped {
-		p.unimplemented("a watcher of the files' changes (/dev/fsevents) after a file open to be written to was mapped shared, whose unmapping a Mac tells of", nil)
-		return -eNOSYS
 	}
 	if len(p.m.fse.watchers) >= fseWatchers { // by the source: a Mac's own daemons hold some of them
 		return -eNOSPC
@@ -758,19 +753,6 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 	if before := changes[name]; before != nil && (watched || slices.Contains(alwaysNoted, name)) {
 		return before(p, a)
 	}
-	if name == "mmap" && a[3]&1 != 0 { // shared: what is written through it is the file's, which is told when it is unmapped
-		if f, ok := p.fds[a[4]].(*hostFileFD); ok && f.status().flags&3 != 0 && !under(f.path, "/dev") {
-			if p.m.needsFileEvent(f.path) {
-				return func(r int64) {
-					if r >= 0 {
-						p.unimplemented("a file open to be written to mapped shared while the files' changes are watched (/dev/fsevents)", a)
-					}
-				}
-			}
-			p.m.fse.mapped = true
-		}
-		return nil
-	}
 	if !watched {
 		return nil
 	}
@@ -889,6 +871,23 @@ func (p *Process) making(path string, kind int32) func(int64) {
 	}
 }
 
+// A shared mapping can outlive every guest descriptor. Its name follows
+// the same renames and removals as an open file until the last unmap.
+func (m *Machine) eventFiles(yield func(*hostFileFD) bool) {
+	for _, q := range m.procs {
+		for _, entry := range q.fds {
+			if f, ok := entry.(*hostFileFD); ok && f.fseGone == nil && !yield(f) {
+				return
+			}
+		}
+	}
+	for _, mf := range m.mappedFiles {
+		if f := mf.writer; f != nil && f.fseGone == nil && !yield(f) {
+			return
+		}
+	}
+}
+
 // removing is unlink and rmdir: what was there is told as gone (1), with what it was.
 func (p *Process) removing(path string) func(int64) {
 	if path == "" {
@@ -896,11 +895,9 @@ func (p *Process) removing(path string) func(int64) {
 	}
 	whole := p.absolute(path)
 	var open []*hostFileFD // one that is open and written to is told of by this name when it is closed, as it was
-	for _, q := range p.m.procs {
-		for _, fdEntry := range q.fds {
-			if f, ok := fdEntry.(*hostFileFD); ok && f.path == whole && f.fseGone == nil {
-				open = append(open, f)
-			}
+	for f := range p.m.eventFiles {
+		if f.path == whole {
+			open = append(open, f)
 		}
 	}
 	var key [2]uint64
@@ -1023,11 +1020,9 @@ func (p *Process) renaming(from, to string) func(int64) {
 	watched := p.m.filesWatched()
 	was, now := p.absolute(from), p.absolute(to)
 	var over []*hostFileFD // open of what is there
-	for _, q := range p.m.procs {
-		for _, fdEntry := range q.fds {
-			if f, ok := fdEntry.(*hostFileFD); ok && f.path == now && f.fseGone == nil && was != now {
-				over = append(over, f)
-			}
+	for f := range p.m.eventFiles {
+		if f.path == now && was != now {
+			over = append(over, f)
 		}
 	}
 	if len(over) > 0 {
@@ -1073,12 +1068,9 @@ func (p *Process) renaming(from, to string) func(int64) {
 				f.fseGone = &what
 			}
 		}
-		for _, q := range p.m.procs {
-			for _, fdEntry := range q.fds {
-				// What is open of a file that is gone keeps the name it had.
-				if f, ok := fdEntry.(*hostFileFD); ok && f.fseGone == nil && under(f.path, was) {
-					f.path = now + f.path[len(was):]
-				}
+		for f := range p.m.eventFiles {
+			if under(f.path, was) {
+				f.path = now + f.path[len(was):]
 			}
 		}
 		if !ok {
@@ -1114,16 +1106,12 @@ func (p *Process) swapping(from, to string) func(int64) {
 		if r != 0 || one == two {
 			return
 		}
-		for _, q := range p.m.procs {
-			for _, fdEntry := range q.fds {
-				f, ok := fdEntry.(*hostFileFD)
-				switch {
-				case !ok || f.fseGone != nil: // of a file that is gone, which keeps the name it had
-				case under(f.path, one):
-					f.path = two + f.path[len(one):]
-				case under(f.path, two):
-					f.path = one + f.path[len(two):]
-				}
+		for f := range p.m.eventFiles {
+			switch {
+			case under(f.path, one):
+				f.path = two + f.path[len(one):]
+			case under(f.path, two):
+				f.path = one + f.path[len(two):]
 			}
 		}
 		if ok {

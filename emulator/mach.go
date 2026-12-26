@@ -199,7 +199,7 @@ func (p *Process) vmProtect(addr, size uint64, setMax bool, rawProt uint32) int6
 						delete(p.along, a/pageSize)
 					}
 					p.uc.forgetTranslations()
-					r.shared.release()
+					p.releaseRegion(r.shared)
 					if r.inherits == 0 {
 						r.inherits = inheritShare + 1 // preserve MAP_SHARED inheritance across VM_PROT_COPY, as measured
 					}

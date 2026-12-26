@@ -607,8 +607,15 @@ func sysMmap(p *Process, a []uint64) int64 {
 		// Nothing is written: the mapping is only brought up to what the host's file holds.
 		p.m.refreshOne(mf)
 		r := p.mapFile(mf, addr, length, off, fixed, deny)
-		if r > 0 && readOnly {
+		switch {
+		case r < 0:
+			p.m.settleLater()
+		case readOnly:
 			p.findRegion(uint64(r)).readOnly = true
+		case mf.writer == nil:
+			// XNU ubc_map records the maximum protection. Even a read-only
+			// view on a read/write opening counts until the last unmap.
+			mf.writer = &hostFileFD{fdBase: fdBase{path: hf.path}, host: mf.host, fseGone: hf.fseGone}
 		}
 		return r
 	}
@@ -662,7 +669,6 @@ func sysMunmap(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	p.unmap(a[0]&^(pageSize-1), align(a[0]+a[1], pageSize))
-	p.m.settleLater() // once the engine no longer maps it
 	return 0
 }
 

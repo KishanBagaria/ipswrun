@@ -150,7 +150,9 @@ func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.
 func setFileTimes(fd int, access, change int64) {
-	host.futimens(int32(fd), &[2]syscall.Timespec{syscall.NsecToTimespec(access), syscall.NsecToTimespec(change)})
+	if host.futimens(int32(fd), &[2]syscall.Timespec{syscall.NsecToTimespec(access), syscall.NsecToTimespec(change)}) != 0 {
+		stopf("could not set the times of a mapped file (futimens)")
+	}
 }
 
 // hostTCPInfo is what the host's kernel says of a TCP socket of its own (TCP_INFO or
