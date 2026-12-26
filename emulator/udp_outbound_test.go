@@ -595,3 +595,93 @@ func TestUDPRestoreDuplicateAssociation(t *testing.T) {
 		}
 	}
 }
+
+// Make a second ICMP error arrive between two queued packets. In one
+// case reconnect at once. In the other read across a readiness batch
+// without serving a second event, just as a guest in a recv loop can.
+func TestUDPHostErrorBurst(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux returns ECONNREFUSED before the queued packet")
+	}
+	for _, reconnect := range []bool{true, false} {
+		peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { peer.Close() })
+		if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		p := newProcess(t)
+		onMain(func() {
+			m := p.m
+			defer m.hostClose()
+			m.cfg.Network, m.outsideAsked = true, true
+			m.mbufs = layoutFor(288, 288)
+			f := newSocketFD(m.udpEnd(false, false), 2)
+			u := f.sock.udpProto()
+			p.write(dataAddr, tcpName(false, uint16(peer.LocalAddr().(*net.UDPAddr).Port)))
+			if got := p.udpOutboundConnect(f.sock, dataAddr, 16); got != 0 {
+				t.Errorf("host connect: %d", got)
+				return
+			}
+			send := func() {
+				if n := u.host.send([]byte{1}, nil, true); n != 1 {
+					t.Errorf("host send: %d", n)
+				}
+			}
+			send()
+			_, src, err := peer.ReadFromUDP(make([]byte, 1))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			count := cap(m.events) + 2
+			for i := range count {
+				if _, err := peer.WriteToUDP([]byte{byte(i)}, src); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			var ready func()
+			select {
+			case ready = <-m.events:
+			case <-time.After(3 * time.Second):
+				t.Error("no readiness event")
+				return
+			}
+			peer.Close()
+			send()
+			take := u.host.onPacket
+			u.host.onPacket = func(data, from []byte) bool {
+				u.host.onPacket = take
+				send()
+				return take(data, from)
+			}
+			if reconnect {
+				p.write(dataAddr, tcpName(false, 50005))
+				if got := p.udpConnect(f.sock, []uint64{3, dataAddr, 16}); got != -eCONNREFUSED {
+					t.Errorf("connect after error: %d", got)
+				}
+			}
+			ready()
+			recv := func() (int64, bool) {
+				return p.udpTryReceive(&pipeOp{f: f, into: []stretch{{dataAddr, 1}}, room: 1})
+			}
+			for i := range count {
+				if n, ok := recv(); !ok || n != 1 || p.read(dataAddr, 1)[0] != byte(i) {
+					t.Errorf("reconnect %t: reply %d of %d returned %d, ready %t", reconnect, i, count, n, ok)
+					return
+				}
+			}
+			if !reconnect {
+				if n, ok := recv(); !ok || n != -eCONNREFUSED {
+					t.Errorf("error after replies: %d, ready %t", n, ok)
+				}
+			}
+			if n, ok := recv(); ok {
+				t.Errorf("unexpected second error or reply: %d", n)
+			}
+		})
+	}
+}

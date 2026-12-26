@@ -83,6 +83,7 @@ type outboundDgram struct {
 	hostConn
 	dgramHostConfig
 	started bool
+	more    bool   // the last batch ended before checking for an empty host queue
 	buf     []byte // only the machine thread reads datagrams
 }
 
@@ -256,16 +257,14 @@ func (o *outboundDgram) receiveHost(drain bool) {
 	// yield the pending error first. Defer waking a blocked reader for
 	// that error until it has had a chance to take the older data.
 	var pending int64
-	defer func() {
-		if pending != 0 && !o.gone {
-			o.onError(pending)
-			o.wake()
-		}
-	}()
+	var failures int
+	o.more = false
+packets:
 	for i := 0; !o.gone; i++ {
 		if i == cap(o.m.events) {
 			if !drain {
-				return
+				o.more = true
+				break
 			}
 			// Continuous traffic cannot extend a reconnect past the run.
 			if !o.m.deadline.IsZero() && !o.m.clock.now().Before(o.m.deadline) {
@@ -277,17 +276,18 @@ func (o *outboundDgram) receiveHost(drain bool) {
 		var from unix.Sockaddr
 		var err error
 		if o.control(func(fd int) { n, from, err = unix.Recvfrom(fd, o.buf, 0) }) != nil {
-			return
+			break
 		}
 		switch err {
 		case nil:
+			failures = 0
 			if o.onPacket(slices.Clone(o.buf[:n]), darwinName(from)) {
 				o.wake()
 			}
 		case unix.EINTR:
 			continue
 		case unix.EAGAIN, unix.EBADF:
-			return
+			break packets
 		default:
 			e, ok := err.(syscall.Errno)
 			if !ok {
@@ -297,15 +297,18 @@ func (o *outboundDgram) receiveHost(drain bool) {
 			if !ok {
 				stopf("receiving on the host's %s socket failed in a way the host says as %d (%v), which has no number of a Mac's here", o.what, int(e), e)
 			}
-			// A repeated error need not be a one-shot socket error.
-			if pending != 0 {
-				return
-			}
+			// udp_notify replaces so_error. An intervening packet
+			// distinguishes a new notification from a stuck descriptor.
 			pending = mapped
-			if o.proto != unix.IPPROTO_UDP {
-				return
+			failures++
+			if o.proto != unix.IPPROTO_UDP || failures >= cap(o.m.events) {
+				break packets
 			}
 		}
+	}
+	if pending != 0 && !o.gone {
+		o.onError(pending)
+		o.wake()
 	}
 }
 

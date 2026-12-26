@@ -1075,6 +1075,13 @@ func (u *udp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	u := s.udpProto()
+	// A fast reader can reach the end of a host batch before the next
+	// readiness event. SO_ERROR is already visible, but soreceive
+	// gives the reader queued datagrams first.
+	if len(u.waiting) == 0 && u.failed != 0 && u.host != nil && u.host.more {
+		defer p.m.holdSocketChanges()()
+		u.host.receiveHost(false)
+	}
 	if len(u.waiting) == 0 {
 		if u.failed != 0 {
 			errno := u.failed
