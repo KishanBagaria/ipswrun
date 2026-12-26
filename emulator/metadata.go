@@ -864,6 +864,7 @@ func (m *Machine) own(id hostFile, owner Owner) {
 // ownNew is own of a file just made: what was found of its name was found of a name that was
 // not there, which changedLinks lets go of a directory or a link made.
 func (m *Machine) ownNew(id hostFile, owner Owner) {
+	delete(m.mappedTimes, id)
 	if owner == (Owner{m.user.uid, m.user.gid}) {
 		delete(m.owners, id)
 	} else {

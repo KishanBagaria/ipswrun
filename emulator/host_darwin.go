@@ -40,14 +40,12 @@ func ctlGet(uc uintptr, control uint32, value *int32) int32 {
 var host struct {
 	memcpy     func(to unsafe.Pointer, from, size uintptr) uintptr
 	uptimeNsec func(clock int32) uint64
-	futimens   func(fd int32, times *[2]syscall.Timespec) int32
 }
 
 func init() {
 	for _, s := range []symbol{
 		{purego.RTLD_DEFAULT, "memcpy", &host.memcpy},
 		{purego.RTLD_DEFAULT, "clock_gettime_nsec_np", &host.uptimeNsec},
-		{purego.RTLD_DEFAULT, "futimens", &host.futimens},
 	} {
 		addr, err := purego.Dlsym(s.library, s.name)
 		if err != nil {
@@ -149,10 +147,16 @@ func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 }
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.
-func setFileTimes(fd int, access, change int64) {
-	if host.futimens(int32(fd), &[2]syscall.Timespec{syscall.NsecToTimespec(access), syscall.NsecToTimespec(change)}) != 0 {
-		stopf("could not set the times of a mapped file (futimens)")
+func setFileTimes(fd int, access, change int64) error {
+	// fsetattrlist returns the errno needed to distinguish a host that
+	// denies explicit times from an I/O failure. The attributes are
+	// packed in bit order, modification before access (vfs_attrlist.c).
+	list := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: unix.ATTR_CMN_MODTIME | unix.ATTR_CMN_ACCTIME}
+	spec := [2]syscall.Timespec{syscall.NsecToTimespec(change), syscall.NsecToTimespec(access)}
+	if _, _, e := syscall.Syscall6(unix.SYS_FSETATTRLIST, uintptr(fd), uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&spec)), unsafe.Sizeof(spec), 0, 0); e != 0 {
+		return e
 	}
+	return nil
 }
 
 // hostTCPInfo is what the host's kernel says of a TCP socket of its own (TCP_INFO or

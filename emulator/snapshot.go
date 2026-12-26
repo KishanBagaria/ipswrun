@@ -1157,6 +1157,10 @@ type snapMappedFile struct {
 	HostLoc     hostFileLoc
 	Shadow      []byte
 	SavedChange *int64
+	SavedMod    *int64
+	SourceID    snapHostFile // live inode before the snapshot copied the file
+	SourceMtime int64
+	SourceCtime int64
 	HasWriter   bool
 	WriterPath  string
 	WriterGone  *snapFSEPart
@@ -2630,15 +2634,22 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	for hf, mf := range m.mappedFiles {
 		nhf, loc := e.locOf(hf)
 		entry := snapMappedFile{
-			ID:          e.sharedID(mf.shared),
-			SharedID:    e.sharedID(mf.shared),
-			HostLoc:     loc,
-			Shadow:      slices.Clone(mf.shadow),
-			SavedChange: mf.savedChange,
-			HostID:      nhf,
-			Unsynced:    maps.Clone(mf.unsynced),
-			Evicted:     maps.Clone(mf.evicted),
+			ID:       e.sharedID(mf.shared),
+			SharedID: e.sharedID(mf.shared),
+			HostLoc:  loc,
+			Shadow:   slices.Clone(mf.shadow),
+			HostID:   nhf,
+			Unsynced: maps.Clone(mf.unsynced),
+			Evicted:  maps.Clone(mf.evicted),
 		}
+		// Copying the inode gives it a new ctime, even for a clean
+		// mapping or a writeback within the same host clock tick.
+		modified, changed := mf.mtime, mf.ctime
+		if v, ok := m.mappedTimes[hf]; ok && mf.mtime == v.hostModified && mf.ctime == v.hostChanged {
+			modified, changed = v.modified, v.changed
+		}
+		entry.SavedChange, entry.SavedMod = &changed, &modified
+		entry.SourceID, entry.SourceMtime, entry.SourceCtime = toSnapHostFile(hf), mf.mtime, mf.ctime
 		if f := mf.writer; f != nil {
 			entry.HasWriter = true
 			entry.WriterPath, entry.WriterGone = f.path, toSnapFSEPart(f.fseGone)
@@ -5010,7 +5021,13 @@ func (d *snapDecoder) decode() error {
 	// A descriptor opened on the base before its file is copied up would
 	// read a different inode than the shared mapping. Promote first, before
 	// opening any descriptors or assigning the restored inode numbers.
-	var existing map[uint32]bool
+	writable := make(map[hostFileLoc]bool)
+	for _, fd := range sm.FDs {
+		if fd.HostKind == "mount" && fd.Access&3 != 0 {
+			writable[fd.HostLoc] = true
+		}
+	}
+	existing := make(map[uint32]bool)
 	for _, file := range sm.MappedFiles {
 		loc := file.HostLoc
 		if loc.Unresolved || loc.MountIdx < 0 || loc.MountIdx >= len(m.mounts) {
@@ -5019,12 +5036,12 @@ func (d *snapDecoder) decode() error {
 		mt := &m.mounts[loc.MountIdx]
 		if !mt.hasOverlay() || mt.inUpper(cleanRel(loc.Rel)) {
 			// A caller-supplied file can differ from the saved copy.
-			if existing == nil {
-				existing = make(map[uint32]bool)
-			}
 			existing[file.SharedID] = true
-		} else if err := mt.ensureUpper(m, loc.Rel); err != nil {
-			return fmt.Errorf("restore mapped file %s: %w", loc.Rel, err)
+		} else if file.HasWriter || file.WriterPath != "" || writable[loc] {
+			// A purely read-only file can stay in the snapshot base.
+			if err := mt.ensureUpper(m, loc.Rel); err != nil {
+				return fmt.Errorf("restore mapped file %s: %w", loc.Rel, err)
+			}
 		}
 	}
 
@@ -5770,9 +5787,19 @@ func (d *snapDecoder) decode() error {
 			shared:  d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
 			id: nhf, unsynced: maps.Clone(mf.Unsynced), evicted: maps.Clone(mf.Evicted),
 		}
-		if hostFDNum >= 0 && mf.SavedChange != nil && !existing[mf.SharedID] {
+		if hostFDNum >= 0 && mf.SavedChange != nil {
 			st := restored.stat()
-			restored.ctime, restored.savedChange = fileTimes(&st)[2], mf.SavedChange
+			t := fileTimes(&st)
+			// A freshly copied inode has a new ctime. A reused one must
+			// still identify our own writeback, including both timestamps.
+			if !existing[mf.SharedID] || (mf.SourceID == toSnapHostFile(hostFileOf(&st)) &&
+				mf.SourceMtime == t[1] && mf.SourceCtime == t[2]) {
+				modified := t[1]
+				if mf.SavedMod != nil {
+					modified = *mf.SavedMod
+				}
+				restored.rememberTimes(&st, modified, *mf.SavedChange)
+			}
 		}
 		if restored.shared == nil {
 			return fmt.Errorf("missing shared memory %d for mapped file", mf.SharedID)

@@ -183,10 +183,8 @@ func hostDirList(f *os.File) ([]string, map[string]listedEntry, error) {
 }
 
 // setFileTimes sets an open host file's times of access and change, in nanoseconds.
-func setFileTimes(fd int, access, change int64) {
-	if err := unix.UtimesNanoAt(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(fd), []unix.Timespec{unix.NsecToTimespec(access), unix.NsecToTimespec(change)}, 0); err != nil {
-		stopf("could not set the times of a mapped file: %v", err)
-	}
+func setFileTimes(fd int, access, change int64) error {
+	return unix.UtimesNanoAt(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(fd), []unix.Timespec{unix.NsecToTimespec(access), unix.NsecToTimespec(change)}, 0)
 }
 
 // hostTCPInfo is what a Mac's kernel says of a TCP socket, which this host has no word for.

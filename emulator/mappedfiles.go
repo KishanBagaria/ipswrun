@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -30,14 +31,10 @@ type mappedFile struct {
 	shared       *sharedMemory
 	host         int // a descriptor of the file, the machine's own
 	mtime, ctime int64
-	shadow       []byte // what the file was last known to hold, to tell what was written through a mapping
-	spare        []byte // a shadow that was, to read the file into next (see load)
-	// A descriptor read or fsync can copy mapped bytes to the host before
-	// the guest filesystem would advance its times. Keep the old ctime
-	// only while the host still reports the one from that copy.
-	savedChange *int64
-	writer      *hostFileFD // the mapping's own descriptor, if ever mapped with write access
-	unmapper    *Process    // the process giving up the last mapping, until settleMapped
+	shadow       []byte      // what the file was last known to hold, to tell what was written through a mapping
+	spare        []byte      // a shadow that was, to read the file into next (see load)
+	writer       *hostFileFD // the mapping's own descriptor, if ever mapped with write access
+	unmapper     *Process    // the process giving up the last mapping, until settleMapped
 
 	id hostFile
 	// unsynced are the pages written through a mapping that no msync has written out yet,
@@ -221,32 +218,67 @@ func (mf *mappedFile) stat() syscall.Stat_t {
 
 func (mf *mappedFile) remember(st *syscall.Stat_t) {
 	t := fileTimes(st)
-	if mf.ctime != t[2] {
-		mf.savedChange = nil
-	}
 	mf.mtime, mf.ctime = t[1], t[2]
 }
 
-func (mf *mappedFile) changeTime(host int64) int64 {
-	if mf.savedChange != nil && host == mf.ctime {
-		return *mf.savedChange
+// A descriptor read can copy a dirty page to the host before the guest
+// filesystem would advance its timestamps. Only substitute the guest's
+// times while both host timestamps still identify that writeback.
+type mappedTimes struct {
+	hostModified, hostChanged int64
+	modified, changed         int64
+}
+
+func (v mappedTimes) matches(times [4]int64) bool {
+	return times[1] == v.hostModified && times[2] == v.hostChanged
+}
+
+func (mf *mappedFile) rememberTimes(st *syscall.Stat_t, modified, changed int64) {
+	mf.remember(st)
+	m := mf.machine
+	if mf.mtime == modified && mf.ctime == changed {
+		delete(m.mappedTimes, mf.id)
+		return
 	}
-	return host
+	if m.mappedTimes == nil {
+		m.mappedTimes = make(map[hostFile]mappedTimes)
+	}
+	m.mappedTimes[mf.id] = mappedTimes{mf.mtime, mf.ctime, modified, changed}
+}
+
+// XNU allows a writable mapping even if the owner denies explicit time
+// changes. On such a host keep both times with the guest inode, including
+// after the mapping goes away. A later host edit supersedes them.
+// limit(diverge): When the host denies timestamp changes, the guest's mapped file times cannot be persisted in the host file.
+func (mf *mappedFile) setTimes(before *syscall.Stat_t, write, change bool) {
+	t := fileTimes(before)
+	if v, ok := mf.machine.mappedTimes[mf.id]; ok && v.matches(t) {
+		t[1], t[2] = v.modified, v.changed
+	}
+	// Use the host filesystem's clock, as for write and ftruncate.
+	if write {
+		t[1] = time.Now().UnixNano()
+	}
+	err := setFileTimes(mf.host, t[0], t[1])
+	if err != nil && err != syscall.EACCES && err != syscall.EPERM {
+		stopf("could not set the times of a mapped file: %v", err)
+	}
+	st := mf.stat()
+	if change {
+		t[2] = fileTimes(&st)[2]
+		if err != nil {
+			t[2] = time.Now().UnixNano()
+		}
+	}
+	mf.rememberTimes(&st, t[1], t[2])
 }
 
 // A dirty page written back by msync advances mtime and ctime, even
 // for a store of the same value. Dropping the last shared mapping of
 // a file mapped writable advances only ctime (maptimes.c).
-func (mf *mappedFile) touch(modified bool, c *clock) {
+func (mf *mappedFile) touch(modified bool) {
 	st := mf.stat()
-	atime, mtime := hostTimes(&st)
-	if modified {
-		mtime = c.wall().UnixNano()
-	}
-	setFileTimes(mf.host, atime, mtime)
-	st = mf.stat()
-	mf.savedChange = nil
-	mf.remember(&st)
+	mf.setTimes(&st, modified, true)
 }
 
 // Host writes bypass afterWrite. Compare the inode at BSD boundaries, including
@@ -325,11 +357,7 @@ func (mf *mappedFile) storePages(first, last uint64) {
 		mf.unsynced[at/pageSize] = true
 	}
 	if wrote {
-		changed := mf.changeTime(fileTimes(&before)[2])
-		restoreTimes(mf.host, &before)
-		st := mf.stat()
-		mf.remember(&st)
-		mf.savedChange = &changed
+		mf.setTimes(&before, false, false)
 	}
 }
 
@@ -546,7 +574,7 @@ func (m *Machine) settleMapped() {
 		// no store. Measured with a file event stream on macOS 27.3.1.
 		// limit(unmeasured): Attribution to the final unmapper on process exit and raw /dev/fsevents fields follow XNU ubc_unmap.
 		if f := mf.writer; f != nil {
-			mf.touch(false, m.clock)
+			mf.touch(false)
 			if p := mf.unmapper; p != nil && f.path != "" && !under(f.path, "/dev") && m.filesWatched() {
 				if info, errno := p.describeFD(f); errno == 0 {
 					p.fseventsWritten(f, info)
@@ -692,7 +720,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 					// A descriptor-only write to an object mapped
 					// read-only still posts NOTE_WRITE and cleans the page.
 					if mf.writer != nil {
-						mf.touch(true, p.m.clock)
+						mf.touch(true)
 					}
 					p.msynced = append(p.msynced, mf.id)
 				}
@@ -710,12 +738,6 @@ func (m *Machine) synced(host int) {
 		mf.store()
 		m.cleanMapped(mf, 0, mf.valid()/pageSize, true)
 	}
-}
-
-// restoreTimes sets a file's times of access and change back to what a stat of it said.
-func restoreTimes(host int, st *syscall.Stat_t) {
-	access, change := hostTimes(st)
-	setFileTimes(host, access, change)
 }
 
 // closeMapped is the machine's end for its mapped files: what is still mapped is written out,

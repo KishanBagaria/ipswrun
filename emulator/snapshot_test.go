@@ -199,21 +199,47 @@ func copyTreePlain(t *testing.T, src, dst string) {
 }
 
 func TestSnapshotMappedChangeTime(t *testing.T) {
-	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	t.Run("unicorn", func(t *testing.T) { testSnapshotMappedChangeTime(t, BackendUnicorn) })
+	if backend := NativeBackend(); backend != "" && vmSetup() == nil {
+		t.Run(string(backend), func(t *testing.T) { testSnapshotMappedChangeTime(t, backend) })
+	}
+}
+
+func testSnapshotMappedChangeTime(t *testing.T, backend Backend) {
+	data := t.TempDir()
+	m, p := setupTestProcessBacked(t, backend, t.TempDir(), data, "")
 	const file = "/var/mobile/test/alias"
-	var addr, fd uint64
-	var change int64
+	if err := os.WriteFile(filepath.Join(data, "reader"), []byte("r"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	var addr, fd, reader, readAddr uint64
+	var change, readerChange int64
 	onMain(func() {
+		ro := p.doOpen("/var/mobile/test/reader", 0, 0)
+		mapping := sysMmap(p, []uint64{0, pageSize, protRead, mapShared, uint64(ro), 0})
+		if ro < 0 || mapping < 0 {
+			t.Fatalf("read-only mapping: fd %d, mmap %d", ro, mapping)
+		}
+		reader, readAddr = uint64(ro), uint64(mapping)
+		ri, errno := p.describeFD(p.fds[reader])
+		if errno != 0 {
+			t.Fatalf("reader stat: %d", errno)
+		}
+		readerChange = ri.times[2]
 		n := p.doOpen(file, 0x602, 0600)
 		if n < 0 || p.sysWrite(uint64(n), []byte("a")) != 1 {
 			t.Fatal("create mapped file")
 		}
 		fd = uint64(n)
-		at := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, fd, 0})
+		if err := syscall.Ftruncate(p.fds[fd].(*hostFileFD).host, 2*pageSize); err != nil {
+			t.Fatal(err)
+		}
+		at := sysMmap(p, []uint64{0, 2 * pageSize, protRead | protWrite, mapShared, fd, 0})
 		if at < 0 {
 			t.Fatalf("map: %d", at)
 		}
 		addr = uint64(at)
+		p.read(addr+pageSize, 1) // materialize a page that a replacement can remove
 		info, errno := p.describeFD(p.fds[fd])
 		if errno != 0 {
 			t.Fatalf("stat: %d", errno)
@@ -226,17 +252,19 @@ func TestSnapshotMappedChangeTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snap.Close()
-	for _, existing := range []bool{false, true} {
-		upper := t.TempDir()
-		want := byte('b')
-		if existing {
+	for _, mode := range []string{"copy", "same", "replacement", "edited"} {
+		upper, want := t.TempDir(), byte('b')
+		if mode == "same" || mode == "edited" {
+			upper = data
+		}
+		if mode == "replacement" || mode == "edited" {
 			want = 'c'
 			if err := os.WriteFile(filepath.Join(upper, "alias"), []byte{want}, 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		restored, err := snap.Instantiate(SnapshotRunConfig{
-			Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn),
+			Backend: backend, Unicorn: testUnicornForBackend(t, backend),
 			Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: upper,
 			Mounts: []Mount{{Guest: "/var/mobile/test", Host: upper, Data: true}},
 		})
@@ -246,16 +274,32 @@ func TestSnapshotMappedChangeTime(t *testing.T) {
 		onMain(func() {
 			defer restored.Close()
 			q := restored.Main()
+			if mode == "copy" {
+				if _, err := os.Stat(filepath.Join(upper, "reader")); !os.IsNotExist(err) {
+					t.Errorf("copied a read-only mapping into the writable layer: %v", err)
+				}
+				if info, errno := q.describeFD(q.fds[reader]); errno != 0 || info.times[2] != readerChange {
+					t.Errorf("clean mapping ctime %d (errno %d), want %d", info.times[2], errno, readerChange)
+				}
+				f := restored.mappedOf(q.fds[reader].(*hostFileFD).host)
+				if f == nil || f != q.findRegion(readAddr).shared.file || q.read(readAddr, 1)[0] != 'r' {
+					t.Error("read-only descriptor and mapping lost their common backing")
+				}
+			}
 			if got := q.read(addr, 1)[0]; got != want {
-				t.Errorf("restored mapping with existing file %v: %c, want %c", existing, got, want)
+				t.Errorf("%s: restored byte %c, want %c", mode, got, want)
 			}
 			info, errno := q.describeFD(q.fds[fd])
-			if existing {
+			wantChange := change
+			if want == 'c' {
+				if q.isMapped(addr + pageSize) {
+					t.Errorf("%s: mapped a page beyond the live file", mode)
+				}
 				st := restored.mappedOf(q.fds[fd].(*hostFileFD).host).stat()
-				change = fileTimes(&st)[2]
+				wantChange = fileTimes(&st)[2]
 			}
-			if errno != 0 || info.times[2] != change {
-				t.Errorf("restored ctime with existing file %v: %d (errno %d), want %d", existing, info.times[2], errno, change)
+			if errno != 0 || info.times[2] != wantChange {
+				t.Errorf("%s: ctime %d (errno %d), want %d", mode, info.times[2], errno, wantChange)
 			}
 		})
 	}
