@@ -99,7 +99,11 @@ func (f *hostFileFD) hostDup() (*hostFileFD, error) {
 	}
 	syscall.CloseOnExec(h)
 	f.status().descriptors++
-	return &hostFileFD{fdBase: fdBase{path: f.path, state: f.state}, host: h, fseGone: f.fseGone}, nil
+	d := &hostFileFD{fdBase: fdBase{path: f.path, state: f.state}, host: h, fseGone: f.fseGone}
+	if o := f.state.regular; o != nil {
+		o.track(d)
+	}
+	return d, nil
 }
 
 // hostClose closes a descriptor of the host's that hostDup or an open made. The locks the open
@@ -122,9 +126,9 @@ func (p *Process) hostClose(f *hostFileFD) {
 	closeHost(f.host)
 	if s.descriptors--; s.descriptors == 0 {
 		p.m.unlockRanges(s)
-		if s.regular != nil {
-			s.regular.opens--
-			p.m.releaseRegular(s.regular)
-		}
+	}
+	if s.regular != nil {
+		delete(s.regular.handles, f)
+		p.m.releaseRegular(s.regular)
 	}
 }

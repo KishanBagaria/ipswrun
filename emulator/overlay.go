@@ -927,6 +927,7 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 		mach.fileChanges[newID] = v
 	}
 	if o := mach.openRegular[oldID]; o != nil {
+		o.promoteHandles(mt.root, rel, newID)
 		delete(mach.openRegular, oldID)
 		o.id = newID
 		mach.openRegular[newID] = o
@@ -974,6 +975,9 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			w.file = newID
 		}
 	})
+	if !isDir {
+		return // Regular files, including queued rights, moved above.
+	}
 	for _, p := range mach.procs {
 		for _, f := range p.fds {
 			hf, ok := f.(*hostFileFD)
@@ -984,20 +988,12 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 			if syscall.Fstat(hf.host, &fst) != nil || hostFileOf(&fst) != oldID {
 				continue
 			}
-			var (
-				newH int
-				err  error
-			)
-			if isDir {
-				var df *os.File
-				df, err = beneathOpen(mt.root, rel)
-				if err == nil {
-					newH, err = syscall.Dup(int(df.Fd()))
-					df.Close()
-				}
-			} else {
-				newH, err = openInRoot(mt.root, rel, int(hf.flags&3)|syscall.O_CLOEXEC, 0)
+			df, err := beneathOpen(mt.root, rel)
+			if err != nil {
+				continue
 			}
+			newH, err := syscall.Dup(int(df.Fd()))
+			df.Close()
 			if err == nil {
 				pos, _ := syscall.Seek(hf.host, 0, io.SeekCurrent)
 				_, _ = syscall.Seek(newH, pos, io.SeekStart)
@@ -1039,4 +1035,47 @@ func (p *Process) ensureFDUpper(f fd) (copied bool) {
 		return false
 	}
 	return false
+}
+
+// unp_internalize keeps the fileglob until receipt or discard. A handle
+// in the socket queue need not appear in any process descriptor table.
+// Reopen once per status and dup the result onto every other descriptor.
+func (o *openRegular) promoteHandles(root *os.Root, rel string, newID hostFile) {
+	reopened := make(map[*status]int)
+	for f := range o.handles {
+		src, shared := reopened[f.state]
+		if !shared {
+			flags := int(f.accessMode()) | syscall.O_CLOEXEC | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+			if f.state.flags&flagAppend != 0 {
+				flags |= syscall.O_APPEND
+			}
+			h, err := openInRoot(root, rel, flags, 0)
+			if err != nil {
+				stopf("reopening a promoted file %s: %v", rel, err)
+			}
+			if id, _, ok := fileOf(h); !ok || id != newID {
+				syscall.Close(h)
+				stopf("promoted file %s changed before it was reopened", rel)
+			}
+			pos, err := syscall.Seek(f.host, 0, io.SeekCurrent)
+			if err == nil {
+				_, err = syscall.Seek(h, pos, io.SeekStart)
+			}
+			if err != nil {
+				syscall.Close(h)
+				stopf("seeking a promoted file %s: %v", rel, err)
+			}
+			src = h
+			reopened[f.state] = f.host
+		}
+		err := unix.Dup2(src, f.host)
+		if !shared {
+			syscall.Close(src)
+		}
+		if err != nil {
+			stopf("replacing an open handle of promoted file %s: %v", rel, err)
+		}
+		syscall.CloseOnExec(f.host)
+		f.id, f.idKnown = newID, true
+	}
 }

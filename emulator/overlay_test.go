@@ -546,3 +546,59 @@ func TestOverlayLinkSteps(t *testing.T) {
 		}
 	})
 }
+
+// Queued rights are open descriptions even before they have numbers in
+// the recipient. Copy-up must move the last references in the socket,
+// preserve their common offset, and leave a separate open independent.
+func TestQueuedRightsAfterCopyUp(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	original := filepath.Join(base, "file")
+	if err := os.WriteFile(original, []byte("abcd"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), upper, base)
+	const name = "/var/mobile/test/file"
+	n, independent := p.doOpen(name, 0, 0), p.doOpen(name, 0, 0)
+	if n < 0 || independent < 0 || sysLseek(p, []uint64{uint64(n), 1, 0}) != 1 {
+		t.Fatal("open or seek")
+	}
+	control := le32(20, levelSocket, rightsKind, uint32(n), uint32(n))
+	queued, errno := p.internalizeRights(control, nil)
+	if errno != 0 {
+		t.Fatalf("queue: %d", errno)
+	}
+	p.closeFD(uint64(n))
+	w := p.doOpen(name, 1, 0)
+	if w < 0 || p.sysWrite(uint64(w), []byte("aBC")) != 3 {
+		t.Fatal("copy up and write")
+	}
+	id, _ := p.fds[uint64(w)].(*hostFileFD).identity()
+	m.flags[id] = 1
+	if p.doUnlink(name, false) != 0 {
+		t.Fatal("unlink")
+	}
+	p.closeFD(uint64(w))
+	var op pipeOp
+	if r := p.takeRights(&op, queued); r != 0 {
+		t.Fatalf("receive: %d", r)
+	}
+	first := uint64(le.Uint32(op.beside[besideHeader:]))
+	second := uint64(le.Uint32(op.beside[besideHeader+4:]))
+	for i, fd := range []uint64{first, second, uint64(independent)} {
+		f := p.fds[fd]
+		got, err := p.describeFD(f)
+		if err != 0 || got.links != 0 || got.flags != 1 || f.accessMode() != 0 {
+			t.Fatalf("fd %d: links %d flags %d access %d err %d", fd, got.links, got.flags, f.accessMode(), err)
+		}
+		if sysRead(p, []uint64{fd, dataAddr, 1}) != 1 || p.read(dataAddr, 1)[0] != "BCa"[i] {
+			t.Fatalf("stale data or wrong offset at %d", i)
+		}
+		p.closeFD(fd)
+	}
+	if m.openRegular[id] != nil || m.flags[id] != 0 {
+		t.Fatal("file retained after all rights closed")
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != "abcd" {
+		t.Fatalf("base file: %q, %v", data, err)
+	}
+}

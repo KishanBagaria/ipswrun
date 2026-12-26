@@ -5,12 +5,12 @@ import (
 	"syscall"
 )
 
-// A vnode's attributes live until its last reference goes away. Count
-// open descriptions, including those in transit. All the descriptors
-// of a dup or fork use the same status. The pager has its own reference.
+// Keep every live descriptor, including those in transit. A copy-up
+// must move them all and preserve each open description's one offset.
+// The pager has its own reference.
 type openRegular struct {
 	id        hostFile
-	opens     int
+	handles   map[*hostFileFD]struct{}
 	writeOnly bool
 	unlinked  bool
 	reader    *os.File // private reader for snapshotting a write-only open
@@ -29,21 +29,29 @@ func (m *Machine) regularFile(id hostFile) *openRegular {
 func (m *Machine) retainRegular(f *hostFileFD, access uint64) {
 	s := f.status()
 	if s.regular != nil {
+		s.regular.track(f)
 		return
 	}
 	id, _, ok := fileOf(f.host)
 	if !ok {
 		return
 	}
-	f.id, f.idKnown = id, true
 	o := m.regularFile(id)
 	s.regular = o
-	o.opens++
+	o.track(f)
 	o.writeOnly = o.writeOnly || access&3 == syscall.O_WRONLY
 }
 
+func (o *openRegular) track(f *hostFileFD) {
+	if o.handles == nil {
+		o.handles = make(map[*hostFileFD]struct{})
+	}
+	o.handles[f] = struct{}{}
+	f.id, f.idKnown = o.id, true
+}
+
 func (m *Machine) releaseRegular(o *openRegular) {
-	if o == nil || o.opens != 0 || m.mappedFiles[o.id] != nil {
+	if o == nil || len(o.handles) != 0 || m.mappedFiles[o.id] != nil {
 		return
 	}
 	delete(m.openRegular, o.id)

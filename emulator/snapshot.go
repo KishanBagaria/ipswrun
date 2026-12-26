@@ -6455,6 +6455,9 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 			}
 			syscall.CloseOnExec(copy)
 			v.host = copy
+			if b.state != nil && b.state.regular != nil {
+				b.state.regular.track(v)
+			}
 			break
 		}
 		hostFlags := int(fdS.Access&3) | syscall.O_CLOEXEC
@@ -6526,7 +6529,6 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		}
 		if v.host >= 0 && (fdS.HostKind == "mount" || fdS.HostKind == "unlinked") {
 			d.m.retainRegular(v, fdS.Access)
-
 		}
 		if v.host >= 0 && fdS.StatusID != 0 {
 			if d.reopened == nil {

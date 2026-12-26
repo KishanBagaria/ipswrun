@@ -245,6 +245,7 @@ eventops	tests/kernel/sockets	macos,ios
 msgbatch	tests/kernel/sockets	macos,ios
 streamlow	tests/kernel/sockets	macos,ios
 dgrights	tests/kernel/sockets	macos,ios
+heldfile	tests/kernel/sockets	macos,ios
 udpbind	tests/kernel/sockets	macos,ios
 ctlops	tests/kernel/sockets	macos,ios
 routeops	tests/kernel/sockets	macos,ios
