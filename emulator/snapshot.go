@@ -7312,7 +7312,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				sig: d.decodeSignal(x.Sig), excType: x.ExcType, code: x.Code,
 				tryTask: x.TryTask, withState: x.WithState, reqID: x.ReqID,
 			}
-		} else if ts.State == waiting && ts.Kind == waitException {
+		} else if !ps.Exited && ts.State == waiting && ts.Kind == waitException {
 			return fmt.Errorf("snapshot lacks pending Mach exception for thread %d of %s", ts.ID, ps.Name)
 		}
 		if ts.ExcFallback != nil {

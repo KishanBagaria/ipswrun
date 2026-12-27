@@ -2095,10 +2095,15 @@ func TestSnapshotMachException(t *testing.T) {
 	fault := pendingSignal{sig: sigSegv, addr: 8, excCode: kernInvalidAddress, esr: 0x92000006, fault: true}
 	onMain(func() {
 		p.sigactions[sigSegv] = sigAction{handler: codeAddr + 128, tramp: codeAddr + 256}
-		p.current.excPorts = map[int]excAction{
-			excBadAccess: {port: p.newReceive(), behavior: excStateIdentity | excCodes, flavor: armThreadState64},
+		handler := func() *port {
+			port := p.newReceive()
+			port.sends++ // the exception action holds a send right
+			return port
 		}
-		p.excPorts = map[int]excAction{excBadAccess: {port: p.newReceive(), behavior: excDefault}}
+		p.current.excPorts = map[int]excAction{
+			excBadAccess: {port: handler(), behavior: excStateIdentity | excCodes, flavor: armThreadState64},
+		}
+		p.excPorts = map[int]excAction{excBadAccess: {port: handler(), behavior: excDefault}}
 		if !p.deliverException(fault, codeAddr) {
 			t.Fatal("exception was not delivered")
 		}
@@ -2143,6 +2148,13 @@ func TestSnapshotMachException(t *testing.T) {
 				t.Fatalf("restored signal %+v", s)
 			}
 		}
+	}
+	// Reaping an exited process discards its outstanding exception but
+	// leaves the saved thread state. There is no reply left to resume.
+	onMain(func() { m.exit(p, "exited with an outstanding exception") })
+	exited := save(m)
+	if got := restoreTestSnapshot(t, exited).Main(); !got.exited || got.current.exc != nil {
+		t.Fatal("reaped thread revived on restore")
 	}
 	first.state.Procs[0].Threads[0].Exc = nil
 	if restored, err := first.Instantiate(testSnapshotConfig(t)); err == nil {
