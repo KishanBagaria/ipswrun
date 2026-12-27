@@ -39,6 +39,7 @@ const (
 	ctlWrite      = 1 << 30
 	ctlRead       = 2 << 30
 	hookInterrupt = 1 << 0
+	hookCode      = 1 << 2
 	hookUnmapped  = 1<<4 | 1<<5 | 1<<6 // read, write, fetch
 	hookProtected = 1<<7 | 1<<8 | 1<<9 // likewise, of memory mapped without the permission
 	hookInvalid   = 1 << 14
@@ -63,6 +64,7 @@ var api struct {
 	memWrite func(uc uintptr, address uint64, bytes unsafe.Pointer, size uint64) int32
 	emuStart func(uc uintptr, begin, until, timeoutMicros, count uint64) int32
 	emuStop  func(uc uintptr) int32
+	hookDel  func(uc, hook uintptr) int32
 	hookAdd  func(uc uintptr, hook *uintptr, kind int32, callback, user uintptr, begin, end uint64) int32
 
 	// A context is a copy of the CPU's registers: what a thread that is not running keeps.
@@ -74,7 +76,7 @@ var api struct {
 	contextFree     func(context uintptr) int32
 
 	// C entry points of the hook callbacks; user is a key of targets.
-	onInterrupt, onUnmapped, onProtected, onInvalid uintptr
+	onInterrupt, onUnmapped, onProtected, onInvalid, onCache uintptr
 }
 
 // symbol is a C function to bind: its library, its name and a pointer to the Go func variable.
@@ -112,7 +114,7 @@ func loadUnicorn(path string) error {
 		{library, "uc_mem_map_ptr", &api.memPtr}, {library, "uc_mem_protect", &api.memProt},
 		{library, "uc_mem_read", &api.memRead}, {library, "uc_mem_write", &api.memWrite},
 		{library, "uc_emu_start", &api.emuStart}, {library, "uc_emu_stop", &api.emuStop},
-		{library, "uc_hook_add", &api.hookAdd},
+		{library, "uc_hook_add", &api.hookAdd}, {library, "uc_hook_del", &api.hookDel},
 		{library, "uc_context_alloc", &api.contextAlloc}, {library, "uc_context_save", &api.contextSave},
 		{library, "uc_context_restore", &api.contextRestore}, {library, "uc_context_reg_read", &api.contextRegRead},
 		{library, "uc_context_reg_write", &api.contextRegWrite}, {library, "uc_context_free", &api.contextFree},
@@ -143,6 +145,9 @@ func loadUnicorn(path string) error {
 	})
 	api.onInvalid = purego.NewCallback(func(_, user uintptr) uintptr {
 		return truth(hooksFor(user).invalid())
+	})
+	api.onCache = purego.NewCallback(func(_ uintptr, pc uint64, _ uint32, user uintptr) {
+		hooksFor(user).(*Process).unicornCache(pc)
 	})
 	loadOnce.path = path
 	return nil
@@ -180,6 +185,8 @@ func hooksFor(id uintptr) hooks {
 type unicornEngine struct {
 	uc, id           uintptr
 	retrySharedWrite bool
+	proc             *Process
+	cacheHooks       map[uint64]uintptr
 }
 
 type ucError int32
@@ -203,6 +210,7 @@ func must(err int32, what string, args ...any) {
 
 func newUnicornEngine(h hooks) (*unicornEngine, error) {
 	e := &unicornEngine{}
+	e.proc, _ = h.(*Process)
 	if err := check(api.open(archARM64, modeARM, &e.uc)); err != nil {
 		return nil, fmt.Errorf("unicorn open: %w", err)
 	}
@@ -331,10 +339,22 @@ func (e *unicornEngine) memMap(addr, size uint64, prot uint32) {
 func (e *unicornEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
 	memory := backing[off : off+size]
 	must(api.memPtr(e.uc, addr, uint64(len(memory)), pageAccess(prot), unsafe.Pointer(&memory[0])), "mem_map_ptr %#x+%#x", addr, len(memory))
+	if e.proc != nil && prot&protExec != 0 {
+		e.watchCacheOps(addr, memory)
+	}
 }
 
 func (e *unicornEngine) memProtect(addr, size uint64, prot uint32) {
 	must(api.memProt(e.uc, addr, size, pageAccess(prot)), "mem_protect %#x+%#x", addr, size)
+	if e.proc != nil && prot&protExec != 0 {
+		for end := addr + size; addr < end; addr += pageSize {
+			page, err := e.memRead(addr, pageSize)
+			if err != nil {
+				stopf("unicorn: reading executable page at %#x: %v", addr, err)
+			}
+			e.watchCacheOps(addr, page)
+		}
+	}
 }
 
 // forgetTranslations has the engine look every address up again: it remembers what an address
@@ -352,6 +372,12 @@ func (e *unicornEngine) forgetCode() {
 
 func (e *unicornEngine) memUnmap(addr, size uint64) {
 	must(api.memUnmap(e.uc, addr, size), "mem_unmap %#x+%#x", addr, size)
+	for pc, hook := range e.cacheHooks {
+		if pc >= addr && pc < addr+size {
+			must(api.hookDel(e.uc, hook), "hook_del at %#x", pc)
+			delete(e.cacheHooks, pc)
+		}
+	}
 }
 
 func (e *unicornEngine) memRead(addr uint64, n int) ([]byte, error) {
@@ -377,6 +403,11 @@ func (e *unicornEngine) memMapData(addr, size uint64, data []byte, prot uint32) 
 func (e *unicornEngine) memWrite(addr uint64, data []byte) {
 	if len(data) > 0 {
 		must(api.memWrite(e.uc, addr, unsafe.Pointer(&data[0]), uint64(len(data))), "mem_write %#x+%#x", addr, len(data))
+		if e.proc != nil && len(data) >= 4 {
+			if r := e.proc.findRegion(addr); r != nil && r.prot()&protExec != 0 {
+				e.watchCacheOps(addr, data)
+			}
+		}
 	}
 }
 
@@ -403,4 +434,59 @@ func (e *unicornEngine) stop() { api.emuStop(e.uc) }
 // startFor is start for so many instructions at most.
 func (e *unicornEngine) startFor(begin, count uint64) error {
 	return e.run(begin, 0, 0, count)
+}
+
+// Unicorn treats cache maintenance as a no-op and faults DC ZVA at
+// the end of the block. A bounded hook checks the specified address
+// before the operation, without counting every guest instruction.
+func cacheMaintenance(insn uint32) bool {
+	switch insn &^ 31 {
+	case 0xd50b7420, 0xd50b7520, 0xd50b7a20, 0xd50b7b20, 0xd50b7e20: // DC ZVA, IC IVAU, DC CVAC, DC CVAU, DC CIVAC
+		return true
+	}
+	return false
+}
+
+// limit(diverge): Unicorn can miss cache maintenance in code modified in place while executable.
+func (e *unicornEngine) watchCacheOps(addr uint64, data []byte) {
+	for i := int(-addr & 3); i+4 <= len(data); i += 4 {
+		if data[i+3] != 0xd5 || !cacheMaintenance(le.Uint32(data[i:])) {
+			continue
+		}
+		pc := addr + uint64(i)
+		if e.cacheHooks[pc] != 0 {
+			continue
+		}
+		var hook uintptr
+		must(api.hookAdd(e.uc, &hook, hookCode, api.onCache, e.id, pc, pc), "cache hook at %#x", pc)
+		if e.cacheHooks == nil {
+			e.cacheHooks = map[uint64]uintptr{}
+		}
+		e.cacheHooks[pc] = hook
+	}
+}
+
+func (p *Process) unicornCache(pc uint64) {
+	defer p.hookGuard(nil)
+	insn := p.u32(pc)
+	if !cacheMaintenance(insn) {
+		return // the code was replaced
+	}
+	var addr uint64
+	if rt := insn & 31; rt != 31 {
+		addr = p.xr(rt)
+	}
+	abort := abortWrite | 1<<8 // WnR and CM
+	if insn&^31 == 0xd50b7420 {
+		abort = abortWrite // DC ZVA requires a writable page
+	}
+	va := addr & tbiMask
+	if !p.isMapped(va) {
+		if !p.unmapped(addr, 1, abort|fscTranslation) {
+			p.uc.stop()
+		}
+	} else if r := p.findRegion(va); r != nil && pageAccess(r.prot())&abort.access() == 0 {
+		p.protected(addr, 1, abort|fscPermission)
+		p.uc.stop()
+	}
 }

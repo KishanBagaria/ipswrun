@@ -7,6 +7,9 @@ tagged unscaled exc 1 signal 11 esr 92000046 address 1 match 1
 tagged index exc 1 signal 11 esr 92000006 address 1 match 1
 tagged pair exc 1 signal 11 esr 92000006 address 1 match 1
 tagged acquire exc 1 signal 11 esr 92000006 address 1 match 1
+tagged crossing exc 1 signal 11 esr 92000007 address 1 match 1
+pair crossing exc 1 signal 11 esr 92000007 address 1 match 1
+vector crossing exc 1 signal 11 esr 92000007 address 1 match 1
 cold write exc 1 signal 10 esr 92000047 address 1 match 1
 hot write exc 1 signal 10 esr 9200004f address 1 match 1
 no exec exc 1 signal 10 esr 8200000f address 1 match 1
@@ -14,6 +17,16 @@ none read exc 1 signal 10 esr 92000007 address 1 match 1
 none write exc 1 signal 10 esr 92000047 address 1 match 1
 none fetch exc 1 signal 10 esr 82000007 address 1 match 1
 unmapped exc 1 signal 11 esr 92000007 address 1 match 1
+cache on cold read-only pages
+dc zva cold exc 1 signal 10 esr 92000047 address 1 match 1
+dc zva hot exc 1 signal 10 esr 9200004f address 1 match 1
+dc none exc 1 signal 10 esr 92000147 address 1 match 1
+ic none exc 1 signal 10 esr 92000147 address 1 match 1
+dc cvau exc 1 signal 11 esr 92000146 address 1 match 1
+dc cvac exc 1 signal 11 esr 92000146 address 1 match 1
+dc civac exc 1 signal 11 esr 92000146 address 1 match 1
+ic ivau exc 1 signal 11 esr 92000146 address 1 match 1
+dc zva exc 1 signal 11 esr 92000046 address 1 match 1
 brk exc 6 signal 5 esr f2000141 address 1 match 1
 udf exc 2 signal 4 esr 02000000 address 1 match 1
 udf0 exc 2 signal 4 esr 02000000 address 1 match 1

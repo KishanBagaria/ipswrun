@@ -2406,7 +2406,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | CPU load starts with guest scheduling. Time between turns, including scheduler work, is idle. |
 | `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | Thread load ages on 125 ms boundaries of guest Mach time, without hardware scheduler tick jitter or priority adjustments. |
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
-| `diverge` | [`emulator/faults.go`](emulator/faults.go) | On engines without 16 KiB tables, an emptied table can look absent in the fault syndrome. |
 | `diverge` | [`emulator/faults.go`](emulator/faults.go) | Unicorn can omit the top byte on addressing modes not decoded here. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
@@ -2507,6 +2506,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/udp.go`](emulator/udp.go) | Before the first send ::1 always reports lo0 here. A Mac sometimes returned no interface. |
 | `diverge` | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | The host may translate a UDP source port already assigned in the guest, occupied in the guest or outside its ephemeral range. |
 | `diverge` | [`emulator/udpbuffers.go`](emulator/udpbuffers.go) | Empty IPv4 sends use the measured separate header on all kernels. XNU 7195 also aligned empty datagrams at the end of the mbuf. |
+| `diverge` | [`emulator/unicorn.go`](emulator/unicorn.go) | Unicorn can miss cache maintenance in code modified in place while executable. |
 | `diverge` | [`emulator/unmount.go`](emulator/unmount.go) | the volume is let go of however the run ends, a stop included; a Mac's kernel keeps the time only when the volume is unmounted cleanly. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |

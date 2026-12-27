@@ -95,6 +95,17 @@ int main(void) {
 	trial("tagged index", tagged + (idx << 3), __asm__ volatile("ldr xzr, [%0, %1, lsl #3]" :: "r"(tagged), "r"(idx) : "memory"));
 	trial("tagged pair", tagged + 16, __asm__ volatile("ldp x0, x1, [%0, #16]" :: "r"(tagged) : "x0", "x1", "memory"));
 	trial("tagged acquire", tagged, __asm__ volatile("ldar xzr, [%0]" :: "r"(tagged) : "memory"));
+	void *pages = mmap(NULL, 32768, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+	check(pages != MAP_FAILED);
+	(void)*(volatile char *)pages;
+	uintptr_t end = (uintptr_t)pages + 16384;
+	check(!munmap((void *)end, 16384));
+	end |= (uintptr_t)0x11 << 56;
+	trial("tagged crossing", end, __asm__ volatile("ldr xzr, [%0]" :: "r"(end - 4) : "memory"));
+	trial("pair crossing", end, __asm__ volatile("ldp x0, x1, [%0]" :: "r"(end - 8) : "x0", "x1", "memory"));
+	trial("vector crossing", end, __asm__ volatile("ldr q0, [%0]" :: "r"(end - 8) : "v0", "memory"));
+	check(!munmap(pages, 16384));
+
 	trial("cold write", p + 3, p[3] = 42);
 	(void)p[0];
 	trial("hot write", p + 3, p[3] = 42);
@@ -105,6 +116,29 @@ int main(void) {
 	trial("none fetch", p, ((void (*)(void))p)());
 	check(!munmap((void *)p, 16384));
 	trial("unmapped", p, (void)p[0]);
+	// WnR is set for all five operations, but only DC ZVA writes.
+	// Separate pages make every successful access a first touch.
+	char *cold = mmap(NULL, 5 * 16384, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+	check(cold != MAP_FAILED);
+	check(!sigsetjmp(back, 1));
+#define cache(op, at) __asm__ volatile(op ", %0" :: "r"((uintptr_t)(at)) : "memory")
+	cache("dc cvau", cold);
+	cache("dc cvac", cold + 16384);
+	cache("dc civac", cold + 2 * 16384);
+	cache("ic ivau", cold + 3 * 16384);
+	puts("cache on cold read-only pages");
+	trial("dc zva cold", cold + 4 * 16384, cache("dc zva", cold + 4 * 16384));
+	trial("dc zva hot", cold + 3, cache("dc zva", cold + 3));
+	check(!mprotect(cold, 16384, PROT_NONE));
+	trial("dc none", cold, cache("dc cvau", cold));
+	trial("ic none", cold, cache("ic ivau", cold));
+	check(!munmap(cold, 5 * 16384));
+	trial("dc cvau", 8, cache("dc cvau", 8));
+	trial("dc cvac", 8, cache("dc cvac", 8));
+	trial("dc civac", 8, cache("dc civac", 8));
+	trial("ic ivau", 8, cache("ic ivau", 8));
+	trial("dc zva", 8, cache("dc zva", 8));
+
 	trial("brk", 0, __asm__ volatile("brk #321"));
 	trial("udf", 0, __asm__ volatile("udf #123"));
 	trial("udf0", 0, __asm__ volatile("udf #0"));

@@ -20,31 +20,31 @@ func (a memoryAbort) access() uint32 {
 	if a>>26&63 == 0x20 {
 		return protExec
 	}
-	if a&(1<<6) != 0 {
+	// inspect_data_abort in XNU treats cache maintenance (CM)
+	// as a read except on permission faults, despite WnR being set.
+	if a&(1<<6) != 0 && (a&(1<<8) == 0 || a&0x3c == 0x0c) {
 		return protWrite
 	}
 	return protRead
 }
 
-// A 16 KiB translation table has eleven bits per level. Unicorn uses
-// identity-mapped blocks and KVM can use a different granule. Walk pages
-// for a fault being delivered to user space, never on normal paging.
-// limit(diverge): On engines without 16 KiB tables, an emptied table can look absent in the fault syndrome.
+// Unicorn uses identity-mapped blocks and KVM can use a different
+// granule. Recover the Darwin walk from the same 16 KiB tables that
+// task_info accounts for. The commpage is in a shared leaf.
 func (a memoryAbort) syndrome(p *Process, addr uint64) uint64 {
 	if a&63 != fscTranslation {
 		return uint64(a)
 	}
-	page := (addr & tbiMask) / pageSize
-	level := uint64(1)
-	for mapped := range p.mapped {
-		if page>>11 == mapped>>11 {
-			return uint64(a) | 3
-		}
-		if page>>22 == mapped>>22 {
-			level = 2
-		}
+	leaf := (addr & tbiMask) / pageSize / tableEntries
+	dir := leaf / tableEntries
+	switch {
+	case p.leafPages[leaf] != 0, leaf == commPage/pageSize/tableEntries, leaf == commPageRO/pageSize/tableEntries:
+		return uint64(a) | 3
+	case dir < uint64(len(p.dirs))*64 && p.dirs[dir/64]&(1<<(dir%64)) != 0:
+		return uint64(a) | 2
+	default:
+		return uint64(a) | 1
 	}
-	return uint64(a) | level
 }
 
 // sleh.c preserves FAR for memory aborts but clears it on traps.
@@ -99,6 +99,7 @@ func (p *Process) unicornFAR(pc, addr uint64) uint64 {
 		scale = 4 // single SIMD Q
 	}
 	var offset uint64
+	width := uint64(1) << scale
 	switch {
 	case w&0x3b000000 == 0x39000000: // unsigned immediate
 		offset = uint64(w>>10&0xfff) << scale
@@ -123,19 +124,23 @@ func (p *Process) unicornFAR(pc, addr uint64) uint64 {
 			offset <<= scale
 		}
 	case w&0x3a000000 == 0x28000000: // pair
+		scale = 2 + (w >> 31)
+		if w>>26&1 != 0 {
+			scale = 2 + (w >> 30)
+		}
+		width = 2 << scale
 		if w>>23&3 != 1 {
-			scale = 2 + (w >> 31)
-			if w>>26&1 != 0 {
-				scale = 2 + (w >> 30)
-			}
 			offset = uint64(int32(w<<10)>>25) << scale
 		}
 	case w&0x3f000000 == 0x08000000, w&0x3f200c00 == 0x38200000: // exclusive or atomic
 	default:
 		return addr
 	}
-	if effective := base + offset; effective&tbiMask == addr {
-		return effective
+	// FAR can be in the middle of a load/store spanning two pages,
+	// or on the second register of a pair.
+	effective := base + offset
+	if delta := addr - (effective & tbiMask); delta < width {
+		return effective + delta
 	}
 	return addr
 }
