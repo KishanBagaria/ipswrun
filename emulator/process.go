@@ -1830,10 +1830,12 @@ func (p *Process) setupCommpage() {
 			n, _ := family.(uint64)              // none, CPUFAMILY_UNKNOWN, for a product of unknown chip
 			le.PutUint32(page[0x80:], uint32(n)) // _COMM_PAGE_CPUFAMILY
 		}
-		p.uc.memMap(base, pageSize, protAll)
-		p.uc.memWrite(base, page)
+		// pmap_insert_commpage maps both data pages read-only at EL0.
+		// The kernel can still update the clock and diagnostics via memWrite.
+		p.uc.memMapData(base, pageSize, page, protRead)
 		p.mapped[base/pageSize] = untrackedPage
-		p.addRegion(&region{start: base, end: base + pageSize, name: "commpage"})
+		p.addRegion(&region{start: base, end: base + pageSize, name: "commpage",
+			deny: protWrite | protExec, readOnly: true, noRun: true})
 	}
 }
 

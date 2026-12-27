@@ -116,7 +116,7 @@ int main(void) {
 	trial("none fetch", p, ((void (*)(void))p)());
 	check(!munmap((void *)p, 16384));
 	trial("unmapped", p, (void)p[0]);
-	// WnR is set for all five operations, but only DC ZVA writes.
+	// WnR is set for cache maintenance, but only DC ZVA writes.
 	// Separate pages make every successful access a first touch.
 	char *cold = mmap(NULL, 5 * 16384, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
 	check(cold != MAP_FAILED);
@@ -138,6 +138,26 @@ int main(void) {
 	trial("dc civac", 8, cache("dc civac", 8));
 	trial("ic ivau", 8, cache("ic ivau", 8));
 	trial("dc zva", 8, cache("dc zva", 8));
+	trial("tagged cvau", tagged, cache("dc cvau", tagged));
+	trial("tagged zva", tagged, cache("dc zva", tagged));
+
+	// XNU arm/cpu_capabilities.h. The two data pages are readable
+	// even for cache maintenance, but neither is writable or executable.
+	const uintptr_t comm = 0xfffffc000, ro = 0xfffff4000;
+	uint64_t caps = *(volatile uint64_t *)(comm + 0x10);
+	// Use SYS so the iOS 14 assembler target accepts the optional operations.
+	if (caps & (1ULL << 52))
+		trial("dc cvap", 8, cache("sys #3, c7, c12, #1", 8));
+	if (caps & (1ULL << 53))
+		trial("dc cvadp", 8, cache("sys #3, c7, c13, #1", 8));
+	check(!sigsetjmp(back, 1));
+	cache("dc cvau", comm);
+	cache("ic ivau", ro);
+	trial("comm zva", comm, cache("dc zva", comm));
+	trial("comm store", comm, *(volatile char *)comm = 0);
+	trial("ro store", ro, *(volatile char *)ro = 0);
+	trial("comm fetch", comm, ((void (*)(void))comm)());
+	trial("ro fetch", ro, ((void (*)(void))ro)());
 
 	trial("brk", 0, __asm__ volatile("brk #321"));
 	trial("udf", 0, __asm__ volatile("udf #123"));

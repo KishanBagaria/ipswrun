@@ -441,7 +441,8 @@ func (e *unicornEngine) startFor(begin, count uint64) error {
 // before the operation, without counting every guest instruction.
 func cacheMaintenance(insn uint32) bool {
 	switch insn &^ 31 {
-	case 0xd50b7420, 0xd50b7520, 0xd50b7a20, 0xd50b7b20, 0xd50b7e20: // DC ZVA, IC IVAU, DC CVAC, DC CVAU, DC CIVAC
+	case 0xd50b7420, 0xd50b7520, // DC ZVA, IC IVAU
+		0xd50b7a20, 0xd50b7b20, 0xd50b7c20, 0xd50b7d20, 0xd50b7e20: // DC CVAC, CVAU, CVAP, CVADP, CIVAC
 		return true
 	}
 	return false

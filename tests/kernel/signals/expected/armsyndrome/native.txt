@@ -27,6 +27,15 @@ dc cvac exc 1 signal 11 esr 92000146 address 1 match 1
 dc civac exc 1 signal 11 esr 92000146 address 1 match 1
 ic ivau exc 1 signal 11 esr 92000146 address 1 match 1
 dc zva exc 1 signal 11 esr 92000046 address 1 match 1
+tagged cvau exc 1 signal 11 esr 92000146 address 1 match 1
+tagged zva exc 1 signal 11 esr 92000046 address 1 match 1
+dc cvap exc 1 signal 11 esr 92000146 address 1 match 1
+dc cvadp exc 1 signal 11 esr 92000146 address 1 match 1
+comm zva exc 1 signal 10 esr 9200004f address 1 match 1
+comm store exc 1 signal 10 esr 9200004f address 1 match 1
+ro store exc 1 signal 10 esr 9200004f address 1 match 1
+comm fetch exc 1 signal 10 esr 8200000f address 1 match 1
+ro fetch exc 1 signal 10 esr 8200000f address 1 match 1
 brk exc 6 signal 5 esr f2000141 address 1 match 1
 udf exc 2 signal 4 esr 02000000 address 1 match 1
 udf0 exc 2 signal 4 esr 02000000 address 1 match 1
