@@ -799,6 +799,8 @@ type snapThread struct {
 	Voucher      uint32
 	Work         *snapWorkInterval
 	ExcPorts     map[int]snapExcAction
+	Exc          *snapException
+	ExcFallback  *snapPendingSignal
 	SelfPortID   uint32
 	ReadPortID   uint32
 	Regs         threadRegsSnap
@@ -852,6 +854,15 @@ type snapKeventWait struct {
 	QID    uint32
 	Events uint64
 	Room   uint64
+}
+
+type snapException struct {
+	Sig       snapPendingSignal
+	ExcType   int
+	Code      [2]uint64
+	TryTask   bool
+	WithState bool
+	ReqID     uint32
 }
 
 type snapExcAction struct {
@@ -2948,7 +2959,11 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 			KernelThID: e.threadID(v.thread), KernelSlot: slot,
 		}, nil
 	case *excReplyPort:
-		return snapPortObject{Kind: "excReply", ExcProcID: e.procID(v.proc), ExcThreadID: e.threadID(v.th), ExcDone: v.done}, nil
+		// A stale send-once right must never answer a later fault.
+		if v.done || v.th.exc != v.exc {
+			return snapPortObject{Kind: "excReply", ExcDone: true}, nil
+		}
+		return snapPortObject{Kind: "excReply", ExcProcID: e.procID(v.proc), ExcThreadID: e.threadID(v.th)}, nil
 	}
 	return snapPortObject{}, fmt.Errorf("unsupported port kernelObject %T in snapshot", o)
 }
@@ -3284,6 +3299,13 @@ func (e *snapEncoder) encodeKernControl(kc *kernControl) *snapKernControl {
 	return out
 }
 
+func (e *snapEncoder) encodeSignal(s pendingSignal) snapPendingSignal {
+	return snapPendingSignal{
+		Sig: s.sig, Code: s.code, Status: s.status, PID: s.pid, UID: s.uid,
+		ToTID: e.threadID(s.to), ThreadOnly: s.threadOnly, Addr: s.addr, ExcCode: s.excCode, ESR: s.esr, Fault: s.fault,
+	}
+}
+
 func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, error) {
 	sysBytes, err := encodeAnyGob(p.sysctls)
 	if err != nil {
@@ -3582,10 +3604,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	sp.ExecSignals = p.execSignals
 	for _, ps := range p.pending {
-		sp.Pending = append(sp.Pending, snapPendingSignal{
-			Sig: ps.sig, Code: ps.code, Status: ps.status, PID: ps.pid, UID: ps.uid,
-			ToTID: e.threadID(ps.to), ThreadOnly: ps.threadOnly, Addr: ps.addr, ExcCode: ps.excCode, ESR: ps.esr, Fault: ps.fault,
-		})
+		sp.Pending = append(sp.Pending, e.encodeSignal(ps))
 	}
 	for i, c := range p.registered {
 		sp.Registered[i] = e.encodeCarried(c)
@@ -3852,6 +3871,16 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		if th.serving != nil {
 			sth.HasServingKQ = true
 			sth.ServingKQKey = th.serving.id
+		}
+		if x := th.exc; x != nil {
+			sth.Exc = &snapException{
+				Sig: e.encodeSignal(x.sig), ExcType: x.excType, Code: x.code,
+				TryTask: x.tryTask, WithState: x.withState, ReqID: x.reqID,
+			}
+		}
+		if th.excFallback != nil {
+			s := e.encodeSignal(*th.excFallback)
+			sth.ExcFallback = &s
 		}
 		for k, v := range th.excPorts {
 			sth.ExcPorts[k] = snapExcAction{PortID: e.portID(v.port), Behavior: v.behavior, Flavor: v.flavor}
@@ -6230,7 +6259,13 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		}
 		return kp, nil
 	case "excReply":
-		return &excReplyPort{proc: d.proc(o.ExcProcID), th: d.thread(o.ExcThreadID), done: o.ExcDone}, nil
+		// Threads are decoded before their ports. Reuse the thread's
+		// exception so replies and send-once disposal share its lifetime.
+		t := d.thread(o.ExcThreadID)
+		if o.ExcDone || t == nil || t.exc == nil {
+			return &excReplyPort{done: true}, nil
+		}
+		return &excReplyPort{proc: d.proc(o.ExcProcID), th: t, exc: t.exc}, nil
 	}
 	return nil, fmt.Errorf("unknown port object kind %q", o.Kind)
 }
@@ -6799,6 +6834,13 @@ func (p *Process) resumeLockSignals() {
 	}
 }
 
+func (d *snapDecoder) decodeSignal(s snapPendingSignal) pendingSignal {
+	return pendingSignal{
+		sig: s.Sig, code: s.Code, status: s.Status, pid: s.PID, uid: s.UID,
+		to: d.thread(s.ToTID), threadOnly: s.ThreadOnly, addr: s.Addr, excCode: s.ExcCode, esr: s.ESR, fault: s.Fault,
+	}
+}
+
 func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p := d.procs[ps.ID]
 	sysAny, err := decodeAnyGob(ps.SysctlsGob)
@@ -7122,10 +7164,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 
 	p.execSignals = ps.ExecSignals
 	for _, sig := range ps.Pending {
-		p.pending = append(p.pending, pendingSignal{
-			sig: sig.Sig, code: sig.Code, status: sig.Status, pid: sig.PID, uid: sig.UID,
-			to: d.thread(sig.ToTID), threadOnly: sig.ThreadOnly, addr: sig.Addr, excCode: sig.ExcCode, esr: sig.ESR, fault: sig.Fault,
-		})
+		p.pending = append(p.pending, d.decodeSignal(sig))
 	}
 
 	// Reconstruct regions (live processes re-add "pagetables" and "commpage" via setupMMU/setupCommpage).
@@ -7268,6 +7307,18 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.link = d.port(ts.Link)
 		th.voucher = d.port(ts.Voucher)
 		th.work = d.workInterval(ts.Work)
+		if x := ts.Exc; x != nil {
+			th.exc = &pendingException{
+				sig: d.decodeSignal(x.Sig), excType: x.ExcType, code: x.Code,
+				tryTask: x.TryTask, withState: x.WithState, reqID: x.ReqID,
+			}
+		} else if ts.State == waiting && ts.Kind == waitException {
+			return fmt.Errorf("snapshot lacks pending Mach exception for thread %d of %s", ts.ID, ps.Name)
+		}
+		if ts.ExcFallback != nil {
+			s := d.decodeSignal(*ts.ExcFallback)
+			th.excFallback = &s
+		}
 		th.excPorts = map[int]excAction{}
 		for k, ea := range ts.ExcPorts {
 			th.excPorts[k] = excAction{port: d.port(ea.PortID), behavior: ea.Behavior, flavor: ea.Flavor}

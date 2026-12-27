@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "task 0 -> 0 calls 1 id 0 signal 11\ntask 0 -> 1 calls 2 id 2401 signal 11\ntask 0 -> 2 calls 2 id 2405 signal 11\ntask 1 -> 0 calls 1 id 0 signal 11\ntask 1 -> 1 calls 2 id 2401 signal 11\ntask 1 -> 2 calls 2 id 2405 signal 11\ntask 2 -> 0 calls 1 id 0 signal 11\ntask 2 -> 1 calls 2 id 2401 signal 11\ntask 2 -> 2 calls 2 id 2405 signal 11\n",
+  "version": "27.3.1"
+}

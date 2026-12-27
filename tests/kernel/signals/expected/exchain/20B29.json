@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "task 0 -> 0 calls 1 id 0 signal 11\ntask 0 -> 1 calls 2 id 2401 signal 11\ntask 0 -> 2 calls 2 id 2405 signal 11\ntask 1 -> 0 calls 1 id 0 signal 11\ntask 1 -> 1 calls 2 id 2401 signal 11\ntask 1 -> 2 calls 2 id 2405 signal 11\ntask 2 -> 0 calls 1 id 0 signal 11\ntask 2 -> 1 calls 2 id 2401 signal 11\ntask 2 -> 2 calls 2 id 2405 signal 11\n",
+  "version": "11.0.1"
+}

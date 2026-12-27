@@ -148,13 +148,12 @@ const (
 
 // pendingException tracks a faulting thread suspended while awaiting a Mach exception reply.
 type pendingException struct {
-	sig     pendingSignal
-	pc      uint64
-	excType int
-	code    [2]uint64
-	levels  []excAction // remaining exception handlers to try (thread then task)
-	current excAction
-	reqID   uint32
+	sig       pendingSignal
+	excType   int
+	code      [2]uint64
+	tryTask   bool // consult the task action if the thread handler declines
+	withState bool
+	reqID     uint32
 }
 
 // excReplyPort is a kernel send-once port that receives the MIG reply to a Mach exception message.
@@ -180,8 +179,7 @@ func (e *excReplyPort) request(_ *Process, id uint32, body []byte) (migReply, bo
 		e.proc.advanceException(e.th, e.exc)
 		return migReply{}, true
 	}
-	baseBeh := e.exc.current.behavior &^ (excCodes | excBacktracePreferred)
-	if baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected {
+	if e.exc.withState {
 		if len(body) < 44 {
 			e.proc.advanceException(e.th, e.exc)
 			return migReply{}, true
@@ -245,15 +243,13 @@ func (p *Process) deliverException(s pendingSignal, pc uint64) bool {
 		return false
 	}
 	t := p.current
-	var levels []excAction
-	if a, found := t.excPorts[excType]; found && a.port != nil && !a.port.dead {
-		levels = append(levels, a)
-	}
-	if a, found := p.excPorts[excType]; found && a.port != nil && !a.port.dead {
-		levels = append(levels, a)
-	}
-	if len(levels) == 0 {
-		return false
+	act := t.excPorts[excType]
+	threadHandler := act.port != nil && !act.port.dead
+	if !threadHandler {
+		act = p.excPorts[excType]
+		if act.port == nil || act.port.dead {
+			return false
+		}
 	}
 	// Save the faulting thread's live registers into t.ctx with the exact faulting PC so both
 	// state serialization and thread_get_state/thread_set_state see the faulting context.
@@ -262,24 +258,22 @@ func (p *Process) deliverException(s pendingSignal, pc uint64) bool {
 	p.uc.save(t.ctx)
 	p.uc.setContextReg(t.ctx, regPC, pc)
 
-	exc := &pendingException{sig: s, pc: pc, excType: excType, code: code, levels: levels}
-	t.exc = exc
+	t.exc = &pendingException{sig: s, excType: excType, code: code, tryTask: threadHandler}
 	p.wait(waitException, uint64(excType), time.Time{}, result{})
-	p.advanceException(t, exc)
+	p.sendExceptionMsg(t, t.exc, act)
 	return true
 }
 
 // advanceException tries the next registered exception port for exc, or falls back to POSIX signal.
 func (p *Process) advanceException(t *thread, exc *pendingException) {
-	for len(exc.levels) > 0 {
-		act := exc.levels[0]
-		exc.levels = exc.levels[1:]
-		if act.port == nil || act.port.dead {
-			continue
+	// exception_triage_thread looks up the task action only after the
+	// thread handler replies. That handler can itself change the action.
+	if exc.tryTask {
+		exc.tryTask = false
+		if act := p.excPorts[exc.excType]; act.port != nil && !act.port.dead {
+			p.sendExceptionMsg(t, exc, act)
+			return
 		}
-		exc.current = act
-		p.sendExceptionMsg(t, exc, act)
-		return
 	}
 	// No handler succeeded: fall back to POSIX signal delivery.
 	t.exc = nil
@@ -325,7 +319,7 @@ func (p *Process) sendExceptionMsg(t *thread, exc *pendingException, act excActi
 
 	withIdentity := baseBeh == excDefault || baseBeh == excStateIdentity
 	withProtected := baseBeh == excIdentityProtected || baseBeh == excStateIdentityProtected
-	withState := baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected
+	exc.withState = baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected
 
 	bits := uint32(moveSend<<8 | moveSendOnce)
 	var body []byte
@@ -367,7 +361,7 @@ func (p *Process) sendExceptionMsg(t *thread, exc *pendingException, act excActi
 	} else {
 		body = append(body, le32(uint32(exc.code[0]), uint32(exc.code[1]))...)
 	}
-	if withState {
+	if exc.withState {
 		stateBytes, ok := p.getThreadState(t, act.flavor)
 		if !ok {
 			stateBytes = nil

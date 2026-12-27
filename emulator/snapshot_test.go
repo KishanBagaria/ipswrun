@@ -1585,14 +1585,19 @@ func TestSnapshotUDPQueueAccounting(t *testing.T) {
 	}
 }
 
-func restoreSocketWait(t *testing.T, snap *Snapshot) *Machine {
+func testSnapshotConfig(t *testing.T) SnapshotRunConfig {
 	t.Helper()
 	upper := t.TempDir()
-	restored, err := snap.Instantiate(SnapshotRunConfig{
+	return SnapshotRunConfig{
 		Backend: BackendUnicorn, Unicorn: testUnicornForBackend(t, BackendUnicorn),
 		Cache: &dyldcache.Cache{}, Home: t.TempDir(), Data: upper,
 		Mounts: []Mount{{Guest: "/var/mobile/test", Host: upper, Data: true}},
-	})
+	}
+}
+
+func restoreTestSnapshot(t *testing.T, snap *Snapshot) *Machine {
+	t.Helper()
+	restored, err := snap.Instantiate(testSnapshotConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1633,7 +1638,7 @@ func TestSnapshotSelectAndPollClose(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer snap.Close()
-			q := restoreSocketWait(t, snap).Main()
+			q := restoreTestSnapshot(t, snap).Main()
 			onMain(func() {
 				if name == "select" {
 					s := q.fds[first].(*socketFD).sock
@@ -1688,7 +1693,7 @@ func TestSnapshotPselectMask(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer snap.Close()
-			q := restoreSocketWait(t, snap).Main()
+			q := restoreTestSnapshot(t, snap).Main()
 			onMain(func() {
 				q.closeFD(ignored)
 				w := q.current
@@ -1754,7 +1759,7 @@ func TestSnapshotSocketReceiveTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer snap.Close()
-			q := restoreSocketWait(t, snap).Main()
+			q := restoreTestSnapshot(t, snap).Main()
 			onMain(func() {
 				w := q.current
 				if w.expired == nil {
@@ -1802,7 +1807,7 @@ func TestSnapshotBlockedDatagram(t *testing.T) {
 	defer snap.Close()
 	for _, mode := range []string{"close", "timeout", "fault", "send"} {
 		t.Run(mode, func(t *testing.T) {
-			restored := restoreSocketWait(t, snap)
+			restored := restoreTestSnapshot(t, snap)
 			onMain(func() {
 				q := restored.Main()
 				w := q.current
@@ -1875,7 +1880,7 @@ func TestSnapshotThreadSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snap.Close()
-	q := restoreSocketWait(t, snap).Main()
+	q := restoreTestSnapshot(t, snap).Main()
 	onMain(func() {
 		if q.execSignals != one || len(q.pending) != 2 || q.pending[0].to != q.current ||
 			q.pending[1].to != q.threads[1] {
@@ -1925,7 +1930,7 @@ func TestSnapshotConditionSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snap.Close()
-	q := restoreSocketWait(t, snap).Main()
+	q := restoreTestSnapshot(t, snap).Main()
 	onMain(func() {
 		main := q.threads[0]
 		q.sendSignal(pendingSignal{sig: sig, to: main, threadOnly: true})
@@ -1963,7 +1968,7 @@ func TestLegacySnapshotLockSignals(t *testing.T) {
 	ps := &snap.state.Procs[0]
 	ps.CondSequences = nil
 	ps.Pending = []snapPendingSignal{{Sig: sig, ToTID: ps.Threads[0].ID, ThreadOnly: true}}
-	q := restoreSocketWait(t, snap).Main()
+	q := restoreTestSnapshot(t, snap).Main()
 	onMain(func() {
 		first, last := q.threads[0], q.threads[1]
 		if first.state != runnable || first.answer == nil || *first.answer != (result{x0: eINTR, carry: true}) ||
@@ -2001,7 +2006,7 @@ func TestSnapshotReservedMutex(t *testing.T) {
 			// Older snapshots kept the waiting thread's L only in X1.
 			snap.state.Procs[0].Threads[1].MutexSeq = 0
 		}
-		q := restoreSocketWait(t, snap).Main()
+		q := restoreTestSnapshot(t, snap).Main()
 		onMain(func() {
 			later := q.threads[1]
 			if later.state != waiting || later.mutexSeq != 0x300 {
@@ -2035,7 +2040,7 @@ func TestLegacySnapshotSkippedFairMutex(t *testing.T) {
 			ps.Handoffs = map[uint64]int{lock: 1}
 		}
 		for _, late := range []bool{false, true} {
-			p := restoreSocketWait(t, snap).Main()
+			p := restoreTestSnapshot(t, snap).Main()
 			onMain(func() {
 				if unclaimed {
 					if got := sysPsynchMutexwait(p, []uint64{lock, 0x303, 0, 0, fair}); got != 0x303 {
@@ -2055,7 +2060,7 @@ func TestLegacySnapshotSkippedFairMutex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			q := restoreSocketWait(t, second).Main()
+			q := restoreTestSnapshot(t, second).Main()
 			second.Close()
 			onMain(func() {
 				sysPsynchMutexdrop(q, []uint64{lock, 0x303, 0x200, 0, fair})
@@ -2071,5 +2076,79 @@ func TestLegacySnapshotSkippedFairMutex(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Save at each handoff, including the gap between the final reply and
+// dispatch of the signal handler. A spent right must stay spent.
+func TestSnapshotMachException(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	save := func(m *Machine) *Snapshot {
+		t.Helper()
+		s, err := m.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	fault := pendingSignal{sig: sigSegv, addr: 8, excCode: kernInvalidAddress, esr: 0x92000006, fault: true}
+	onMain(func() {
+		p.sigactions[sigSegv] = sigAction{handler: codeAddr + 128, tramp: codeAddr + 256}
+		p.current.excPorts = map[int]excAction{
+			excBadAccess: {port: p.newReceive(), behavior: excStateIdentity | excCodes, flavor: armThreadState64},
+		}
+		p.excPorts = map[int]excAction{excBadAccess: {port: p.newReceive(), behavior: excDefault}}
+		if !p.deliverException(fault, codeAddr) {
+			t.Fatal("exception was not delivered")
+		}
+	})
+	first := save(m)
+	q := restoreTestSnapshot(t, first).Main()
+	onMain(func() {
+		th := q.current
+		if th.exc == nil || th.exc.reqID != 2407 || !th.exc.tryTask || !th.exc.withState || th.exc.sig != fault {
+			t.Fatalf("restored thread exception %+v", th.exc)
+		}
+		r := th.excPorts[excBadAccess].port.queue[0].reply.port
+		// KERN_SUCCESS without new_state must still fail a STATE reply.
+		r.object.request(q, 2507, make([]byte, 36))
+		task := q.excPorts[excBadAccess].port.queue
+		if len(task) != 1 || le.Uint32(task[0].data[20:]) != 2401 || le.Uint32(task[0].data[72:]) != 8 {
+			t.Fatalf("bad task exception message %+v", task)
+		}
+	})
+	second := save(q.m)
+	for _, success := range []bool{true, false} {
+		r := restoreTestSnapshot(t, second).Main()
+		onMain(func() {
+			th := r.current
+			notify(th.excPorts[excBadAccess].port.queue[0].reply.port, notifySendOnce, nil)
+			if th.exc == nil || th.exc.reqID != 2401 || th.exc.tryTask || th.exc.withState {
+				t.Fatalf("restored task exception %+v", th.exc)
+			}
+			port := r.excPorts[excBadAccess].port.queue[0].reply.port
+			if success {
+				port.object.request(r, 2501, make([]byte, 36))
+			} else {
+				notify(port, notifySendOnce, nil)
+			}
+			if th.state != runnable || th.exc != nil || (th.excFallback == nil) != success {
+				t.Fatalf("after reply state %d exception %+v fallback %+v", th.state, th.exc, th.excFallback)
+			}
+		})
+		if !success {
+			th := restoreTestSnapshot(t, save(r.m)).Main().current
+			if s := th.excFallback; s == nil || s.to != th || s.addr != fault.addr || s.esr != fault.esr || s.sig != fault.sig || !s.fault {
+				t.Fatalf("restored signal %+v", s)
+			}
+		}
+	}
+	first.state.Procs[0].Threads[0].Exc = nil
+	if restored, err := first.Instantiate(testSnapshotConfig(t)); err == nil {
+		onMain(restored.Close)
+		t.Fatal("accepted a legacy snapshot with an unrecoverable exception wait")
+	} else if !strings.Contains(err.Error(), "pending Mach exception") {
+		t.Fatal(err)
 	}
 }
