@@ -556,3 +556,26 @@ func TestHandlerRespectsMulticoreRoundRobin(t *testing.T) {
 		}
 	}
 }
+
+func TestSignalTurnsRotateRecipients(t *testing.T) {
+	m := &Machine{cpus: 2}
+	p := &Process{m: m}
+	m.procs = []*Process{p}
+	for range 12 {
+		p.threads = append(p.threads, &thread{of: p})
+	}
+	a, b := &thread{of: p}, &thread{of: p}
+	p.threads = append(p.threads, a, b)
+	p.sigactions[30].handler = codeAddr
+	p.pending = []pendingSignal{{sig: 30, to: a}, {sig: 30, to: b}}
+	// Both handlers are reposted before every dispatch. Each should
+	// get a chance between ordinary turns, even with equal initial ages.
+	for i, want := range []*thread{a, b, a, b, a, b} {
+		if _, got := m.mcNextRunnableLocked(); got != want {
+			t.Fatalf("signal turn %d did not rotate recipients", i)
+		}
+		if _, got := m.mcNextRunnableLocked(); got != p.threads[i] {
+			t.Fatalf("lost ordinary turn %d", i)
+		}
+	}
+}

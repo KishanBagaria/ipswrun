@@ -435,10 +435,14 @@ func (m *Machine) mcNextRunnableLocked() (*Process, *thread) {
 			ti := (tStart + i) % tn
 			if t := p.threads[ti]; p.dispatchable(t) && t.runningOn == nil {
 				if owner, target := m.nextHandler(t); target != nil {
-					return owner, target
+					p, t = owner, target
+				} else {
+					p.mcRRThread = (ti + 1) % tn
+					m.mcRRProc = (idx + 1) % n
 				}
-				p.mcRRThread = (ti + 1) % tn
-				m.mcRRProc = (idx + 1) % n
+				// Signal turns compare ready across processes. A thread
+				// that keeps computing may never block and wake again.
+				t.ready = runnableSeq.Add(1)
 				return p, t
 			}
 		}

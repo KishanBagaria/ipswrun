@@ -1016,3 +1016,28 @@ func TestHandlerRequiresRunnableRecipient(t *testing.T) {
 		t.Fatal("eligible recipient was skipped")
 	}
 }
+
+func TestSignalAdvancesBlockedReader(t *testing.T) {
+	const sig = 30
+	m := &Machine{stepping: true}
+	p := &Process{m: m}
+	m.procs, m.running = []*Process{p}, p
+	p.current = &thread{of: p}
+	p.threads = []*thread{p.current}
+	for range 24 {
+		p.threads = append(p.threads, &thread{of: p, ready: runnableSeq.Add(1)})
+	}
+	reader := &thread{of: p, port: 7}
+	p.threads = append(p.threads, reader)
+	p.waitOn(reader, waitPipe, 0, time.Time{}, result{})
+	p.sigactions[sig].handler = codeAddr
+	if rc := sysPthreadKill(p, []uint64{uint64(reader.port), sig}); rc != 0 {
+		t.Fatalf("pthread_kill: %d", rc)
+	}
+	if !p.yield || reader.answer == nil || *reader.answer != (result{x0: eINTR, carry: true}) {
+		t.Fatalf("sender yielded %v, reader result %+v", p.yield, reader.answer)
+	}
+	if _, next := m.next(); next != reader {
+		t.Fatal("the interrupted reader waited behind the CPU-bound threads")
+	}
+}
