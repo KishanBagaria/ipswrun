@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
-| Structured `// limit(...)` annotations | 505 |
+| Structured `// limit(...)` annotations | 507 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2480,6 +2480,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions (file numbers, with the volume's last object given twice when it matches). Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
+| `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots omit the sequence of a mutex handoff, so the next arriving waiter may consume it. |
+| `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots with only preposts cannot identify other user-space waiters still entering psynch_cvwait. |
 | `diverge` | [`emulator/sockets.go`](emulator/sockets.go) | the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write. An exited process keeps its memory until the run ends on Unicorn engines, as the run's own program does on every engine. |
 | `diverge` | [`emulator/spawnports.go`](emulator/spawnports.go) | Ports watched for a task's importance are checked and not kept: threads have no priorities here, and so a POSIX_SPAWN_SETEXEC with watched ports by a task that still has a boost from its own is not EINVAL, as the source has it. |

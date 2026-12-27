@@ -808,6 +808,7 @@ type snapThread struct {
 	SuspendCount uint32
 	Kind         waitKind
 	Key          uint64
+	MutexSeq     uint32
 	CondSeq      uint32
 	UlockOwner   uint32
 	UlockOp      uint32
@@ -1011,7 +1012,8 @@ type snapProcess struct {
 	Yield           bool
 	Waits           uint64
 	Semaphores      map[uint32]int
-	Handoffs        map[uint64]int
+	Handoffs        map[uint64]int // older snapshots saved counts only
+	MutexHandoffs   map[uint64]mutexHandoff
 	Conds           map[uint64][]snapCondPrepost
 	CondSequences   map[uint64][2]uint32
 	Kqueues         map[uint64]snapKqueue
@@ -3383,7 +3385,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Yield:           p.yield,
 		Waits:           p.waits,
 		Semaphores:      maps.Clone(p.semaphores),
-		Handoffs:        maps.Clone(p.handoffs),
+		MutexHandoffs:   maps.Clone(p.handoffs),
 		Conds:           map[uint64][]snapCondPrepost{},
 		CondSequences:   map[uint64][2]uint32{},
 		Kqueues:         map[uint64]snapKqueue{},
@@ -3737,6 +3739,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			SuspendCount: th.suspendCount,
 			Kind:         th.kind,
 			Key:          th.key,
+			MutexSeq:     th.mutexSeq,
 			CondSeq:      th.condSeq,
 			UlockAddr:    th.ulockAddr,
 			UlockOwner:   th.ulockOwner,
@@ -6701,6 +6704,95 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 	return nil
 }
 
+// The second argument is in X1, or X2 for syscall(number, ...).
+func (ts *snapThread) psynchSequence() uint64 {
+	if ts.Regs.X[16] == 0 && ts.Arg0 != 0 {
+		return ts.Regs.X[2]
+	}
+	return ts.Regs.X[1]
+}
+
+// Snapshots predating CondSequences kept the L sequence for each
+// waiter and the original (L,S) pair in its blocked syscall. Rebuild
+// the queue as a whole before taking any signals or timeouts.
+func (ps *snapProcess) restoreConds(p *Process) {
+	p.conds = map[uint64]*condvar{}
+	for addr, seq := range ps.CondSequences {
+		p.conds[addr] = &condvar{lseq: seq[0], sseq: seq[1]}
+	}
+	for i := range ps.Threads {
+		t := &ps.Threads[i]
+		if t.State != waiting || t.Kind != waitCond {
+			continue
+		}
+		if _, ok := ps.CondSequences[t.Key]; ok {
+			continue
+		}
+		ls := t.psynchSequence()
+		s := uint32(ls>>32) & rwCount
+		cv := p.conds[t.Key]
+		if cv == nil {
+			p.conds[t.Key] = &condvar{lseq: t.CondSeq, sseq: s}
+			continue
+		}
+		if seqHigher(t.CondSeq, cv.lseq) {
+			cv.lseq = t.CondSeq
+		}
+		if seqHigher(s, cv.sseq) {
+			cv.sseq = s
+		}
+	}
+	for addr, pp := range ps.Conds {
+		if len(pp) == 0 {
+			continue
+		}
+		cv := p.conds[addr]
+		onlyPreposts := cv == nil
+		if onlyPreposts {
+			cv = &condvar{lseq: pp[0].Hi}
+			p.conds[addr] = cv
+		}
+		cv.preposts = make([]condPrepost, len(pp))
+		var count uint32
+		for i, cp := range pp {
+			cv.preposts[i] = condPrepost{hi: cp.Hi, rem: cp.Rem, port: cp.Port}
+			count += uint32(cp.Rem)
+			if seqHigher(cp.Hi, cv.lseq) {
+				cv.lseq = cp.Hi
+			}
+		}
+		if onlyPreposts {
+			// limit(diverge): Old snapshots with only preposts cannot identify other user-space waiters still entering psynch_cvwait.
+			cv.sseq = cv.lseq - count*condIncrement
+		}
+	}
+}
+
+// Old snapshots could leave a caught, unblocked signal pending on
+// a lock waiter. Resume the interruption without reposting to kqueue.
+func (p *Process) resumeLockSignals() {
+	if p.exited || p.stopped {
+		return
+	}
+	for i, s := range p.pending {
+		if p.sigactions[s.sig].handler <= sigIgnore {
+			continue
+		}
+		t := s.to
+		if t == nil {
+			t = p.signalThread(s)
+		}
+		if t == nil || t.state != waiting || t.suspendCount != 0 || !s.takes(t) {
+			continue
+		}
+		switch t.kind {
+		case waitMutex, waitCond, waitUlock, waitRWLock:
+			p.pending[i].to = t
+			p.interrupt4(t, s.sig)
+		}
+	}
+}
+
 func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p := d.procs[ps.ID]
 	sysAny, err := decodeAnyGob(ps.SysctlsGob)
@@ -6822,21 +6914,14 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.fault, p.faultKind, p.checkProt, p.resume = ps.Fault, ps.FaultKind, ps.CheckProt, ps.Resume
 	p.nextThread, p.yield, p.waits = ps.NextThread, ps.Yield, ps.Waits
 	p.semaphores = cloneMapOrNew(ps.Semaphores)
-	p.handoffs = cloneMapOrNew(ps.Handoffs)
-	p.conds = map[uint64]*condvar{}
-	for addr, seq := range ps.CondSequences {
-		p.conds[addr] = &condvar{lseq: seq[0], sseq: seq[1]}
-	}
-	for addr, pp := range ps.Conds {
-		if len(pp) == 0 {
-			continue
-		}
-		cv := p.condvar(addr, uint64(pp[0].Hi))
-		cv.preposts = make([]condPrepost, len(pp))
-		for i, cp := range pp {
-			cv.preposts[i] = condPrepost{hi: cp.Hi, rem: cp.Rem, port: cp.Port}
+	p.handoffs = cloneMapOrNew(ps.MutexHandoffs)
+	for addr, n := range ps.Handoffs {
+		if n > 0 {
+			// limit(diverge): Old snapshots omit the sequence of a mutex handoff, so the next arriving waiter may consume it.
+			p.handoffs[addr] = mutexHandoff{Count: n, Unsequenced: true}
 		}
 	}
+	ps.restoreConds(p)
 	p.kqueues, p.served = map[uint64]*kqueue{}, nil
 	for kqID, sk := range ps.Kqueues {
 		p.kqueues[kqID] = d.decodeProcKqueue(sk)
@@ -7187,6 +7272,11 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.ulockOwner = ts.UlockOwner
 		th.ulockOp, th.ulockObject, th.ulockOffset = ts.UlockOp, d.shared(ts.UlockObject), ts.UlockOffset
 		th.kind, th.key, th.condSeq, th.ulockAddr, th.order = ts.Kind, ts.Key, ts.CondSeq, ts.UlockAddr, ts.Order
+		th.mutexSeq = ts.MutexSeq
+		if th.state == waiting && th.kind == waitMutex && th.mutexSeq == 0 {
+			// Before MutexSeq, the saved syscall argument still has L.
+			th.mutexSeq = uint32(ts.psynchSequence()) & rwCount
+		}
 		d.m.waitSeq = max(d.m.waitSeq, th.order)
 		th.timerDelay, th.forced = ts.TimerDelay, ts.Forced
 		th.deadline, th.late = d.absTime(ts.DeadlineNs), fromSnapResult(ts.Late)
@@ -7321,6 +7411,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	if p.uc != nil && p.current != nil && p.current.ctx != 0 {
 		p.uc.restore(p.current.ctx)
 	}
+	p.resumeLockSignals()
 	return nil
 }
 

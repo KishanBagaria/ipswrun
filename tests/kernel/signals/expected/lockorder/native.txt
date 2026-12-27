@@ -1,0 +1,64 @@
+mutex 1 target 0 during 0 seen 0 order 123
+mutex 1 target 1 during 0 seen 1 order 123
+mutex 1 target 1 during 1 seen 1 order 123
+mutex 1 target 2 during 0 seen 1 order 123
+mutex 1 target 2 during 1 seen 1 order 123
+mutex 1 target 3 during 0 seen 1 order 123
+mutex 1 target 3 during 1 seen 1 order 123
+mutex 3 target 0 during 0 seen 0 order 123
+mutex 3 target 1 during 0 seen 1 order 231
+mutex 3 target 1 during 1 seen 1 order 231
+mutex 3 target 2 during 0 seen 1 order 132
+mutex 3 target 2 during 1 seen 1 order 132
+mutex 3 target 3 during 0 seen 1 order 123
+mutex 3 target 3 during 1 seen 1 order 123
+reader 0 target 0 during 0 seen 0 order 123
+reader 0 target 1 during 0 seen 1 order 123
+reader 0 target 1 during 1 seen 1 order 123
+reader 0 target 2 during 0 seen 1 order 123
+reader 0 target 2 during 1 seen 1 order 123
+reader 0 target 3 during 0 seen 1 order 123
+reader 0 target 3 during 1 seen 1 order 123
+reader 1 target 0 during 0 seen 0 order 123
+reader 1 target 1 during 0 seen 1 order 123
+reader 1 target 1 during 1 seen 1 order 123
+reader 1 target 2 during 0 seen 1 order 123
+reader 1 target 2 during 1 seen 1 order 123
+reader 1 target 3 during 0 seen 1 order 123
+reader 1 target 3 during 1 seen 1 order 123
+reader 2 target 0 during 0 seen 0 order 123
+reader 2 target 1 during 0 seen 1 order 123
+reader 2 target 1 during 1 seen 1 order 123
+reader 2 target 2 during 0 seen 1 order 123
+reader 2 target 2 during 1 seen 1 order 123
+reader 2 target 3 during 0 seen 1 order 123
+reader 2 target 3 during 1 seen 1 order 123
+reader 3 target 0 during 0 seen 0 order 123
+reader 3 target 1 during 0 seen 1 order 123
+reader 3 target 1 during 1 seen 1 order 123
+reader 3 target 2 during 0 seen 1 order 123
+reader 3 target 2 during 1 seen 1 order 123
+reader 3 target 3 during 0 seen 1 order 123
+reader 3 target 3 during 1 seen 1 order 123
+fit 0 reverse 0 unlock 0 grants 203 303
+fit 0 reverse 0 unlock 1 grants 203 303
+fit 0 reverse 0 unlock 2 grants 303 303
+fit 0 reverse 1 unlock 0 grants 303 303
+fit 0 reverse 1 unlock 1 grants 303 303
+fit 0 reverse 1 unlock 2 grants 303 303
+fit 0 duplicate -4 -16
+fit 0 clear 0 result 0 wait 515
+fit 0 clear 1 result 0 wait 515
+fit 0 clear 2 result 0 wait 515
+fit 0 clear 3 result -22 wait 515
+fit 1 reverse 0 unlock 0 grants 203 303
+fit 1 reverse 0 unlock 1 grants 203 303
+fit 1 reverse 0 unlock 2 grants 303 303
+fit 1 reverse 1 unlock 0 grants 203 303
+fit 1 reverse 1 unlock 1 grants 203 303
+fit 1 reverse 1 unlock 2 grants 203 303
+fit 1 duplicate -4 -4
+fit 1 clear 0 result 0 wait 515
+fit 1 clear 1 result 0 wait -4
+fit 1 clear 2 result 0 wait -4
+fit 1 clear 3 result -22 wait 515

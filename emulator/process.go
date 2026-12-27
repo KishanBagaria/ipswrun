@@ -586,8 +586,8 @@ type Process struct {
 	searching  int // how deep in finding whether directories may be searched (see searchable)
 	waits      uint64
 	semaphores map[uint32]int
-	handoffs   map[uint64]int      // mutexes unlocked for a waiter that had not arrived
-	conds      map[uint64]*condvar // condition variables with pending kernel preposts
+	handoffs   map[uint64]mutexHandoff // mutexes unlocked for a waiter that had not arrived
+	conds      map[uint64]*condvar     // condition variables with pending kernel preposts
 	kqueues    map[uint64]*kqueue
 	rwlocks    map[uint64]*rwlock
 	names      map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
@@ -857,7 +857,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	m.started++
 	p = &Process{m: m, fdRoom: fdRoomAtFirst, pid: guestPID + m.started - 1, uid: m.user.uid, gid: m.user.gid, name: filepath.Base(executable), label: filepath.Base(executable), path: path, mounts: m.mounts, cwd: "/", cache: cfg.Cache, dyld: m.dyld, exe: exe, exePath: executable,
 		system: cfg.System, os: cfg.OS, trace: cfg.Trace, survey: cfg.Survey,
-		mapped: map[uint64]pageSource{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
+		mapped: map[uint64]pageSource{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]mutexHandoff{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
 		fds:      map[uint64]fd{0: m.stdinFile(), 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}

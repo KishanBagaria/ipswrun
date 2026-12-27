@@ -101,6 +101,7 @@ type thread struct {
 
 	kind        waitKind
 	key         uint64 // the address or port waited on
+	mutexSeq    uint32 // the waiter's place in a psynch mutex
 	condSeq     uint32 // waiter's L sequence number in psynch_cvwait
 	ulockOwner  uint32 // current owner port for a contended unfair lock
 	ulockOp     uint32
@@ -1020,25 +1021,78 @@ func sysUlockWake(p *Process, a []uint64) int64 {
 
 // ---- psynch: what pthread mutexes and condition variables do once they have to wait ----
 
-// A mutex unlocked for a waiter that has not arrived yet lets that waiter straight through.
-func sysPsynchMutexwait(p *Process, a []uint64) int64 {
-	mutex := a[0]
-	if p.handoffs[mutex] > 0 {
-		p.handoffs[mutex]--
-	} else {
-		p.wait(waitMutex, mutex, time.Time{}, result{})
-	}
-	return int64(a[1] & 0xFFFFFFFF) // the caller takes the lock itself, and waits again if it cannot
+// XNU's _psynch_mutexdrop_internal reserves the next sequence (U+1)
+// for a fair-share waiter even while its handler is running. A first-fit
+// unlock can instead go to the first thread to reach the kernel.
+type mutexHandoff struct {
+	Count       int
+	Sequence    uint32
+	Unsequenced bool // snapshots that stored only a count
 }
 
-func (p *Process) mutexDrop(mutex uint64) {
-	if !p.wakeOne(waitMutex, mutex) {
-		p.handoffs[mutex]++
+func firstFit(flags uint64) bool { return flags&0x1c0 == 0x080 }
+
+// Both direct grants and preposts report the high sequence of the
+// kernel queue, or the arriving waiter's own sequence if it was empty.
+func (p *Process) mutexGrant(addr uint64, seq uint32) uint64 {
+	var high *thread
+	for _, t := range p.threads {
+		if t.state == waiting && t.kind == waitMutex && t.key == addr &&
+			(high == nil || seqHigher(t.mutexSeq, high.mutexSeq)) {
+			high = t
+		}
+	}
+	if high != nil {
+		seq = high.mutexSeq
+	}
+	return uint64(seq | rwKernel | rwExclude)
+}
+
+func sysPsynchMutexwait(p *Process, a []uint64) int64 {
+	addr, seq, first := a[0], uint32(a[1])&rwCount, firstFit(a[4])
+	if h := p.handoffs[addr]; h.Count > 0 && (first || h.Unsequenced || h.Sequence == seq) {
+		h.Count--
+		if h.Count == 0 {
+			delete(p.handoffs, addr)
+		} else {
+			p.handoffs[addr] = h
+		}
+		return int64(p.mutexGrant(addr, seq))
+	}
+	if !first {
+		for _, t := range p.threads {
+			if t.state == waiting && t.kind == waitMutex && t.key == addr && t.mutexSeq == seq {
+				return -eBUSY
+			}
+		}
+	}
+	p.current.mutexSeq = seq
+	p.wait(waitMutex, addr, time.Time{}, result{})
+	return 0
+}
+
+func (p *Process) mutexDrop(addr uint64, lgen, ugen uint32, flags uint64) {
+	first := firstFit(flags)
+	next := (ugen + rwInc) & rwCount
+	for _, t := range p.waiters(waitMutex, addr) {
+		if first || t.mutexSeq == next {
+			t.answer = &result{x0: p.mutexGrant(addr, t.mutexSeq)}
+			t.wake()
+			return
+		}
+	}
+	h := p.handoffs[addr]
+	if first {
+		h.Count++
+		h.Sequence, h.Unsequenced = lgen&rwCount, false
+		p.handoffs[addr] = h
+	} else if h.Count == 0 {
+		p.handoffs[addr] = mutexHandoff{Count: 1, Sequence: next}
 	}
 }
 
 func sysPsynchMutexdrop(p *Process, a []uint64) int64 {
-	p.mutexDrop(a[0])
+	p.mutexDrop(a[0], uint32(a[1]), uint32(a[2]), a[4])
 	return 0
 }
 
@@ -1114,7 +1168,7 @@ func sysPsynchCvwait(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	if mutex != 0 {
-		p.mutexDrop(mutex)
+		p.mutexDrop(mutex, uint32(a[4]), uint32(a[4]>>32), a[5])
 	}
 	cv := p.condvar(cond, a[1])
 	for i := range cv.preposts {
@@ -1168,6 +1222,16 @@ func sysPsynchCvbroad(p *Process, a []uint64) int64 {
 
 func sysPsynchCvclrprepost(p *Process, a []uint64) int64 {
 	cond, preposeq := a[0], uint32(a[5])&rwCount
+	h := p.handoffs[cond]
+	if a[6]&0x2000 != 0 { // _PTHREAD_MTX_OPT_MUTEX
+		if firstFit(a[6]) && h.Count > 0 && (h.Unsequenced || seqLowerEq(h.Sequence, uint32(a[1]))) {
+			delete(p.handoffs, cond)
+		}
+		return 0
+	}
+	if h.Count > 0 || p.firstWaiter(waitMutex, cond) != nil {
+		return -eINVAL
+	}
 	cv := p.conds[cond]
 	if cv == nil {
 		return 0

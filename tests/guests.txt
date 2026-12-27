@@ -429,6 +429,7 @@ sigtarget	tests/kernel/signals	macos,ios
 signallocks	tests/kernel/signals	macos,ios
 signalpark	tests/kernel/signals	macos,ios
 signalqueue	tests/kernel/signals	macos,ios
+lockorder	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
 madvzero	tests/kernel/memory	macos,ios
 vmfidelity	tests/kernel/memory	macos

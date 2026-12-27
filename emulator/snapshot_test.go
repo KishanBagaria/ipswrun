@@ -1930,3 +1930,86 @@ func TestSnapshotConditionSignals(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacySnapshotLockSignals(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const cv, sig = dataAddr + 0x80, 30
+	onMain(func() {
+		p.sigactions[sig].handler = codeAddr
+		worker := p.newThread()
+		p.launch(worker, codeAddr+0x20, dataAddr+0x400)
+		// Four waits already completed, with two more registered.
+		// Restore one direct call and one syscall(number, ...).
+		call := uint64(number(t, "psynch_cvwait"))
+		p.setX(16, call)
+		p.setX(1, 0x40000000500)
+		sysPsynchCvwait(p, []uint64{cv, p.x(1), 0, 0, 0, 0, 0, 0})
+		p.switchTo(worker)
+		p.setX(16, 0)
+		p.setX(1, cv)
+		p.setX(2, 0x40000000600)
+		worker.arg0 = call
+		sysPsynchCvwait(p, []uint64{cv, p.x(2), 0, 0, 0, 0, 1, 0})
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	ps := &snap.state.Procs[0]
+	ps.CondSequences = nil
+	ps.Pending = []snapPendingSignal{{Sig: sig, ToTID: ps.Threads[0].ID, ThreadOnly: true}}
+	q := restoreSocketWait(t, snap).Main()
+	onMain(func() {
+		first, last := q.threads[0], q.threads[1]
+		if first.state != runnable || first.answer == nil || *first.answer != (result{x0: eINTR, carry: true}) ||
+			last.state != waiting || len(q.pending) != 1 || q.pending[0].to != first {
+			t.Fatalf("restored signal: %+v, queue %+v", first.answer, q.conds[cv])
+		}
+		q.m.sweep(last.deadline.Add(time.Millisecond))
+		if last.answer == nil || *last.answer != (result{x0: 0x100 | eTIMEDOUT, carry: true}) || q.conds[cv] != nil {
+			t.Fatalf("last timeout: %+v, queue %+v", last.answer, q.conds[cv])
+		}
+	})
+}
+
+func TestSnapshotReservedMutex(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const lock, fair = dataAddr + 0x80, 0x60
+	onMain(func() {
+		main := p.current
+		later := p.newThread()
+		p.launch(later, codeAddr+0x20, dataAddr+0x400)
+		p.switchTo(later)
+		p.setX(16, uint64(number(t, "psynch_mutexwait")))
+		p.setX(1, 0x303)
+		sysPsynchMutexwait(p, []uint64{lock, 0x303, 0, 0, fair})
+		p.switchTo(main)
+		sysPsynchMutexdrop(p, []uint64{lock, 0x303, 0x100, 0, fair})
+	})
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			// Older snapshots kept the waiting thread's L only in X1.
+			snap.state.Procs[0].Threads[1].MutexSeq = 0
+		}
+		q := restoreSocketWait(t, snap).Main()
+		onMain(func() {
+			later := q.threads[1]
+			if later.state != waiting || later.mutexSeq != 0x300 {
+				t.Fatalf("waiter state %d, sequence %#x", later.state, later.mutexSeq)
+			}
+			if got := sysPsynchMutexwait(q, []uint64{lock, 0x203, 0, 0, fair}); got != 0x303 || later.state != waiting {
+				t.Fatalf("reserved acquisition returned %#x, later state %d", got, later.state)
+			}
+			sysPsynchMutexdrop(q, []uint64{lock, 0x303, 0x200, 0, fair})
+			if later.state != runnable || later.answer == nil || *later.answer != (result{x0: 0x303}) || len(q.handoffs) != 0 {
+				t.Fatalf("later acquisition: %+v, still reserved %+v", later.answer, q.handoffs)
+			}
+		})
+	}
+}
