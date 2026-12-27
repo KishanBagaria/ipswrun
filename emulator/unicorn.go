@@ -132,10 +132,14 @@ func loadUnicorn(path string) error {
 		hooksFor(user).interrupt(number)
 	})
 	api.onUnmapped = purego.NewCallback(func(_ uintptr, kind int32, address uint64, size int32, _ int64, user uintptr) uintptr {
-		return truth(hooksFor(user).unmapped(address, int(size), kind == 20))
+		// UC_MEM_READ_UNMAPPED, WRITE_UNMAPPED, FETCH_UNMAPPED.
+		abort := [...]memoryAbort{abortRead, abortWrite, abortFetch}[kind-19]
+		return truth(hooksFor(user).unmapped(address, int(size), abort|fscTranslation))
 	})
 	api.onProtected = purego.NewCallback(func(_ uintptr, kind int32, address uint64, size int32, _ int64, user uintptr) uintptr {
-		return truth(hooksFor(user).protected(kind, address, int(size)))
+		// UC_MEM_WRITE_PROT, READ_PROT, FETCH_PROT.
+		abort := [...]memoryAbort{abortWrite, abortRead, abortFetch}[kind-22]
+		return truth(hooksFor(user).protected(address, int(size), abort|fscPermission))
 	})
 	api.onInvalid = purego.NewCallback(func(_, user uintptr) uintptr {
 		return truth(hooksFor(user).invalid())
@@ -154,8 +158,8 @@ func truth(b bool) uintptr {
 // hooks receives the engine's callbacks, on the goroutine that called start.
 type hooks interface {
 	interrupt(number uint32)
-	unmapped(address uint64, size int, writing bool) bool
-	protected(kind int32, address uint64, size int) bool
+	unmapped(address uint64, size int, abort memoryAbort) bool
+	protected(address uint64, size int, abort memoryAbort) bool
 	invalid() bool
 }
 

@@ -1,0 +1,26 @@
+read exc 1 signal 11 esr 92000006 address 1 match 1
+write exc 1 signal 11 esr 92000046 address 1 match 1
+fetch exc 1 signal 11 esr 82000006 address 1 match 1
+tagged exc 1 signal 11 esr 92000006 address 1 match 1
+tagged offset exc 1 signal 11 esr 92000006 address 1 match 1
+tagged unscaled exc 1 signal 11 esr 92000046 address 1 match 1
+tagged index exc 1 signal 11 esr 92000006 address 1 match 1
+tagged pair exc 1 signal 11 esr 92000006 address 1 match 1
+tagged acquire exc 1 signal 11 esr 92000006 address 1 match 1
+cold write exc 1 signal 10 esr 92000047 address 1 match 1
+hot write exc 1 signal 10 esr 9200004f address 1 match 1
+no exec exc 1 signal 10 esr 8200000f address 1 match 1
+none read exc 1 signal 10 esr 92000007 address 1 match 1
+none write exc 1 signal 10 esr 92000047 address 1 match 1
+none fetch exc 1 signal 10 esr 82000007 address 1 match 1
+unmapped exc 1 signal 11 esr 92000007 address 1 match 1
+brk exc 6 signal 5 esr f2000141 address 1 match 1
+udf exc 2 signal 4 esr 02000000 address 1 match 1
+udf0 exc 2 signal 4 esr 02000000 address 1 match 1
+gdb1 exc 6 signal 5 esr 02000000 address 1 match 1
+gdb2 exc 6 signal 5 esr 02000000 address 1 match 1
+unset clear exc 2 signal 4 esr fe000003 address 1 match 1
+unset compute exc 2 signal 4 esr fe000003 address 1 match 1
+double set exc 2 signal 4 esr fe000002 address 1 match 1
+double clear exc 2 signal 4 esr fe000002 address 1 match 1
+after clear exc 2 signal 4 esr fe000004 address 1 match 1

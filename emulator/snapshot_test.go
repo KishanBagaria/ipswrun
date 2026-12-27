@@ -1275,6 +1275,7 @@ func TestSnapshotCrossBackendRegisters(t *testing.T) {
 				p.uc.setReg(regX29, 0x123456789ABCDEF0)
 				p.uc.setReg(regLR, codeAddr+0x14)
 				p.uc.setReg(regNZCV, 0xB0000000)
+				p.current.amxUsed = true // cleared after an earlier SET
 				p.uc.setReg(regTPIDRRO-1, 0x1122334455667788)
 				p.uc.setReg(regTPIDRRO, 0x8877665544332211)
 				p.uc.setReg(regFPCR, 0x00800000)
@@ -1339,6 +1340,9 @@ func TestSnapshotCrossBackendRegisters(t *testing.T) {
 				chk("t0.X29", p2.uc.reg(regX29), 0x123456789ABCDEF0)
 				chk("t0.LR", p2.uc.reg(regLR), codeAddr+0x14)
 				chk("t0.NZCV", p2.uc.reg(regNZCV), 0xB0000000)
+				if !p2.current.amxUsed || p2.current.amx != nil || p2.threads[1].amxUsed {
+					errs = append(errs, "AMX use or enabled state changed on restore")
+				}
 				chk("t0.TPIDR", p2.uc.reg(regTPIDRRO-1), 0x1122334455667788)
 				chk("t0.TPIDRRO", p2.uc.reg(regTPIDRRO), 0x8877665544332211)
 				chk("t0.FPCR", p2.uc.reg(regFPCR), 0x00800000)

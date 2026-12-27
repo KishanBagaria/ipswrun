@@ -135,6 +135,7 @@ pathedges	tests/kernel/files	macos
 cancelstate	tests/kernel/signals	macos,ios
 cancelwait	tests/kernel/signals	macos,ios
 deafthread	tests/kernel/signals	macos,ios
+armsyndrome	tests/kernel/signals	macos,ios
 faults	tests/kernel/signals	macos,ios
 fifo	tests/kernel/io	macos,ios
 fileflags	tests/kernel/files	macos,ios

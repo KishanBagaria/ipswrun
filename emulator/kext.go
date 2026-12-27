@@ -545,7 +545,7 @@ func (h kextHooks) interrupt(number uint32) {
 	}
 }
 
-func (h kextHooks) unmapped(address uint64, size int, writing bool) bool {
+func (h kextHooks) unmapped(address uint64, size int, abort memoryAbort) bool {
 	k := h.k
 	pc := k.uc.reg(regPC)
 	// XNU's smr_hash / packed-pointer macros unpack TTBR1 kernel pointers with
@@ -574,12 +574,12 @@ func (h kextHooks) unmapped(address uint64, size int, writing bool) bool {
 	return false
 }
 
-func (h kextHooks) protected(kind int32, address uint64, size int) bool {
+func (h kextHooks) protected(address uint64, size int, abort memoryAbort) bool {
 	k := h.k
 	pc := k.uc.reg(regPC)
 	k.trapKind = kextTrapFault
 	k.trapPC = pc
-	k.trapErr = fmt.Sprintf("kext protected memory access (kind %d) at %#x (size %d) from %s", kind, address, size, k.describeAddr(pc))
+	k.trapErr = fmt.Sprintf("kext protected memory access (ESR %#x) at %#x (size %d) from %s", abort, address, size, k.describeAddr(pc))
 	k.uc.stop()
 	return false
 }

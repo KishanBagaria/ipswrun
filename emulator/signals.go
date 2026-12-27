@@ -52,6 +52,7 @@ type pendingSignal struct {
 	threadOnly   bool   // sent by pthread_kill: does not trigger process EVFILT_SIGNAL knotes, as measured
 	addr         uint64 // of a fault: the address that was touched, or the instruction that trapped
 	excCode      uint64 // Mach exception code[0] when fault is true (e.g. KERN_INVALID_ADDRESS / KERN_PROTECTION_FAILURE)
+	esr          uint64 // ARM64 exception syndrome
 	fault        bool
 }
 
@@ -65,7 +66,7 @@ const (
 	sigSegv  = 11
 	sigAlarm = 14
 
-	codeIllOpc     = 1 // of SIGILL: illegal opcode
+	codeIllTrap    = 2 // XNU sends ILL_ILLTRP on arm64
 	codeNotMapped  = 2 // of SIGSEGV: memory that is not there
 	codeNoAccess   = 1 // of SIGBUS: memory that may not be touched this way
 	codeBreakpoint = 2 // of SIGTRAP: a trap instruction
@@ -82,6 +83,9 @@ func breakpoint(instruction uint32) bool {
 // registered for this fault (thread port first, then task port), suspend the thread and send
 // the Mach exception MIG message; if unhandled or KERN_FAILURE, fall back to the POSIX signal.
 func (p *Process) faulted(s pendingSignal, pc uint64) {
+	if !p.uc.nativeMMU() && s.esr>>26&63 == 0x24 {
+		s.addr = p.unicornFAR(pc, s.addr)
+	}
 	if p.deliverException(s, pc) {
 		return
 	}
@@ -225,6 +229,9 @@ func (p *Process) faultToException(s pendingSignal, pc uint64) (excType int, cod
 		}()
 		return excBadInstruction, [2]uint64{excArmUndefined, insn}, true
 	case sigTrap:
+		if s.esr == esrUndefined { // handle_uncategorized reports the debugger trap word
+			return excBreakpoint, [2]uint64{excArmBreakpoint, uint64(p.u32(pc))}, true
+		}
 		return excBreakpoint, [2]uint64{excArmBreakpoint, pc}, true
 	}
 	return 0, [2]uint64{}, false
@@ -404,18 +411,11 @@ func (p *Process) getThreadState(t *thread, flavor uint32) ([]byte, bool) {
 		out = append(out, le64(reg(regSP), pc)...)
 		out = append(out, le32(uint32(reg(regNZCV)), sigNoPtrauth)...)
 		return out, true
-	case armExceptionState64:
-		var far uint64
+	case armExceptionState64, armExceptionState64V2:
 		if t.exc != nil {
-			far = t.exc.sig.addr
+			return t.exc.sig.exceptionState(flavor == armExceptionState64V2), true
 		}
-		return append(le64(far), le32(0, 0)...), true
-	case armExceptionState64V2:
-		var far uint64
-		if t.exc != nil {
-			far = t.exc.sig.addr
-		}
-		return le64(far, 0), true
+		return le64(0, 0), true
 	case armNeonState64:
 		out := make([]byte, 0, armNeonState64Words*4)
 		vec := make([]byte, 16)
@@ -1159,20 +1159,17 @@ func (p *Process) runHandlerLocked(s pendingSignal) {
 	told := make([]byte, sigInfoSize)
 	copy(told, le32(uint32(s.sig), 0, uint32(s.code), s.pid, s.uid, uint32(s.status)))
 	le.PutUint64(told[24:], pc)
-	far, esr := uint64(0), uint64(sigSyscallESR)
-	if s.fault { // where it was; what the exception was, as the chip words it, is left out
+	if s.fault {
 		le.PutUint64(told[24:], s.addr)
-		far, esr = s.addr, 0
-		if s.sig == sigTrap {
-			far = 0
-		}
+	} else {
+		s.esr = sigSyscallESR
 	}
 	stackFlags := uint32(0)
 	if wasOnStack {
 		stackFlags = ssOnStack
 	}
 	uc := append(le32(uint32(truth(wasOnStack)), interrupted), le64(sp, stackSize, uint64(stackFlags), 0, sigMachineSize, machine)...)
-	state := le64(far, esr) // the address of a fault, and the exception the thread last took
+	state := s.exceptionState(false)
 	for i := uint32(0); i < 31; i++ {
 		state = append(state, le64(p.xr(i))...)
 	}

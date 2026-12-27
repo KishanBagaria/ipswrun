@@ -1892,7 +1892,7 @@ func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error 
 	if ctx.st.pstate&0xF != 0 {
 		stopf("virtualization: exception at EL1, syndrome %#x at %#x address %#x", cap.esr, ctx.st.pc, cap.far)
 	}
-	switch class := cap.esr >> 26; class {
+	switch class := cap.esr >> 26 & 63; class {
 	case 0x15: // svc
 		e.h.interrupt(2)
 	case 0x3C: // brk (if routed via EL1)
@@ -1901,11 +1901,9 @@ func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error 
 		e.h.interrupt(1)
 	case 0x20, 0x24: // instruction / data abort from lower EL
 		far := cap.far
-		kind := int32(23) // read
-		if class == 0x20 {
-			kind = 24 // fetch
-		} else if cap.esr>>6&1 == 1 {
-			kind = 22 // write
+		abort := memoryAbort(cap.esr)
+		if vm.gran != vmPageSize && abort&0x3c == fscTranslation {
+			abort &^= 3 // report the level in the guest's 16 KiB tables
 		}
 		e.memMu.Lock()
 		pg := e.pages[far&tbiMask/vmPageSize]
@@ -1914,32 +1912,23 @@ func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error 
 			prot = pg.prot
 		}
 		e.memMu.Unlock()
-		allowed := func(prot uint32) bool {
-			switch kind {
-			case 22: // write
-				return prot&2 != 0
-			case 24: // fetch
-				return prot&4 != 0
-			default: // read (23), which a page that may be written may be (pageAccess)
-				return pageAccess(prot)&1 != 0
-			}
-		}
+		allowed := pageAccess(prot)&abort.access() != 0
 		switch status := cap.esr & 0x3F; {
 		case status>>2 <= 2 && pg == nil: // translation fault on unmapped page
-			if !e.h.unmapped(far, 1, kind == 22) {
+			if !e.h.unmapped(far, 1, abort) {
 				return vmError("unmapped memory")
 			}
-		case status>>2 <= 2 && prot != 0 && allowed(prot):
+		case status>>2 <= 2 && prot != 0 && allowed:
 			// Another vCPU materialized this page while we waited for the kernel lock; retry in EL0.
 			return nil
-		case status>>2 == 3 && pg != nil && allowed(prot):
+		case status>>2 == 3 && pg != nil && allowed:
 			// Another vCPU relaxed protections while we waited; retry after TLB flush.
 			if c := vmCurrentVCPU(); c != nil {
 				c.needFlush = true
 			}
 			return nil
 		case status>>2 <= 3: // permission fault or PROT_NONE page
-			if !e.h.protected(kind, far, 1) {
+			if !e.h.protected(far, 1, abort) {
 				return vmError("protected memory")
 			}
 		default:

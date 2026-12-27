@@ -95,6 +95,7 @@ type thread struct {
 	ctx          uintptr
 	pc           uint64
 	tsd          uint64
+	amxUsed      bool      // a disabled coprocessor faults differently after its first SET
 	amx          *amxState // non-nil while AMX is enabled on this thread (AMX_SET .. AMX_CLR)
 	state        threadState
 	suspendCount uint32 // Mach user_stop_count (thread_suspend / thread_resume)

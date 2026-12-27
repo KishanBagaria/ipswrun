@@ -74,8 +74,18 @@ func (p *Process) emulateAMX(pc uint64, insn uint32) bool {
 	pageEnd := (pc &^ (pageSize - 1)) + pageSize
 	curPC := pc
 	sigIllAt := func() bool {
+		// Measured on an M3 Max (armsyndrome.c). Until the first
+		// SET, even an invalid CLR faults on the absent state.
+		esr := uint64(0xfe000003)
+		if p.current.amxUsed {
+			if insn>>5&31 == 17 {
+				esr = 0xfe000002 // repeated SET or CLR
+			} else {
+				esr = 0xfe000004 // compute or memory access after CLR
+			}
+		}
 		p.uc.setReg(regPC, curPC)
-		p.guestFault = &pendingSignal{sig: sigIll, code: codeIllOpc, addr: curPC, fault: true}
+		p.guestFault = &pendingSignal{sig: sigIll, code: codeIllTrap, addr: curPC, fault: true, esr: esr}
 		p.uc.stop()
 		return true
 	}
@@ -95,6 +105,7 @@ func (p *Process) emulateAMX(pc uint64, insn uint32) bool {
 				if p.current.amx != nil {
 					return sigIllAt()
 				}
+				p.current.amxUsed = true
 				p.current.amx = &amxState{}
 			} else { // AMX_CLR
 				if p.current.amx == nil {

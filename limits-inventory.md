@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
-| Structured `// limit(...)` annotations | 509 |
+| Structured `// limit(...)` annotations | 512 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2406,6 +2406,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | CPU load starts with guest scheduling. Time between turns, including scheduler work, is idle. |
 | `diverge` | [`emulator/cpuload.go`](emulator/cpuload.go) | Thread load ages on 125 ms boundaries of guest Mach time, without hardware scheduler tick jitter or priority adjustments. |
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
+| `diverge` | [`emulator/faults.go`](emulator/faults.go) | On engines without 16 KiB tables, an emptied table can look absent in the fault syndrome. |
+| `diverge` | [`emulator/faults.go`](emulator/faults.go) | Unicorn can omit the top byte on addressing modes not decoded here. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | a file of a directory a run is given (--mount) is found by its number only once it was looked at; one not yet looked at is said to be none. |
@@ -2483,6 +2485,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots omit condition waits completed after the last saved L,S pair, so the last wake can miss ECVCLEARED. |
 | `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots omit the sequence of a mutex handoff, so the next arriving waiter may consume it. |
 | `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots with only preposts cannot identify other user-space waiters still entering psynch_cvwait. |
+| `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | On older snapshots a cleared AMX state is indistinguishable from first use in subsequent fault reports. |
 | `diverge` | [`emulator/sockets.go`](emulator/sockets.go) | the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write. An exited process keeps its memory until the run ends on Unicorn engines, as the run's own program does on every engine. |
 | `diverge` | [`emulator/spawnports.go`](emulator/spawnports.go) | Ports watched for a task's importance are checked and not kept: threads have no priorities here, and so a POSIX_SPAWN_SETEXEC with watched ports by a task that still has a boost from its own is not EINVAL, as the source has it. |

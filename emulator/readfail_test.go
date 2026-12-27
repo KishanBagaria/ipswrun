@@ -64,11 +64,11 @@ func TestPageInFailureIsSIGBUS(t *testing.T) {
 			t.Error("no room for a mapping")
 			return
 		}
-		if !p.unmapped(addr, 1, false) || !p.isMapped(addr) || p.isMapped(addr+pageSize) {
+		if !p.unmapped(addr, 1, abortRead|fscTranslation) || !p.isMapped(addr) || p.isMapped(addr+pageSize) {
 			t.Errorf("the page that can be read: mapped %v, the next %v", p.isMapped(addr), p.isMapped(addr+pageSize))
 		}
 		p.guestFault = nil
-		if p.unmapped(addr+pageSize, 1, false) || p.guestFault == nil || p.guestFault.sig != sigBus || p.isMapped(addr+pageSize) {
+		if p.unmapped(addr+pageSize, 1, abortRead|fscTranslation) || p.guestFault == nil || p.guestFault.sig != sigBus || p.isMapped(addr+pageSize) {
 			t.Errorf("the page that cannot be read: %+v", p.guestFault)
 		}
 		p.guestFault = nil

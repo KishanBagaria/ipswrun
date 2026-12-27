@@ -1307,8 +1307,11 @@ func (p *Process) shareCachePages(a, b uint64, prot uint32) bool {
 func (p *Process) materialize(addr uint64) bool { return p.faultPage(addr, false) }
 
 func (p *Process) faultPage(addr uint64, writing bool) bool {
+	return p.pageIn(p.findRegion(addr), addr, writing)
+}
+
+func (p *Process) pageIn(r *region, addr uint64, writing bool) bool {
 	p.pageFailed = ""
-	r := p.findRegion(addr)
 	if r == nil {
 		return false
 	}
@@ -1469,40 +1472,53 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 	return true
 }
 
-func (p *Process) unmapped(addr uint64, size int, writing bool) (ok bool) {
+func (p *Process) unmapped(addr uint64, size int, abort memoryAbort) (ok bool) {
 	defer p.hookGuard(func() { ok = false })
 	if !p.m.multiCore() {
 		p.usage.enter(p.m.clock, true)
 		defer p.usage.enter(p.m.clock, false)
 	}
-	addr &= tbiMask
-	ok = p.faultPage(addr, writing)
-	if last := addr + uint64(size) - 1; ok && last/pageSize != addr/pageSize {
-		ok = p.faultPage(last, writing)
-	}
-	if !ok {
-		p.fault = fmt.Sprintf("unmapped access %#x size %d", addr, size)
-		p.guestFault = &pendingSignal{sig: sigSegv, code: codeNotMapped, addr: addr, fault: true, excCode: kernInvalidAddress}
-		if p.pastEnd { // a page past the end of a mapped file: SIGBUS, as measured
-			p.fault = fmt.Sprintf("access past the end of a mapped file %#x size %d", addr, size)
-			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
+	// handle_user_abort looks up an untagged address but preserves
+	// FAR, including the tag, for the exception and the signal.
+	last := addr + uint64(size) - 1
+	for {
+		va := addr & tbiMask
+		r := p.findRegion(va)
+		// A disallowed first touch faults before paging in the data.
+		// In particular its ESR is still a translation fault.
+		if r != nil && pageAccess(r.prot())&abort.access() == 0 {
+			return p.protectionFault(addr, size, abort)
 		}
-		if why := p.pageFailed; why != "" { // a page that could not be read: SIGBUS (see readfail.go)
-			p.fault = fmt.Sprintf("%s at %#x size %d", why, addr, size)
-			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
-			p.readFailed(why, "SIGBUS")
+		if !p.pageIn(r, va, abort.access() == protWrite) {
+			break
 		}
+		if addr/pageSize == last/pageSize {
+			return true
+		}
+		addr = last &^ (pageSize - 1)
 	}
+	p.fault = fmt.Sprintf("unmapped access %#x size %d", addr, size)
+	p.guestFault = &pendingSignal{sig: sigSegv, code: codeNotMapped, addr: addr, fault: true, excCode: kernInvalidAddress}
+	if p.pastEnd { // a page past the end of a mapped file: SIGBUS, as measured
+		p.fault = fmt.Sprintf("access past the end of a mapped file %#x size %d", addr, size)
+		p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
+	}
+	if why := p.pageFailed; why != "" { // a page that could not be read: SIGBUS (see readfail.go)
+		p.fault = fmt.Sprintf("%s at %#x size %d", why, addr, size)
+		p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
+		p.readFailed(why, "SIGBUS")
+	}
+	p.guestFault.esr = abort.syndrome(p, addr)
 	p.pastEnd, p.pageFailed = false, ""
-	return ok
+	return false
 }
 
 // protected is an access the page's protection does not allow: the end of the run, as a fault
 // would be the end of the process with no handler for its signal.
-func (p *Process) protected(kind int32, addr uint64, size int) bool {
+func (p *Process) protected(addr uint64, size int, abort memoryAbort) bool {
 	defer p.hookGuard(nil)
 	page := (addr & tbiMask) / pageSize
-	if kind == 22 && p.writeFilePage(page) {
+	if abort.access() == protWrite && p.writeFilePage(page) {
 		// Unicorn must leave its translated block before retrying
 		// a store after the protection hook changes a mapping.
 		if uc, ok := p.uc.(*unicornEngine); ok {
@@ -1517,16 +1533,29 @@ func (p *Process) protected(kind int32, addr uint64, size int) bool {
 		}
 		return true
 	}
-	what := map[int32]string{22: "write to", 23: "read of", 24: "instruction fetch from"}[kind]
+	if !p.uc.nativeMMU() {
+		// Unicorn represents PROT_NONE as a protected mapping. ARM64
+		// instead faults on an invalid leaf descriptor.
+		if r := p.findRegion(addr & tbiMask); r != nil && r.prot() == 0 {
+			abort = abort&^63 | fscTranslation | 3
+		}
+	}
+	return p.protectionFault(addr, size, abort)
+}
+
+func (p *Process) protectionFault(addr uint64, size int, abort memoryAbort) bool {
+	what := map[uint32]string{protWrite: "write to", protRead: "read of", protExec: "instruction fetch from"}[abort.access()]
 	p.fault = fmt.Sprintf("%s protected memory %#x size %d (%s)", what, addr, size, p.where(addr))
-	p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernProtFailure}
+	p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernProtFailure, esr: abort.syndrome(p, addr)}
 	return false
 }
 
 func (p *Process) invalid() bool {
 	defer p.hookGuard(nil)
 	pc := p.uc.reg(regPC)
-	p.fault = fmt.Sprintf("invalid instruction %08x at %s", p.u32(pc), p.where(pc))
+	insn := p.u32(pc)
+	p.fault = fmt.Sprintf("invalid instruction %08x at %s", insn, p.where(pc))
+	p.instructionFault(pc, insn)
 	return false
 }
 
@@ -1553,6 +1582,7 @@ func (p *Process) hookGuard(after func()) {
 const (
 	protRead  = 1
 	protWrite = 2
+	protExec  = 4
 )
 
 // pageAccess is what a page of protection prot may be touched for: an arm64 page table has no
@@ -2207,13 +2237,13 @@ func (p *Process) interrupt(number uint32) {
 		func() {
 			defer func() { recover() }()
 			instruction = p.u32(pc)
+			if number == 1 || number == 7 {
+				p.instructionFault(pc, instruction)
+			}
 			w := p.read(pc-8, 16)
 			words = fmt.Sprintf("%08x %08x %08x %08x", le.Uint32(w), le.Uint32(w[4:]), le.Uint32(w[8:]), le.Uint32(w[12:]))
 		}()
 		p.fault = fmt.Sprintf("CPU exception %d at %s (code around pc: %s)", number, p.where(pc), words)
-		if breakpoint(instruction) {
-			p.guestFault = &pendingSignal{sig: sigTrap, code: codeBreakpoint, addr: pc, fault: true}
-		}
 		if number == 1 && amx(instruction) {
 			p.fault = fmt.Sprintf("unknown AMX instruction %08x at %s", instruction, p.where(pc))
 			p.faultKind = StopUnimplemented

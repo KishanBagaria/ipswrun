@@ -1447,6 +1447,7 @@ func (p *Process) fork() *Process {
 		ring := *p.ring
 		child.ring = &ring
 	}
+	child.current.amxUsed = p.current.amxUsed
 	if p.current.amx != nil {
 		amxCopy := *p.current.amx
 		child.current.amx = &amxCopy

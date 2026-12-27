@@ -803,6 +803,7 @@ type snapThread struct {
 	ReadPortID   uint32
 	Regs         threadRegsSnap
 	PC, TSD      uint64
+	AMXUsed      bool
 	AMX          *snapAMXState
 	State        threadState
 	SuspendCount uint32
@@ -1138,6 +1139,7 @@ type snapPendingSignal struct {
 	ThreadOnly bool
 	Addr       uint64
 	ExcCode    uint64
+	ESR        uint64
 	Fault      bool
 }
 
@@ -3582,7 +3584,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	for _, ps := range p.pending {
 		sp.Pending = append(sp.Pending, snapPendingSignal{
 			Sig: ps.sig, Code: ps.code, Status: ps.status, PID: ps.pid, UID: ps.uid,
-			ToTID: e.threadID(ps.to), ThreadOnly: ps.threadOnly, Addr: ps.addr, ExcCode: ps.excCode, Fault: ps.fault,
+			ToTID: e.threadID(ps.to), ThreadOnly: ps.threadOnly, Addr: ps.addr, ExcCode: ps.excCode, ESR: ps.esr, Fault: ps.fault,
 		})
 	}
 	for i, c := range p.registered {
@@ -3768,6 +3770,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		if th.taken != nil {
 			sth.Taken = &snapTakenPlace{UID: th.taken.uid, GID: th.taken.gid, Groups: slices.Clone(th.taken.groups)}
 		}
+		sth.AMXUsed = th.amxUsed
 		sth.AMX = toSnapAMX(th.amx)
 		if th.answer != nil {
 			a := toSnapResult(*th.answer)
@@ -7121,7 +7124,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	for _, sig := range ps.Pending {
 		p.pending = append(p.pending, pendingSignal{
 			sig: sig.Sig, code: sig.Code, status: sig.Status, pid: sig.PID, uid: sig.UID,
-			to: d.thread(sig.ToTID), threadOnly: sig.ThreadOnly, addr: sig.Addr, excCode: sig.ExcCode, fault: sig.Fault,
+			to: d.thread(sig.ToTID), threadOnly: sig.ThreadOnly, addr: sig.Addr, excCode: sig.ExcCode, esr: sig.ESR, fault: sig.Fault,
 		})
 	}
 
@@ -7271,6 +7274,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.self, th.read = d.port(ts.SelfPortID), d.port(ts.ReadPortID)
 		th.pc, th.tsd = ts.PC, ts.TSD
+		// limit(diverge): On older snapshots a cleared AMX state is indistinguishable from first use in subsequent fault reports.
+		th.amxUsed = ts.AMXUsed || ts.AMX != nil
 		th.amx = fromSnapAMX(ts.AMX)
 		th.state, th.suspendCount = ts.State, ts.SuspendCount
 		th.ulockOwner = ts.UlockOwner

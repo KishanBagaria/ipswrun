@@ -82,27 +82,27 @@ func TestNativeBreakpointsAndProtectionFaults(t *testing.T) {
 	p.write(codeAddr, le32(0xD4200000))
 	p.fault, p.guestFault = "", nil
 	_ = p.uc.start(codeAddr, codeAddr+4, 1_000_000)
-	if p.guestFault == nil || p.guestFault.sig != sigTrap {
+	if p.guestFault == nil || p.guestFault.sig != sigTrap || p.guestFault.esr != 0xf2000000 {
 		t.Errorf("brk #0: guestFault=%+v fault=%q", p.guestFault, p.fault)
 	}
 
-	// Write to read-only page should trigger protected(write=22) -> SIGBUS.
+	// Write to read-only page should trigger a write protection fault -> SIGBUS.
 	p.uc.memProtect(dataAddr, pageSize, 1) // R--
 	p.setX(0, dataAddr)
 	p.setX(1, 0x1234)
 	p.write(codeAddr, le32(0xF9000001)) // str x1, [x0]
 	p.fault, p.guestFault = "", nil
 	err := p.uc.start(codeAddr, codeAddr+4, 1_000_000)
-	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus {
+	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus || p.guestFault.esr != 0x9200004f {
 		t.Errorf("write to RO page: err=%v guestFault=%+v fault=%q", err, p.guestFault, p.fault)
 	}
 
-	// Execute from non-executable page should trigger protected(fetch=24) -> SIGBUS.
+	// Execute from non-executable page should trigger a fetch protection fault -> SIGBUS.
 	p.uc.memProtect(dataAddr, pageSize, 3) // RW-
 	p.write(dataAddr, le32(0xD503201F))    // nop
 	p.fault, p.guestFault = "", nil
 	err = p.uc.start(dataAddr, dataAddr+4, 1_000_000)
-	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus {
+	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus || p.guestFault.esr != 0x8200000f {
 		t.Errorf("exec from NX page: err=%v guestFault=%+v fault=%q", err, p.guestFault, p.fault)
 	}
 
@@ -282,9 +282,9 @@ func (h testVMHooks) interrupt(n uint32) {
 		h.onInterrupt(n)
 	}
 }
-func (testVMHooks) unmapped(uint64, int, bool) bool   { return false }
-func (testVMHooks) protected(int32, uint64, int) bool { return false }
-func (testVMHooks) invalid() bool                     { return false }
+func (testVMHooks) unmapped(uint64, int, memoryAbort) bool  { return false }
+func (testVMHooks) protected(uint64, int, memoryAbort) bool { return false }
+func (testVMHooks) invalid() bool                           { return false }
 
 func TestNativeRoutineAfterExpiredDeadline(t *testing.T) {
 	requireNative(t)
