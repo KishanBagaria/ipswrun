@@ -1032,39 +1032,49 @@ type mutexHandoff struct {
 
 func firstFit(flags uint64) bool { return flags&0x1c0 == 0x080 }
 
-// Both direct grants and preposts report the high sequence of the
-// kernel queue, or the arriving waiter's own sequence if it was empty.
-func (p *Process) mutexGrant(addr uint64, seq uint32) uint64 {
-	var high *thread
-	for _, t := range p.threads {
-		if t.state == waiting && t.kind == waitMutex && t.key == addr &&
-			(high == nil || seqHigher(t.mutexSeq, high.mutexSeq)) {
-			high = t
+// Old snapshots may already have granted a later waiter out of order.
+// A skipped waiter can then be behind U when the next owner unlocks.
+// limit(diverge): Only processes restored from count-only mutex snapshots can take a later grant to recover a skipped waiter.
+func (p *Process) mutexEligible(seq, next uint32) bool {
+	return seq == next || p.oldMutexes && seqLower(seq, next)
+}
+
+// The queue is in arrival order. XNU also tracks the low and high
+// sequence for duplicate checks and the value returned to a waiter.
+func (p *Process) mutexQueue(addr uint64) (queue []*thread, low, high uint32) {
+	queue = p.waiters(waitMutex, addr)
+	for i, t := range queue {
+		if i == 0 || seqLower(t.mutexSeq, low) {
+			low = t.mutexSeq
+		}
+		if i == 0 || seqHigher(t.mutexSeq, high) {
+			high = t.mutexSeq
 		}
 	}
-	if high != nil {
-		seq = high.mutexSeq
-	}
-	return uint64(seq | rwKernel | rwExclude)
+	return
 }
 
 func sysPsynchMutexwait(p *Process, a []uint64) int64 {
 	addr, seq, first := a[0], uint32(a[1])&rwCount, firstFit(a[4])
-	if h := p.handoffs[addr]; h.Count > 0 && (first || h.Unsequenced || h.Sequence == seq) {
+	queue, low, high := p.mutexQueue(addr)
+	if h := p.handoffs[addr]; h.Count > 0 && (first || h.Unsequenced || p.mutexEligible(seq, h.Sequence)) {
 		h.Count--
 		if h.Count == 0 {
 			delete(p.handoffs, addr)
 		} else {
 			p.handoffs[addr] = h
 		}
-		return int64(p.mutexGrant(addr, seq))
-	}
-	if !first {
-		for _, t := range p.threads {
-			if t.state == waiting && t.kind == waitMutex && t.key == addr && t.mutexSeq == seq {
-				return -eBUSY
-			}
+		// A prepost reports the high sequence of the kernel queue,
+		// or the arriving waiter's own sequence if it was empty.
+		if len(queue) != 0 {
+			seq = high
 		}
+		return int64(seq | rwKernel | rwExclude)
+	}
+	// ksyn_queue_insert checks only the two ends before walking
+	// the queue to insert an interior sequence.
+	if !first && len(queue) != 0 && (seq == low || seq == high) {
+		return -eBUSY
 	}
 	p.current.mutexSeq = seq
 	p.wait(waitMutex, addr, time.Time{}, result{})
@@ -1074,12 +1084,21 @@ func sysPsynchMutexwait(p *Process, a []uint64) int64 {
 func (p *Process) mutexDrop(addr uint64, lgen, ugen uint32, flags uint64) {
 	first := firstFit(flags)
 	next := (ugen + rwInc) & rwCount
-	for _, t := range p.waiters(waitMutex, addr) {
-		if first || t.mutexSeq == next {
-			t.answer = &result{x0: p.mutexGrant(addr, t.mutexSeq)}
-			t.wake()
-			return
+	queue, _, high := p.mutexQueue(addr)
+	var grant *thread
+	for _, t := range queue {
+		if first {
+			grant = t
+			break
 		}
+		if p.mutexEligible(t.mutexSeq, next) && (grant == nil || seqLower(t.mutexSeq, grant.mutexSeq)) {
+			grant = t
+		}
+	}
+	if grant != nil {
+		grant.answer = &result{x0: uint64(high | rwKernel | rwExclude)}
+		grant.wake()
+		return
 	}
 	h := p.handoffs[addr]
 	if first {

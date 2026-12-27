@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
-| Structured `// limit(...)` annotations | 507 |
+| Structured `// limit(...)` annotations | 509 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -2480,6 +2480,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions (file numbers, with the volume's last object given twice when it matches). Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
+| `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots omit condition waits completed after the last saved L,S pair, so the last wake can miss ECVCLEARED. |
 | `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots omit the sequence of a mutex handoff, so the next arriving waiter may consume it. |
 | `diverge` | [`emulator/snapshot.go`](emulator/snapshot.go) | Old snapshots with only preposts cannot identify other user-space waiters still entering psynch_cvwait. |
 | `diverge` | [`emulator/sockets.go`](emulator/sockets.go) | the host's sockets beyond the machine (--network) are not given SO_RESTRICTIONS, so a connection or datagram denied cellular, expensive or constrained interfaces goes out over one of the host's all the same. |
@@ -2495,6 +2496,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | Time constraints affect policy and priority reporting. The guest scheduler does not enforce deadlines, budgets or real-time preemption. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Kept work queue requests are served by the next turn's threads, not by the returning thread itself, and without the constrained and cooperative pools' admission checks. |
+| `diverge` | [`emulator/threads.go`](emulator/threads.go) | Only processes restored from count-only mutex snapshots can take a later grant to recover a skipped waiter. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `diverge` | [`emulator/txm.go`](emulator/txm.go) | Pages TXM retypes are recorded and not protected: the kernel and TXM share one address space, and nothing stops one from writing the other's. |

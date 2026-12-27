@@ -2013,3 +2013,59 @@ func TestSnapshotReservedMutex(t *testing.T) {
 		})
 	}
 }
+
+// A count-only grant could have gone to 0x300 before saving, or it
+// could be taken by 0x300 on restore. Neither may strand 0x200.
+func TestLegacySnapshotSkippedFairMutex(t *testing.T) {
+	m, _ := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const lock, fair = dataAddr + 0x80, 0x60
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	ps := &snap.state.Procs[0]
+	ps.ExactMutexes, ps.MutexHandoffs = false, nil
+	for _, unclaimed := range []bool{false, true} {
+		if unclaimed {
+			ps.Handoffs = map[uint64]int{lock: 1}
+		}
+		for _, late := range []bool{false, true} {
+			p := restoreSocketWait(t, snap).Main()
+			onMain(func() {
+				if unclaimed {
+					if got := sysPsynchMutexwait(p, []uint64{lock, 0x303, 0, 0, fair}); got != 0x303 {
+						t.Fatalf("unclaimed grant = %#x", got)
+					}
+				}
+				if !late {
+					main := p.current
+					waiter := p.newThread()
+					p.launch(waiter, codeAddr+0x20, dataAddr+0x400)
+					p.switchTo(waiter)
+					sysPsynchMutexwait(p, []uint64{lock, 0x203, 0, 0, fair})
+					p.switchTo(main)
+				}
+			})
+			second, err := p.m.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := restoreSocketWait(t, second).Main()
+			second.Close()
+			onMain(func() {
+				sysPsynchMutexdrop(q, []uint64{lock, 0x303, 0x200, 0, fair})
+				if late {
+					if got := sysPsynchMutexwait(q, []uint64{lock, 0x203, 0, 0, fair}); got != 0x203 {
+						t.Fatalf("late grant = %#x, unclaimed %t", got, unclaimed)
+					}
+				} else if w := q.threads[1]; w.state != runnable || w.answer == nil || *w.answer != (result{x0: 0x203}) {
+					t.Fatalf("skipped waiter = %d/%+v, unclaimed %t", w.state, w.answer, unclaimed)
+				}
+				if len(q.handoffs) != 0 {
+					t.Fatalf("still reserved %+v", q.handoffs)
+				}
+			})
+		}
+	}
+}

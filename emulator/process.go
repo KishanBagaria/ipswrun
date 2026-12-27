@@ -587,7 +587,8 @@ type Process struct {
 	waits      uint64
 	semaphores map[uint32]int
 	handoffs   map[uint64]mutexHandoff // mutexes unlocked for a waiter that had not arrived
-	conds      map[uint64]*condvar     // condition variables with pending kernel preposts
+	oldMutexes bool
+	conds      map[uint64]*condvar // condition variables with pending kernel preposts
 	kqueues    map[uint64]*kqueue
 	rwlocks    map[uint64]*rwlock
 	names      map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)

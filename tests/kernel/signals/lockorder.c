@@ -17,7 +17,7 @@ static pthread_mutex_t mutex;
 static pthread_rwlock_t rw;
 static int reader;
 static _Atomic int armed, held, seen, order;
-static pthread_t threads[3];
+static pthread_t threads[4];
 
 static void handler(int sig) {
 	seen++;
@@ -97,8 +97,8 @@ extern int __psynch_mutexwait(void *, uint32_t, uint32_t, uint64_t, uint32_t);
 extern int __psynch_mutexdrop(void *, uint32_t, uint32_t, uint64_t, uint32_t);
 extern int __psynch_cvclrprepost(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 
-static uint64_t raw[22][16];
-static int slot, flags, answers[2];
+static uint64_t raw[32][16];
+static int slot, flags, answers[4];
 
 static void *raw_wait(void *arg) {
 	int i = (int)(uintptr_t)arg;
@@ -153,6 +153,15 @@ static void raw_tests(void) {
 		finish(0, 1);
 		printf("fit %d duplicate %d %d\n", fit, answers[0], answers[1]);
 		slot++;
+		for (int idx = 0; idx < 3; idx++) {
+			for (int i = 0; i < 3; i++) start(i, 0x203 + 0x100 * i, 1);
+			int blocks = fit || idx == 1;
+			start(3, 0x203 + 0x100 * idx, blocks);
+			finish(3, blocks);
+			for (int i = 2; i >= 0; i--) finish(i, 1);
+			printf("fit %d duplicate at %d result %d\n", fit, idx, answers[3]);
+			slot++;
+		}
 		for (int j = 0; j < 4; j++) {
 			check(!__psynch_mutexdrop(raw[slot], 0x303, 0x100, 0, flags));
 			int how = flags | (j == 3 ? 0 : 0x2000);
@@ -164,6 +173,19 @@ static void raw_tests(void) {
 			printf("fit %d clear %d result %d wait %d\n", fit, j, r, answers[0]);
 			slot++;
 		}
+	}
+	// A fair-share grant in a new process must match exactly even
+	// when a lower waiter is present or arrives after the unlock.
+	flags = 0x60;
+	for (int late = 0; late < 2; late++) {
+		if (!late) start(0, 0x203, 1);
+		check(!__psynch_mutexdrop(raw[slot], 0x303, 0x200, 0, flags));
+		if (late) start(0, 0x203, 1);
+		start(1, 0x303, 0);
+		finish(1, 0);
+		finish(0, 1);
+		printf("stale late %d results %d %x\n", late, answers[0], answers[1]);
+		slot++;
 	}
 }
 

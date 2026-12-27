@@ -1014,6 +1014,7 @@ type snapProcess struct {
 	Semaphores      map[uint32]int
 	Handoffs        map[uint64]int // older snapshots saved counts only
 	MutexHandoffs   map[uint64]mutexHandoff
+	ExactMutexes    bool // false if this process once granted by arrival regardless of policy
 	Conds           map[uint64][]snapCondPrepost
 	CondSequences   map[uint64][2]uint32
 	Kqueues         map[uint64]snapKqueue
@@ -3386,6 +3387,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Waits:           p.waits,
 		Semaphores:      maps.Clone(p.semaphores),
 		MutexHandoffs:   maps.Clone(p.handoffs),
+		ExactMutexes:    !p.oldMutexes,
 		Conds:           map[uint64][]snapCondPrepost{},
 		CondSequences:   map[uint64][2]uint32{},
 		Kqueues:         map[uint64]snapKqueue{},
@@ -6728,6 +6730,7 @@ func (ps *snapProcess) restoreConds(p *Process) {
 		if _, ok := ps.CondSequences[t.Key]; ok {
 			continue
 		}
+		// limit(diverge): Old snapshots omit condition waits completed after the last saved L,S pair, so the last wake can miss ECVCLEARED.
 		ls := t.psynchSequence()
 		s := uint32(ls>>32) & rwCount
 		cv := p.conds[t.Key]
@@ -6914,6 +6917,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.fault, p.faultKind, p.checkProt, p.resume = ps.Fault, ps.FaultKind, ps.CheckProt, ps.Resume
 	p.nextThread, p.yield, p.waits = ps.NextThread, ps.Yield, ps.Waits
 	p.semaphores = cloneMapOrNew(ps.Semaphores)
+	p.oldMutexes = !ps.ExactMutexes
 	p.handoffs = cloneMapOrNew(ps.MutexHandoffs)
 	for addr, n := range ps.Handoffs {
 		if n > 0 {

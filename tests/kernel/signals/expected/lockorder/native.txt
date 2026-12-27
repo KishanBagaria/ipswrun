@@ -47,6 +47,9 @@ fit 0 reverse 1 unlock 0 grants 303 303
 fit 0 reverse 1 unlock 1 grants 303 303
 fit 0 reverse 1 unlock 2 grants 303 303
 fit 0 duplicate -4 -16
+fit 0 duplicate at 0 result -16
+fit 0 duplicate at 1 result -4
+fit 0 duplicate at 2 result -16
 fit 0 clear 0 result 0 wait 515
 fit 0 clear 1 result 0 wait 515
 fit 0 clear 2 result 0 wait 515
@@ -58,7 +61,12 @@ fit 1 reverse 1 unlock 0 grants 203 303
 fit 1 reverse 1 unlock 1 grants 203 303
 fit 1 reverse 1 unlock 2 grants 203 303
 fit 1 duplicate -4 -4
+fit 1 duplicate at 0 result -4
+fit 1 duplicate at 1 result -4
+fit 1 duplicate at 2 result -4
 fit 1 clear 0 result 0 wait 515
 fit 1 clear 1 result 0 wait -4
 fit 1 clear 2 result 0 wait -4
 fit 1 clear 3 result -22 wait 515
+stale late 0 results -4 203
+stale late 1 results -4 203
