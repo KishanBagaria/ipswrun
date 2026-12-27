@@ -266,6 +266,22 @@ func TestOutboundHolds(t *testing.T) {
 	s := o.f.sock
 	st := s.tcpProto()
 	c := o.connected()
+	// The host can grow the two loopback buffers enough to absorb the
+	// entire write (measured on Linux). Keep both well below the payload
+	// so a completed write really would mean the guest took too much.
+	const hostBuffer = 256 << 10
+	if err := c.SetWriteBuffer(hostBuffer); err != nil {
+		t.Fatal(err)
+	}
+	var setErr error
+	if err := st.host.control(func(fd int) {
+		setErr = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, hostBuffer)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if setErr != nil {
+		t.Fatal(setErr)
+	}
 	const much = 8 << 20
 	sent := make(chan error, 1)
 	go func() {
