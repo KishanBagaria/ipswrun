@@ -486,7 +486,7 @@ func (p *Process) unicornCache(pc uint64) {
 		if !p.unmapped(addr, 1, abort|fscTranslation) {
 			p.uc.stop()
 		}
-	} else if r := p.findRegion(va); r != nil && pageAccess(r.prot())&abort.access() == 0 {
+	} else if r := p.findRegion(va); r != nil && pageAccess(r.accessProt(va))&abort.access() == 0 {
 		p.protected(addr, 1, abort|fscPermission)
 		p.uc.stop()
 	}

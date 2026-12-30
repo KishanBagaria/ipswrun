@@ -40,6 +40,11 @@ const (
 	// memory of no file comes in a page at a time, as a Mac's does (see faultPage).
 	blockSize = 16 * pageSize
 	commPage  = 0xFFFFFC000
+	// arm/cpu_capabilities.h and mach/arm/vm_param.h. Verified against
+	// vm_reserved_regions in the macOS 11–27 and iOS 14–27 kernelcaches.
+	commPageNest = 0xFC0000000
+	gpuStart     = 0x1000000000
+	gpuEnd       = 0x7000000000
 	// commPageDiagnostic is where in the commpage the word is that says what programs log for
 	// diagnosticd (_COMM_PAGE_ATM_DIAGNOSTIC_CONFIG).
 	commPageDiagnostic = 0x104
@@ -155,10 +160,11 @@ func thinSlice(data []byte, subtypes ...types.CPUSubtype) ([]byte, uint64, error
 type regionKind uint8
 
 const (
-	zeroRegion   regionKind = iota // anonymous memory
-	fileRegion                     // a private copy of data, or of file from off, read on first touch
-	cacheRegion                    // dyld shared cache pages, rebased on first touch
-	sharedRegion                   // shared from off is memory of the host's, which other mappings of it share (see shared.go)
+	zeroRegion     regionKind = iota // anonymous memory
+	fileRegion                       // a private copy of data, or of file from off, read on first touch
+	cacheRegion                      // dyld shared cache pages, rebased on first touch
+	sharedRegion                     // shared from off is memory of the host's, which other mappings of it share (see shared.go)
+	reservedRegion                   // permanent VM_MEMORY_GUARD entry, with no underlying VM object
 )
 
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
@@ -200,6 +206,20 @@ type region struct {
 }
 
 func (r *region) prot() uint32 { return protAll &^ r.deny }
+
+// The pmap nests two readable data pages inside a VM range with no
+// protection. Ordinary loads and copyin see them, VM queries see the guard.
+func commPageData(addr uint64) bool {
+	base := addr &^ (pageSize - 1)
+	return base == commPage || base == commPageRO
+}
+
+func (r *region) accessProt(addr uint64) uint32 {
+	if r.kind == reservedRegion && commPageData(addr) {
+		return protRead
+	}
+	return r.prot()
+}
 
 func (r *region) maxProt() uint32 {
 	m := uint32(protAll)
@@ -898,6 +918,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	defer guard(&err)
 	p.uc.setReg(regCPACREL1, 3<<20)
 	p.addRegion(&region{start: stackTop - stackSize, end: stackTop, name: "stack"})
+	p.reserveVM()
 	p.setupCommpage()
 	if err := p.setupMMU(); err != nil {
 		return nil, err
@@ -1031,6 +1052,13 @@ func (p *Process) isMapped(addr uint64) bool {
 
 func (p *Process) unmap(start, end uint64) {
 	for _, r := range p.overlaps(start, end) {
+		if r.kind == reservedRegion {
+			// vm_map_delete clips permanent entries but leaves them in place.
+			lo, hi := max(start, r.start), min(end, r.end)
+			p.split(lo)
+			p.split(hi)
+			continue
+		}
 		i := slices.Index(p.regions, r)
 		p.regions = slices.Delete(p.regions, i, i+1)
 		if r.ioKit {
@@ -1095,6 +1123,9 @@ func (p *Process) discardPages(start, end uint64) {
 			}
 		}
 	}
+	if start < commPage+pageSize && end > commPageRO {
+		resident = slices.DeleteFunc(resident, func(page uint64) bool { return commPageData(page * pageSize) })
+	}
 	for i := 0; i < len(resident); {
 		j := i + 1
 		for j < len(resident) && resident[j] == resident[j-1]+1 {
@@ -1125,6 +1156,9 @@ type allocation struct {
 
 // alloc reserves guest address space; false when a fixed request cannot be honored.
 func (p *Process) alloc(size uint64, a allocation) (uint64, bool) {
+	if size > vaLimit {
+		return 0, false
+	}
 	size = align(size, pageSize)
 	var start uint64
 	if a.fixed {
@@ -1132,7 +1166,7 @@ func (p *Process) alloc(size uint64, a allocation) (uint64, bool) {
 			return 0, false
 		}
 		start = a.addr &^ (pageSize - 1)
-		if a.keepOther && len(p.overlaps(start, start+size)) > 0 {
+		if fixedInReservation(a.addr, size) || a.keepOther && len(p.overlaps(start, start+size)) > 0 {
 			return 0, false
 		}
 		if a.shared != nil { // held while what is there goes, which may be the only mapping of it
@@ -1188,17 +1222,32 @@ func (p *Process) forbidden(start, end uint64, prot uint32) int {
 func (p *Process) protect(start, end uint64, prot uint32) bool {
 	for a := start; a < end; {
 		r := p.findRegion(a)
-		if r == nil {
+		if r == nil || r.kind == reservedRegion && prot != 0 {
 			return false
 		}
 		a = r.end
 	}
-	p.split(start)
-	p.split(end)
+	// PROT_NONE is already in force. The nested data pages keep their
+	// separate read-only translations, even on a partial protection change.
+	if reservedAddress(start) && end <= gpuEnd {
+		return true
+	}
+	if !reservedAddress(start) {
+		p.split(start)
+	}
+	if !reservedAddress(end) {
+		p.split(end)
+	}
 	for _, r := range p.overlaps(start, end) {
-		r.deny = denied(prot)
+		if r.kind != reservedRegion {
+			r.deny = denied(prot)
+		}
 	}
 	for a := start; a < end; {
+		if reservedAddress(a) {
+			a = gpuEnd
+			continue
+		}
 		if !p.isMapped(a) {
 			a += pageSize
 			continue
@@ -1312,7 +1361,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 
 func (p *Process) pageIn(r *region, addr uint64, writing bool) bool {
 	p.pageFailed = ""
-	if r == nil {
+	if r == nil || r.kind == reservedRegion {
 		return false
 	}
 	b0 := r.start + (addr-r.start)/blockSize*blockSize
@@ -1536,7 +1585,7 @@ func (p *Process) protected(addr uint64, size int, abort memoryAbort) bool {
 	if !p.uc.nativeMMU() {
 		// Unicorn represents PROT_NONE as a protected mapping. ARM64
 		// instead faults on an invalid leaf descriptor.
-		if r := p.findRegion(addr & tbiMask); r != nil && r.prot() == 0 {
+		if r := p.findRegion(addr & tbiMask); r != nil && r.accessProt(addr&tbiMask) == 0 {
 			abort = abort&^63 | fscTranslation | 3
 		}
 	}
@@ -1607,7 +1656,7 @@ func (p *Process) ensureProt(addr, n uint64, writing bool) {
 				if writing && r.deny&protWrite != 0 {
 					panic(fault{fmt.Sprintf("kernel write to read-only guest memory %#x", a)})
 				}
-				if !writing && pageAccess(r.prot())&protRead == 0 {
+				if !writing && pageAccess(r.accessProt(a))&protRead == 0 {
 					panic(fault{fmt.Sprintf("kernel read of inaccessible guest memory %#x", a)})
 				}
 			}
@@ -1635,10 +1684,14 @@ func (p *Process) readableAll(addr, n uint64) bool {
 	end := addr + n
 	for at := addr &^ (pageSize - 1); at < end; {
 		r := p.findRegion(at)
-		if r == nil || pageAccess(r.prot())&protRead == 0 {
+		if r == nil || pageAccess(r.accessProt(at))&protRead == 0 {
 			return false
 		}
-		at = r.end
+		if r.kind == reservedRegion {
+			at += pageSize
+		} else {
+			at = r.end
+		}
 	}
 	return true
 }
@@ -1780,6 +1833,26 @@ func (p *Process) setupMMU() error {
 // and its operand register or immediate in bits 0 to 4.
 func amx(instruction uint32) bool { return instruction&^0x3FF == 0x00201000 }
 
+func reservedAddress(addr uint64) bool { return addr >= commPageNest && addr < gpuEnd }
+
+// Match alloc's page truncation. Even an empty fixed entry inside a
+// reservation would split the map and could change the guard's attributes.
+func fixedInReservation(addr, size uint64) bool {
+	start := addr & tbiMask &^ (pageSize - 1)
+	return start < gpuEnd && (start >= commPageNest || size > commPageNest-start)
+}
+
+// XNU vm_map_exec reserves two permanent entries. Neither reservation
+// requires allocating pages, including the GPU's 384 GiB address range.
+func (p *Process) reserveVM() {
+	reserve := func(start, end uint64, name string) {
+		p.addRegion(&region{start: start, end: end, name: name, kind: reservedRegion,
+			deny: protAll, noRead: true, readOnly: true, noRun: true, tag: 31}) // VM_MEMORY_GUARD
+	}
+	reserve(commPageNest, gpuStart, "commpage nesting")
+	reserve(gpuStart, gpuEnd, "GPU Carveout")
+}
+
 func (p *Process) setupCommpage() {
 	for _, base := range []uint64{commPage, commPageRO} {
 		page := hostPage(base, pageSize)
@@ -1834,8 +1907,6 @@ func (p *Process) setupCommpage() {
 		// The kernel can still update the clock and diagnostics via memWrite.
 		p.uc.memMapData(base, pageSize, page, protRead)
 		p.mapped[base/pageSize] = untrackedPage
-		p.addRegion(&region{start: base, end: base + pageSize, name: "commpage",
-			deny: protWrite | protExec, readOnly: true, noRun: true})
 	}
 }
 
@@ -1998,7 +2069,10 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 		// ever may: a program's code is not written, by itself or by the kernel for it, and may
 		// not be made to be (measured: tests/kernel/memory/ownprot.c).
 		at := s.Addr + slide
-		if p.alloc(s.Memsz, allocation{addr: at, fixed: true, kind: fileRegion, data: data[start:end], name: name + ":" + s.Name, deny: denied(uint32(s.Prot))}); s.Maxprot&protAll != protAll {
+		if _, ok := p.alloc(s.Memsz, allocation{addr: at, fixed: true, kind: fileRegion, data: data[start:end], name: name + ":" + s.Name, deny: denied(uint32(s.Prot))}); !ok {
+			stopf("%s: cannot map segment %s at %#x", name, s.Name, at)
+		}
+		if s.Maxprot&protAll != protAll {
 			for _, r := range p.overlaps(at, at+s.Memsz) {
 				r.setMaxProt(uint32(s.Maxprot))
 			}

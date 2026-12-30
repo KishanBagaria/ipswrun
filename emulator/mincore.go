@@ -69,7 +69,7 @@ func (p *Process) pageQuery(at uint64, call string, a []uint64) byte {
 		return 0
 	}
 	r := p.findRegion(at)
-	if r == nil {
+	if r == nil || r.kind == reservedRegion {
 		return mincoreAnonymous
 	}
 	// vm_map_page_range_info_internal consults the underlying object.

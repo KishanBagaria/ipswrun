@@ -3714,6 +3714,9 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		buf := make([]byte, pageSize)
 		for _, vpn := range vpns {
 			va := vpn * pageSize
+			if commPageData(va) {
+				continue // setupCommpage always supplies fresh data on restore
+			}
 			r := p.findRegion(va)
 			if r != nil && r.kind == sharedRegion && r.shared != nil {
 				// Re-mapped directly via memMapHost from sharedMemory on restore.
@@ -6841,6 +6844,44 @@ func (d *snapDecoder) decodeSignal(s snapPendingSignal) pendingSignal {
 	}
 }
 
+// Older snapshots saved only the two commpage data pages. Rebuild the
+// reservations when absent, but never overwrite an old user mapping or
+// accept a hole in a split guard. Check this before creating an engine.
+func (p *Process) restoreVMReservations(pages []snapPageRef) error {
+	for _, ref := range pages {
+		if va := ref.VPN * pageSize; reservedAddress(va) && !commPageData(va) {
+			return fmt.Errorf("snapshot page at %#x in reserved VM space", va)
+		}
+	}
+	next := uint64(commPageNest)
+	for _, r := range p.regions {
+		if r.kind != reservedRegion {
+			if r.start < gpuEnd && r.end > commPageNest {
+				return fmt.Errorf("snapshot mapping at %#x overlaps reserved VM space", r.start)
+			}
+			continue
+		}
+		base, limit := uint64(commPageNest), uint64(gpuStart)
+		if next >= gpuStart {
+			base, limit = gpuStart, gpuEnd
+		}
+		if r.start != next || r.end <= next || r.end > limit || r.end%pageSize != 0 ||
+			r.into != next-base || r.prot() != 0 || r.maxProt() != 0 ||
+			r.shared != nil || r.data != nil || r.file != nil {
+			return fmt.Errorf("invalid snapshot VM reservation at %#x", r.start)
+		}
+		next = r.end
+	}
+	switch next {
+	case commPageNest:
+		p.reserveVM()
+	case gpuEnd:
+	default:
+		return fmt.Errorf("incomplete snapshot VM reservations at %#x", next)
+	}
+	return nil
+}
+
 func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p := d.procs[ps.ID]
 	sysAny, err := decodeAnyGob(ps.SysctlsGob)
@@ -7167,7 +7208,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		p.pending = append(p.pending, d.decodeSignal(sig))
 	}
 
-	// Reconstruct regions (live processes re-add "pagetables" and "commpage" via setupMMU/setupCommpage).
+	// The engine creates fresh page tables and replaces legacy commpage entries.
 	for _, rs := range ps.Regions {
 		if !p.exited && (rs.Name == "pagetables" || rs.Name == "commpage") {
 			continue
@@ -7209,6 +7250,9 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 
 	// Create engine, restore mapped memory & commpage & thread contexts for live processes.
 	if !p.exited {
+		if err := p.restoreVMReservations(ps.Pages); err != nil {
+			return err
+		}
 		uc, err := newEngine(d.m.backend, p)
 		if err != nil {
 			return err

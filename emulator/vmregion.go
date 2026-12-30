@@ -92,7 +92,8 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 	if len(body) < 48 {
 		return migCode(kernInvalidArg)
 	}
-	addr, depth, reqCnt := le.Uint64(body[32:]), le.Uint32(body[40:]), le.Uint32(body[44:])
+	// The requested depth is a maximum. Our entries are all in the top map.
+	addr, reqCnt := le.Uint64(body[32:]), le.Uint32(body[44:])
 	const (
 		shortWords = 12
 		v0Words    = 16
@@ -139,7 +140,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 			}
 		}
 		dirty = resident // even a first read faults a dirty zero-fill page
-	} else {
+	} else if at.kind != reservedRegion {
 		for a := at.start; a < at.end; a += pageSize {
 			if p.isMapped(a) {
 				resident++
@@ -181,6 +182,8 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		}
 	}
 	switch {
+	case at.kind == reservedRegion:
+		shareMode, refCount = smEmpty, 0
 	case named:
 		refCount = p.m.shmReferences(at.shared)
 		shareMode = smPrivate
@@ -266,7 +269,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		}
 		info = full[:outWords*4]
 	}
-	return migData(slices.Concat(le64(at.start, at.end-at.start), le32(depth, outWords), info))
+	return migData(slices.Concat(le64(at.start, at.end-at.start), le32(0, outWords), info))
 }
 
 // vmObject names a backing object within the guest. A split of a region
@@ -301,7 +304,7 @@ func (m *Machine) shmReferences(s *sharedMemory) uint32 {
 func (p *Process) regionTopInfo(at *region) []byte {
 	p.mincorePageWise()
 	const cow, private, empty, shared = 1, 2, 3, 4
-	if at.kind == zeroRegion && !at.touched && !at.purgeable {
+	if at.kind == reservedRegion || at.kind == zeroRegion && !at.touched && !at.purgeable {
 		return le32(0, 0, 0, 0, empty)
 	}
 	id := p.m.vmObject(at)

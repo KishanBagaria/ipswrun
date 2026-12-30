@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 920 sites across 153 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 924 sites across 154 files |
 | Structured `// limit(...)` annotations | 512 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
@@ -83,7 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_sound.go`](emulator/avp_sound.go) | 4 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bpf.go`](emulator/bpf.go) | 9 | stopKind, unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 53 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 55 | unimplemented |
 | [`emulator/cardmcast.go`](emulator/cardmcast.go) | 7 | unimplemented |
 | [`emulator/cardnet.go`](emulator/cardnet.go) | 5 | unimplemented |
 | [`emulator/cardnet6.go`](emulator/cardnet6.go) | 4 | unimplemented |
@@ -105,6 +105,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 11 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 1 | unimplemented |
+| [`emulator/inherit.go`](emulator/inherit.go) | 1 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 6 | unimplemented |
@@ -145,7 +146,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
-| [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
+| [`emulator/mach.go`](emulator/mach.go) | 6 | unimplemented |
 | [`emulator/machine.go`](emulator/machine.go) | 2 | stopKind, unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 3 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
@@ -471,7 +472,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (53)</summary>
+<summary><code>emulator/bsd.go</code> (55)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -482,6 +483,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, with no launchd in the release to read it from |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
+| `Process.mapSharedRegionEntry` | `unimplemented` | shared region mapping over a permanent VM reservation |
+| `Process.memLock` | `unimplemented` | mlock or munlock of a permanent VM reservation |
 | `Process.nicePriority` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
 | `Process.procInfo` | `unimplemented` | proc_info call %d, flavor %d |
@@ -801,6 +804,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.icmpStops` | `unimplemented` | <what><of> |
+
+</details>
+
+<details>
+<summary><code>emulator/inherit.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysMinherit` | `unimplemented` | minherit of a permanent VM reservation |
 
 </details>
 
@@ -1401,7 +1413,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/mach.go</code> (5)</summary>
+<summary><code>emulator/mach.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1410,6 +1422,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.send` | `unimplemented` | Mach request %d to the kernel (a port of kind %T) |
 | `machTaskNameForPid` | `unimplemented` | task_name_for_pid of launchd, by root |
 | `migTaskInfo` | `unimplemented` | task_info flavor %d |
+| `migVMRemap` | `unimplemented` | mach_vm_remap from a permanent VM reservation |
 
 </details>
 

@@ -188,7 +188,7 @@ func (p *Process) share(addr, size uint64) *span {
 	maxProt := uint32(protAll)
 	for at := start; at < start+size; {
 		r := p.findRegion(at)
-		if r == nil || r.kind == cacheRegion || r.kind == sharedRegion {
+		if r == nil || r.kind == reservedRegion || r.kind == cacheRegion || r.kind == sharedRegion {
 			return nil
 		}
 		maxProt &= r.maxProt()

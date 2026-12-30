@@ -30,6 +30,10 @@ func sysMinherit(p *Process, a []uint64) int64 {
 	if a[1] == 0 || end <= start {
 		return 0
 	}
+	if start < gpuEnd && end > commPageNest {
+		p.unimplemented("minherit of a permanent VM reservation", a)
+		return -eNOSYS
+	}
 	p.split(start)
 	p.split(end)
 	for _, r := range p.overlaps(start, end) {

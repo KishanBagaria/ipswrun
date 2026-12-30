@@ -507,6 +507,9 @@ func sysMmap(p *Process, a []uint64) int64 {
 	if fixed && (addr&tbiMask < exeBase || addr&tbiMask+length < addr&tbiMask || addr&tbiMask+length > vaLimit) {
 		return -eNOMEM
 	}
+	if fixed && fixedInReservation(addr, length) {
+		return -eACCES
+	}
 	if flags&0x1000 != 0 { // MAP_ANON
 		var canEmpty bool
 		var tagged uint8
@@ -688,9 +691,17 @@ func sysSharedRegionCheck(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// sysSharedRegionMap is dyld mapping the cache into the (empty) shared region. Pages stay lazy;
+// mapSharedRegionEntry maps the cache into the (empty) shared region. Pages stay lazy;
 // the kernel's page-in rebasing happens when a page is first touched.
-func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, most uint32) {
+func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, most uint32) int64 {
+	// This path installs entries directly, bypassing alloc.
+	if size > vaLimit || addr > vaLimit-align(size, pageSize) {
+		return -eINVAL
+	}
+	if addr < gpuEnd && (addr >= commPageNest || addr+align(size, pageSize) > commPageNest) {
+		p.unimplemented("shared region mapping over a permanent VM reservation", []uint64{addr, size})
+		return -eNOSYS
+	}
 	var backing bool
 	var address uint64
 	if cf, ok := f.(*cacheFile); ok {
@@ -717,7 +728,7 @@ func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, m
 			}
 		}
 		p.addRegion(r)
-		return
+		return 0
 	}
 	slide := addr - address
 	if p.slideSet && p.slide != slide {
@@ -730,6 +741,7 @@ func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, m
 	r := &region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)}
 	r.setMaxProt(most)
 	p.addRegion(r)
+	return 0
 }
 
 // sysSharedRegionMapLegacy is shared_region_map_and_slide_np(fd, count, mappings, slide, slide_start, slide_size),
@@ -746,7 +758,9 @@ func sysSharedRegionMapLegacy(p *Process, a []uint64) int64 {
 	for i := uint64(0); i < nmappings; i++ {
 		e := p.read(mappings+i*32, 32)
 		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[24:]), le.Uint32(e[28:])
-		p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most)
+		if errno := p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most); errno != 0 {
+			return errno
+		}
 	}
 	return 0
 }
@@ -770,7 +784,9 @@ func sysSharedRegionMap(p *Process, a []uint64) int64 {
 		if i < uint64(len(fds)) {
 			f = p.fds[fds[i]]
 		}
-		p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most)
+		if errno := p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most); errno != 0 {
+			return errno
+		}
 	}
 	return 0
 }
@@ -1064,6 +1080,10 @@ func (p *Process) memLock(addr, size uint64, lock bool) int64 {
 	// first wire. Validate the whole request before changing counts.
 	if p.forbidden(start, end, 0) != 0 {
 		return -eNOMEM
+	}
+	if start < gpuEnd && end > commPageNest {
+		p.unimplemented("mlock or munlock of a permanent VM reservation", []uint64{addr, size})
+		return -eNOSYS
 	}
 	if lock {
 		used := p.wiredBytes()

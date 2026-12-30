@@ -1429,6 +1429,19 @@ func sysFork(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// Keep the child's own nested pages, but copy the parent's guard boundaries
+// and offsets. A split in either task must not change the other's map.
+func (child *Process) inheritVMReservations(parent *Process) {
+	child.regions = slices.DeleteFunc(child.regions, func(r *region) bool { return r.kind == reservedRegion })
+	for _, r := range parent.regions {
+		if r.kind == reservedRegion {
+			guard := *r
+			guard.userWires = 0
+			child.addRegion(&guard)
+		}
+	}
+}
+
 // fork makes the copy. It is made between two stretches of emulation, with the thread that
 // called still on the parent's engine, where its registers are read from.
 func (p *Process) fork() *Process {
@@ -1468,7 +1481,8 @@ func (p *Process) fork() *Process {
 	// Its memory: what a new process has that is the kernel's (the commpage, the tables that
 	// say where memory is) stays, and the rest is the parent's, a copy of what the parent has
 	// touched and, of what it has not, the same to be read on first touch.
-	kernels := func(r *region) bool { return r.name == "commpage" || r.name == "pagetables" }
+	kernels := func(r *region) bool { return r.kind == reservedRegion || r.name == "pagetables" }
+	child.inheritVMReservations(p)
 	for _, r := range slices.Clone(child.regions) {
 		if !kernels(r) {
 			child.unmap(r.start, r.end)

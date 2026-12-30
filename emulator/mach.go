@@ -105,10 +105,20 @@ func (p *Process) vmMap(addr, size, mask, flags uint64, what allocation) (uint64
 	return p.alloc(size, what)
 }
 
+// VM_FLAGS_OVERWRITE cannot replace a permanent entry. Without
+// overwrite a fixed allocation simply finds the address occupied.
+func vmMapError(addr, size, flags uint64) uint32 {
+	if flags&0x4001 == 0x4000 && fixedInReservation(addr, size) {
+		return kernProtFailure
+	}
+	return kernNoSpace
+}
+
 func (p *Process) vmAllocate(addrp, size, mask, flags uint64, prot uint32, name string) int64 {
-	start, ok := p.vmMap(p.u64(addrp), size, mask, flags, allocation{name: name, deny: denied(prot)})
+	addr := p.u64(addrp)
+	start, ok := p.vmMap(addr, size, mask, flags, allocation{name: name, deny: denied(prot)})
 	if !ok {
-		return kernNoSpace
+		return int64(vmMapError(addr, size, flags))
 	}
 	if r := p.findRegion(start); r != nil { // of vm_allocate and of mach_vm_map of nothing alike, as measured (macOS 27.2)
 		r.purgeable = flags&2 != 0
@@ -1270,8 +1280,12 @@ func (p *Process) may(start, size uint64, prot uint32) bool {
 		return false
 	}
 	for _, r := range p.overlaps(start, end) { // in the order they are in
-		if r.start > start || r.prot()&prot == 0 {
+		if r.start > start || r.accessProt(start)&prot == 0 {
 			return false
+		}
+		if r.kind == reservedRegion {
+			// A data page is surrounded by inaccessible guards.
+			return end <= start&^(pageSize-1)+pageSize
 		}
 		start = r.end
 	}
@@ -1445,7 +1459,7 @@ func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 	start, ok := p.vmMap(addr, size, mask, flags, what)
 	if !ok {
 		asker.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d): no room", addr, size, flags, curProt, maxProt)
-		return migCode(kernNoSpace)
+		return migCode(vmMapError(addr, size, flags))
 	}
 	if mapped := p.findRegion(start); mapped != nil {
 		mapped.setMaxProt(maxProt)
@@ -1504,9 +1518,18 @@ func migVMRemap(p *Process, body []byte) migReply {
 			p.note("  mach_vm_remap: %#x is not memory the process has", at)
 			return migCode(kernInvalidArg)
 		}
+		if sr.kind == reservedRegion {
+			p.unimplemented("mach_vm_remap from a permanent VM reservation", []uint64{source, size})
+			return migCode(kernInvalidArg)
+		}
 		curProt &= sr.prot()
 		maxProt &= sr.maxProt()
 		at = sr.end
+	}
+	// Sharing the source can replace its backing. Reject a permanent
+	// destination before making any changes to the source.
+	if flags&1 == 0 && fixedInReservation(addr, length) {
+		return migCode(vmMapError(addr, length, flags))
 	}
 	what := allocation{name: "vm_remap:" + r.name, deny: denied(curProt)}
 	var pieces []remapPiece // of memory that is shared, a piece of each mapping it spans
@@ -1530,7 +1553,7 @@ func migVMRemap(p *Process, body []byte) migReply {
 	}
 	start, ok := p.vmMap(addr, length, mask, flags, what)
 	if !ok {
-		return migCode(kernNoSpace)
+		return migCode(vmMapError(addr, length, flags))
 	}
 	// Memory of more than one mapping, one shared and the next not (as AttributeGraph grows a
 	// table it has remapped into the start of a larger one): each piece is the memory it was,
