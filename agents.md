@@ -13,6 +13,7 @@ ipswrun runs Apple's own userland and kernel-extension code from macOS and iOS r
 
 ## Workflow
 
+- **Never run native commpage or reserved-memory probes**, directly or through scripts. They have caused host kernel panics. Use existing measurements and isolated emulator unit tests for these ranges. This takes precedence over the measurement guidance below.
 - Verify against real restore images, and record expected outputs from real runs.
 - Read the kernel's own source (Apple's xnu, github.com/apple-oss-distributions/xnu) for which cases a call has before probing it, and then measure each on a real kernel: the source is a release behind and has none of the extensions, so it says where to look and a measurement says what is so. Say in `limits.md` when something is from the source and was not measured.
 - Update `limits.md` when a limit is found, fixed or ruled out, and regenerate `limits-inventory.md` with `go run ./cmd/limitsgen -write` (use `// limit(<kind>): <note>` comments for silent divergences and unmeasured assumptions rather than duplicating stop sites in `limits.md`).
