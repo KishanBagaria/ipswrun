@@ -387,9 +387,6 @@ func (mf *mappedFile) storePages(first, last uint64) {
 // mapFile maps a window on a mapped file's memory, which may reach past the memory there is:
 // those pages are never the file's, and fault.
 func (p *Process) mapFile(mf *mappedFile, addr, length, off uint64, fixed bool, deny uint32) int64 {
-	if off%pageSize != 0 || length == 0 { // as measured
-		return -eINVAL
-	}
 	start, ok := p.alloc(length, allocation{addr: addr, fixed: fixed, kind: sharedRegion, shared: mf.shared, off: off, name: "mapped file", deny: deny})
 	if !ok {
 		return -eNOMEM

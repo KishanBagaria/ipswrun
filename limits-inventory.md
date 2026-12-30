@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 924 sites across 154 files |
-| Structured `// limit(...)` annotations | 512 |
+| Structured `// limit(...)` annotations | 513 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -483,7 +483,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, with no launchd in the release to read it from |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
-| `Process.mapSharedRegionEntry` | `unimplemented` | shared region mapping over a permanent VM reservation |
+| `Process.mapSharedRegion` | `unimplemented` | shared region mapping over a permanent VM reservation |
 | `Process.memLock` | `unimplemented` | mlock or munlock of a permanent VM reservation |
 | `Process.nicePriority` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
@@ -2651,6 +2651,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/avp_sound.go`](emulator/avp_sound.go) | a buffer larger than the stream's period, one with no room for its status, and a request with none for its answer stop the run: what Virtualization's sound device does with one was not measured |
 | `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | a bpf node's inode and times are not measured; it has those of any device node here |
 | `unmeasured` | [`emulator/bpf.go`](emulator/bpf.go) | the driver is not told of promiscuous mode (SIOCSIFFLAGS), nor the routing sockets |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | For a fixed mapping into a permanent reservation, descriptor and offset errors take precedence. Empty fixed entries inside a guard are also refused. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a path whose letters differ in case from the file's own name, on a volume that does not mind case, is taken as written as its own name |

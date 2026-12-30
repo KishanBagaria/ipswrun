@@ -378,6 +378,9 @@ func (p *Process) mapShared(s *sharedMemory, addr, length, off uint64, fixed boo
 	if !s.window(off, length) {
 		return -eINVAL
 	}
+	if fixed && fixedInReservation(addr, length) {
+		return -eACCES
+	}
 	start, ok := p.alloc(length, allocation{addr: addr, fixed: fixed, kind: sharedRegion, shared: s, off: off, name: "shared memory", deny: deny})
 	if !ok {
 		return -eNOMEM

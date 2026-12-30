@@ -507,9 +507,8 @@ func sysMmap(p *Process, a []uint64) int64 {
 	if fixed && (addr&tbiMask < exeBase || addr&tbiMask+length < addr&tbiMask || addr&tbiMask+length > vaLimit) {
 		return -eNOMEM
 	}
-	if fixed && fixedInReservation(addr, length) {
-		return -eACCES
-	}
+	// limit(unmeasured): For a fixed mapping into a permanent reservation, descriptor and offset errors take precedence. Empty fixed entries inside a guard are also refused.
+	reserved := fixed && fixedInReservation(addr, length)
 	if flags&0x1000 != 0 { // MAP_ANON
 		var canEmpty bool
 		var tagged uint8
@@ -529,6 +528,9 @@ func sysMmap(p *Process, a []uint64) int64 {
 			// taskkeeps.go), shared or not and whatever may be done with it, as measured
 			// (macOS 27.2).
 			canEmpty, tagged = how&purgeable != 0, uint8(how>>24)
+		}
+		if reserved {
+			return -eACCES
 		}
 		var start int64
 		if flags&mapShared != 0 && length > 0 {
@@ -580,14 +582,18 @@ func sysMmap(p *Process, a []uint64) int64 {
 		return -eACCES
 	case (isCache || fdKindOf(f) == dataFD) && flags&mapShared != 0 && deny&2 == 0:
 		return -eACCES
-	}
-	if isSem || isShm && flags&mapShared == 0 { // a semaphore, and shared memory mapped for oneself: as measured
+	case isSem || isShm && flags&mapShared == 0: // a semaphore, and shared memory mapped for oneself: as measured
 		return -eINVAL
+	case isShm && sf.flags&3 == 0 && deny&2 == 0: // opened to read only and mapped to write: as measured
+		return -ePERM
+	case isHost && flags&mapShared != 0 && hf.accessMode() == 0 && deny&2 == 0:
+		return -eACCES
+	case isHost && flags&mapShared != 0 && (off%pageSize != 0 || length == 0):
+		return -eINVAL
+	case reserved && !isShm: // mapShared checks the shared memory window first.
+		return -eACCES
 	}
 	if isShm && flags&mapShared != 0 {
-		if sf.flags&3 == 0 && deny&2 == 0 { // opened to read only and mapped to write: as measured
-			return -ePERM
-		}
 		// kern_mman adds read for write or execute, then pshm_mmap
 		// caps the protection at VM_PROT_DEFAULT (shmstate.c).
 		prot := uint32(a[2]) & protAll
@@ -608,9 +614,6 @@ func sysMmap(p *Process, a []uint64) int64 {
 		// A file mapped to be shared (see mappedfiles.go). One opened to read only is not
 		// mapped to be written (EACCES), and is never made writable after: as measured.
 		readOnly := hf.accessMode() == 0
-		if readOnly && deny&2 == 0 {
-			return -eACCES
-		}
 		mf, errno := p.mappedFor(hf)
 		if errno != 0 {
 			return errno
@@ -691,17 +694,32 @@ func sysSharedRegionCheck(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// mapSharedRegionEntry maps the cache into the (empty) shared region. Pages stay lazy;
-// the kernel's page-in rebasing happens when a page is first touched.
-func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, most uint32) int64 {
-	// This path installs entries directly, bypassing alloc.
-	if size > vaLimit || addr > vaLimit-align(size, pageSize) {
-		return -eINVAL
+type sharedRegionEntry struct {
+	f                   fd
+	addr, size, fileOff uint64
+	prot, most          uint32
+}
+
+// Both shared-region calls install entries directly, bypassing alloc.
+// Validate the entire list before replacing a mapping or setting the slide.
+func (p *Process) mapSharedRegion(entries []sharedRegionEntry) int64 {
+	for _, e := range entries {
+		if e.size > vaLimit || e.addr > vaLimit-align(e.size, pageSize) {
+			return -eINVAL
+		}
+		if e.addr < gpuEnd && (e.addr >= commPageNest || e.addr+align(e.size, pageSize) > commPageNest) {
+			p.unimplemented("shared region mapping over a permanent VM reservation", []uint64{e.addr, e.size})
+			return -eNOSYS
+		}
 	}
-	if addr < gpuEnd && (addr >= commPageNest || addr+align(size, pageSize) > commPageNest) {
-		p.unimplemented("shared region mapping over a permanent VM reservation", []uint64{addr, size})
-		return -eNOSYS
+	for _, e := range entries {
+		p.mapSharedRegionEntry(e.f, e.addr, e.size, e.fileOff, e.prot, e.most)
 	}
+	return 0
+}
+
+// Pages stay lazy. The kernel's page-in rebasing happens on first touch.
+func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, most uint32) {
 	var backing bool
 	var address uint64
 	if cf, ok := f.(*cacheFile); ok {
@@ -728,7 +746,7 @@ func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, m
 			}
 		}
 		p.addRegion(r)
-		return 0
+		return
 	}
 	slide := addr - address
 	if p.slideSet && p.slide != slide {
@@ -741,7 +759,6 @@ func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, m
 	r := &region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)}
 	r.setMaxProt(most)
 	p.addRegion(r)
-	return 0
 }
 
 // sysSharedRegionMapLegacy is shared_region_map_and_slide_np(fd, count, mappings, slide, slide_start, slide_size),
@@ -755,14 +772,15 @@ func sysSharedRegionMapLegacy(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	for i := uint64(0); i < nmappings; i++ {
+	entries := make([]sharedRegionEntry, nmappings)
+	for i := range nmappings {
 		e := p.read(mappings+i*32, 32)
-		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[24:]), le.Uint32(e[28:])
-		if errno := p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most); errno != 0 {
-			return errno
+		entries[i] = sharedRegionEntry{
+			f: f, addr: le.Uint64(e), size: le.Uint64(e[8:]), fileOff: le.Uint64(e[16:]),
+			most: le.Uint32(e[24:]), prot: le.Uint32(e[28:]),
 		}
 	}
-	return 0
+	return p.mapSharedRegion(entries)
 }
 
 func sysSharedRegionMap(p *Process, a []uint64) int64 {
@@ -777,18 +795,18 @@ func sysSharedRegionMap(p *Process, a []uint64) int64 {
 			fds = append(fds, uint64(le.Uint32(e)))
 		}
 	}
-	for i := uint64(0); i < nmappings; i++ {
+	entries := make([]sharedRegionEntry, nmappings)
+	for i := range nmappings {
 		e := p.read(mappings+i*48, 48)
-		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[40:]), le.Uint32(e[44:])
-		var f fd
-		if i < uint64(len(fds)) {
-			f = p.fds[fds[i]]
+		entries[i] = sharedRegionEntry{
+			addr: le.Uint64(e), size: le.Uint64(e[8:]), fileOff: le.Uint64(e[16:]),
+			most: le.Uint32(e[40:]), prot: le.Uint32(e[44:]),
 		}
-		if errno := p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most); errno != 0 {
-			return errno
+		if i < uint64(len(fds)) {
+			entries[i].f = p.fds[fds[i]]
 		}
 	}
-	return 0
+	return p.mapSharedRegion(entries)
 }
 
 // ---- process ----

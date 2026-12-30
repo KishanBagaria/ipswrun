@@ -180,7 +180,7 @@ func TestVMReservationUnsupported(t *testing.T) {
 	p := reservationMap()
 	p.uc, p.survey = reservationCaller{}, true
 	src := uint64(gpuStart + pageSize)
-	if p.mapSharedRegionEntry(nil, src, pageSize, 0, protRead, protRead) != -eNOSYS ||
+	if p.mapSharedRegion([]sharedRegionEntry{{addr: src, size: pageSize}}) != -eNOSYS ||
 		sysMinherit(p, []uint64{src, pageSize, inheritShare}) != -eNOSYS ||
 		p.memLock(src, pageSize, true) != -eNOSYS {
 		t.Fatal("survey accepted an unsupported operation")
@@ -195,5 +195,58 @@ func TestVMReservationUnsupported(t *testing.T) {
 	}
 	if len(p.missing) != 4 || len(p.regions) != 2 || len(p.mapped) != 2 {
 		t.Fatal("survey lost an unsupported call or modified the map")
+	}
+}
+
+func TestVMReservationBatch(t *testing.T) {
+	p := reservationMap()
+	p.uc, p.survey = reservationCaller{}, true
+	original := p.addRegion(&region{start: exeBase, end: exeBase + pageSize})
+	first := sharedRegionEntry{addr: exeBase, size: pageSize}
+	for _, tc := range []struct {
+		addr uint64
+		want int64
+	}{
+		{gpuStart, -eNOSYS},
+		{commPageNest - 1, -eNOSYS},
+		{vaLimit, -eINVAL},
+	} {
+		second := sharedRegionEntry{addr: tc.addr, size: pageSize}
+		if got := p.mapSharedRegion([]sharedRegionEntry{first, second}); got != tc.want {
+			t.Errorf("batch ending at %#x returned %d, want %d", tc.addr, got, tc.want)
+		}
+		if p.findRegion(exeBase) != original || p.slideSet || p.slide != 0 || len(p.regions) != 3 {
+			t.Fatal("rejected batch partially installed its first entry")
+		}
+	}
+	second := sharedRegionEntry{addr: exeBase + pageSize, size: pageSize}
+	if got := p.mapSharedRegion([]sharedRegionEntry{first, second}); got != 0 ||
+		p.findRegion(exeBase) == original || p.findRegion(second.addr) == nil {
+		t.Fatal("valid batch did not install both entries")
+	}
+}
+
+func TestVMReservationMmapErrors(t *testing.T) {
+	p := reservationMap()
+	const fixed, anon = 0x10, 0x1000
+	for _, tc := range []struct {
+		flags, fd uint64
+		want      int64
+	}{
+		{fixed | anon, 99, -eINVAL},
+		{fixed, 99, -eBADF},
+		{fixed | anon, ^uint64(0), -eACCES},
+	} {
+		if got := sysMmap(p, []uint64{gpuStart, pageSize, protRead, tc.flags, tc.fd, 0}); got != tc.want {
+			t.Errorf("flags %#x descriptor %#x returned %d, want %d", tc.flags, tc.fd, got, tc.want)
+		}
+	}
+	s := &sharedMemory{data: make([]byte, pageSize)}
+	if p.mapShared(s, gpuStart, pageSize, 1, true, 0) != -eINVAL ||
+		p.mapShared(s, gpuStart, pageSize, 0, true, 0) != -eACCES {
+		t.Fatal("shared memory must validate the window before the destination")
+	}
+	if len(p.regions) != 2 || p.findRegion(gpuStart).kind != reservedRegion {
+		t.Fatal("failed allocation changed the map")
 	}
 }
