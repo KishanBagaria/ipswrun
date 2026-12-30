@@ -1,0 +1,7 @@
+{
+  "build": "26C91",
+  "cache_uuid": "B24F50E5-A150-3AF6-84DF-D76C8AE3BE44",
+  "exit_code": 0,
+  "output": "type public.png, 1 picture(s), status 0\nproperties: 3 by 2, depth 8, alpha yes\npicture: 3 by 2, 32 bits a pixel\npixels: first 0 0 200 255, last 160 120 200 255\n",
+  "version": "27.3.1"
+}

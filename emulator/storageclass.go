@@ -232,21 +232,39 @@ func (c *classMap) text(at int) ([]byte, bool) {
 // each be it, and are not the same, are an error. Of a kernel whose sandbox extension names no
 // such operation among its own (macOS 11 and 12) one byte is kept, and it has no map.
 func kernelClassMap(kc []byte, names *filterNames) ([]byte, error) {
+	return kernelOwnProfile(kc, names, classOperation, nil)
+}
+
+// kernelOwnProfile is what is kept of the kernel's own profile, which is the one whose map of
+// storage classes leads to named classes, for one of its operations: the number of the
+// operation, in two bytes, and the profile as far as reach says the operation's tests go (as
+// far as the map of storage classes, if it says nothing). One byte is kept of a kernel whose
+// sandbox extension names no such operation, or none for the map the profile is found by.
+func kernelOwnProfile(kc []byte, names *filterNames, name string, reach func(profile []byte, operation int) (int, bool)) ([]byte, error) {
 	from, to := sandboxExtensionRange(kc)
 	ext := kc[from:to]
-	operation, ok := operationNumber(ext, classOperation)
+	class, ok := operationNumber(ext, classOperation)
 	if !ok {
 		return []byte{0}, nil // a kernel whose sandbox has no such operation
 	}
+	operation, ok := operationNumber(ext, name)
+	if !ok {
+		return []byte{0}, nil
+	}
 	var found []byte
 	for q := 0; q+16 < len(ext); q += 2 {
-		if le.Uint16(ext[q:]) != 0 || int(ext[q+4]) <= operation {
+		if le.Uint16(ext[q:]) != 0 || int(ext[q+4]) <= class {
 			continue
 		}
-		if _, end, ok := readClassMap(ext[q:], operation, names); ok {
+		if _, end, ok := readClassMap(ext[q:], class, names); ok {
+			if reach != nil {
+				if end, ok = reach(ext[q:], operation); !ok {
+					continue
+				}
+			}
 			one := ext[q : q+end]
 			if found != nil && !bytes.Equal(found, one) {
-				return nil, errors.New("the kernelcache has two profiles that could each be its map of storage classes")
+				return nil, errors.New("the kernelcache has two profiles that could each be the kernel's own, which differ in " + name)
 			}
 			found = one
 		}
@@ -259,17 +277,27 @@ func kernelClassMap(kc []byte, names *filterNames) ([]byte, error) {
 
 // openClassMap reads what kernelClassMap kept: nil of a kernel that has no map.
 func openClassMap(kept []byte, names *filterNames) (*classMap, error) {
-	if len(kept) == 1 {
-		return nil, nil
+	profile, operation, err := keptProfile(kept)
+	if err != nil || profile == nil {
+		return nil, err
 	}
-	if len(kept) < 2 {
-		return nil, errNoClassMap
-	}
-	c, _, ok := readClassMap(kept[2:], int(le.Uint16(kept)), names)
+	c, _, ok := readClassMap(profile, operation, names)
 	if !ok {
 		return nil, errNoClassMap
 	}
 	return c, nil
+}
+
+// keptProfile reads what kernelOwnProfile kept: the profile and the operation's number, or no
+// profile of a kernel that has none for it.
+func keptProfile(kept []byte) (profile []byte, operation int, err error) {
+	switch len(kept) {
+	case 0:
+		return nil, 0, errNoClassMap
+	case 1:
+		return nil, 0, nil
+	}
+	return kept[2:], int(le.Uint16(kept)), nil
 }
 
 // classAsk is what the chain asks that is not of the path alone.

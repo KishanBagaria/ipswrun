@@ -687,3 +687,7 @@ nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios
 udpdelegate	tests/kernel/sockets	macos
 kqorder	tests/kernel/io	macos,ios
+# imagesource reads a picture with ImageIO, which on macOS 27.3 asks the sandbox first (asr-parser-enter).
+imagesource	tests/kernel/system	macos
+# sandboxasr asks the sandbox what ASRKit does for it.
+sandboxasr	tests/kernel/system	macos

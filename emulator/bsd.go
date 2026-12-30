@@ -2912,8 +2912,8 @@ func (p *Process) quarantineSelf(a []uint64) int64 {
 }
 
 // sandboxOperations are names the sandbox was measured to have an operation for, on macOS
-// 27.2.1 (the opendirectory- names on 27.3), and sandboxNotOperations names it was measured to
-// have none for.
+// 27.2.1 (the opendirectory- names on 27.3, asr-parser-enter on 27.3.1), and sandboxNotOperations
+// names it was measured to have none for.
 var (
 	sandboxOperations = []string{"file-read-data", "mach-lookup", "network-outbound", "system-socket",
 		"process-fork", "process-exec*", "process-info*", "process-info-pidinfo", "signal", "sysctl-read", "sysctl-write",
@@ -2924,7 +2924,7 @@ var (
 		"mach*", "mach-task*", "mach-task-name", "mach-task-read", "mach-task-inspect", "mach-task-special-port-get",
 		"mach-task-special-port-set", "mach-task-exception-port-set", "process-info-dirtycontrol", "process-info-setcontrol",
 		"process-info-rusage", "process-info-listpids", "process-info-codesignature", "device-microphone",
-		"opendirectory-user-modify"}
+		"opendirectory-user-modify", "asr-parser-enter"}
 	sandboxNotOperations = []string{"no-such-operation", "opendirectory-user-read", "opendirectory-group-modify", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
 )
 
@@ -2934,6 +2934,14 @@ var (
 const (
 	sandboxCanonical = 2
 	sandboxNoFollow  = 8
+)
+
+// A check's flags also say that the process asked of is named with its version
+// (sandboxCheckVersion, as the library asks with an audit token), and its result that there
+// is no such process (sandboxNoSuchProcess).
+const (
+	sandboxCheckVersion  = 0x40000000
+	sandboxNoSuchProcess = 3
 )
 
 // canonicalPath is whether path is written as the file's own name: from the root, with no
@@ -2975,7 +2983,8 @@ func (p *Process) canonicalPath(path string, follow bool) bool {
 // operation is named with a null argument or is none. The numbers are the kernel's, which the
 // release's libsystem_sandbox gives each public filter type: the same for these on macOS 11.0.1,
 // 12.6 and 27.2.1 as probed, where some others differ (public types 11, 16 and 17 between 11.0.1
-// and 27.2.1), so a number is what that kernel's Sandbox says it is. Filter types not measured stop.
+// and 27.2.1), so a number is what that kernel's Sandbox says it is. A parser (type 0xf3) is
+// sandboxParserCheck's. Filter types not measured stop.
 func (p *Process) sandboxCheck(a []uint64) int64 {
 	w := p.read(a[2], 48)
 	pid, op, kind, arg, flags := le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:])
@@ -3004,7 +3013,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 	// that has ended and of -1, with every filter type tried and with an operation there is
 	// not (tests/kernel/system/sbright.c). Not measured so: one named with its version too.
 	if flags&0xc0000000 == 0 && pid != 0 && pid != launchdPID && (pid>>32 != 0 || p.m.process(uint32(pid)) == nil) {
-		p.write(le.Uint64(w), le64(3))
+		p.write(le.Uint64(w), le64(sandboxNoSuchProcess))
 		return 0
 	}
 	// An operation's name has room for 52 bytes, and a longer one is too long a name whatever
@@ -3018,6 +3027,9 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		if name = p.cstr(op); len(name) > 52 && flags&0x80000000 == 0 { // not measured by reference
 			return -eNAMETOOLONG
 		}
+	}
+	if kind == sandboxParserFilter {
+		return p.sandboxParserCheck(w, name, a)
 	}
 	forbidden := op != 0 && strings.HasPrefix(name, "forbidden-")
 	result := uint64(0)
@@ -3109,6 +3121,12 @@ func (p *Process) sandboxArgument(kind, arg uint64) string {
 	case 1, 5, 6, 0x13, 0x1b, 0x1c, 0x22, 0x32:
 		if arg != 0 && p.isMapped(arg) {
 			return strconv.Quote(p.cstr(arg))
+		}
+	case sandboxParserFilter: // a domain and a name
+		if arg != 0 && p.isMapped(arg) && p.isMapped(arg+15) {
+			if name := p.u64(arg + 8); name != 0 && p.isMapped(name) {
+				return fmt.Sprintf("domain %d, %q", uint32(p.u64(arg)), p.written(name))
+			}
 		}
 	}
 	return fmt.Sprintf("%#x", arg)

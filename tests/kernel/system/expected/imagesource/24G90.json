@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "type public.png, 1 picture(s), status 0\nproperties: 3 by 2, depth 8, alpha yes\npicture: 3 by 2, 32 bits a pixel\npixels: first 0 0 200 255, last 160 120 200 255\n",
+  "version": "15.6.1"
+}

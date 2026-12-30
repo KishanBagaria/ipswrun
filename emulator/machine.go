@@ -129,6 +129,9 @@ type Machine struct {
 	classMap             *classMap // the kernel's map of storage classes, once read (see storageclass.go)
 	classMapErr          error
 	classMapRead         bool
+	parserRules          *classMap // the kernel's rules for entering a parser, once read (see sandboxparser.go); read again after a snapshot
+	parserRulesErr       error
+	parserRulesRead      bool
 	classNumbers         map[string]int         // the number each storage class was given when it was first met
 	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)

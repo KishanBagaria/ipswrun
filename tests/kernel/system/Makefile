@@ -7,6 +7,7 @@ include $(ROOT)/tests/guests.mk
 $(BIN)/appservice $(BIN)/appdefault: appservice.h
 
 $(BIN)/fontdiscovery: LIBS = -framework CoreText
+$(BIN)/imagesource: LIBS = -framework ImageIO -framework CoreGraphics -framework CoreFoundation
 $(BIN)/dasession: LIBS = -framework DiskArbitration -framework CoreFoundation
 $(BIN)/dynamicstore: LIBS = -framework SystemConfiguration -framework CoreFoundation
 $(BIN)/reuseshared: LIBS = -framework IOSurface -framework CoreFoundation

@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "type public.png, 1 picture(s), status 0\nproperties: 3 by 2, depth 8, alpha yes\npicture: 3 by 2, 32 bits a pixel\npixels: first 0 0 200 255, last 160 120 200 255\n",
+  "version": "12.0.1"
+}

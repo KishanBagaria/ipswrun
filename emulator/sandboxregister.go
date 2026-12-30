@@ -86,47 +86,63 @@ func (p *Process) machRegister(service string) (bool, error) {
 // for reporting. The service string is case sensitive. A local-name rule
 // cannot match a global registration, even with the same name.
 func (c *classMap) registerGlobal(service string) (bool, error) {
+	return c.allowed("mach-register", func(kind string, what int) (bool, error) {
+		switch kind {
+		case "global-name":
+			return c.nameHolds(what, service)
+		case "local-name":
+			return false, nil
+		}
+		return false, errUnsupportedFilter
+	})
+}
+
+var errUnsupportedFilter = errors.New("unsupported filter")
+
+// allowed is whether an operation's rules (what names them, for an error) allow: its tests are
+// walked from the first to an end, holds saying of each whether its filter, by the release's
+// name for it, holds of the test's argument, or errUnsupportedFilter. An end, a step or a
+// branch that is not known is an error, and so are rules that do not end.
+func (c *classMap) allowed(what string, holds func(kind string, argument int) (bool, error)) (bool, error) {
 	i := c.entry
-	for steps := 0; steps < c.count; steps++ {
+	for steps := 0; steps <= c.count; steps++ {
 		if i < 0 || i >= c.count {
-			return false, errors.New("invalid mach-register branch")
+			return false, fmt.Errorf("invalid %s branch", what)
 		}
 		at := c.nodes + i*nodeBytes
 		n := c.b[at : at+nodeBytes]
 		switch n[0] {
 		case 1:
 			if n[1]&^5 != 0 || le.Uint16(n[2:]) != 0 {
-				return false, fmt.Errorf("unsupported mach-register terminal %x", n)
+				return false, fmt.Errorf("unsupported %s terminal %x", what, n)
 			}
 			return n[1]&1 == 0, nil
 		case 0:
 		default:
-			return false, fmt.Errorf("unsupported mach-register node %x", n)
+			return false, fmt.Errorf("unsupported %s node %x", what, n)
 		}
 		kind, _ := c.filter(n[1])
-		what := int(le.Uint16(n[2:]))
-		var match bool
-		switch kind {
-		case "global-name":
-			pattern, ok := c.text(what)
-			if !ok || len(pattern) == 0 {
-				return false, errors.New("invalid global-name pattern")
-			}
-			var err error
-			// A service name has no path variables.
-			match, err = (&classMap{}).pattern(pattern, []byte(service), classAsk{})
-			if err != nil {
-				return false, err
-			}
-		case "local-name":
-		default:
-			return false, fmt.Errorf("unsupported mach-register filter %q (%d), argument %d", kind, n[1], what)
+		argument := int(le.Uint16(n[2:]))
+		match, err := holds(kind, argument)
+		if errors.Is(err, errUnsupportedFilter) {
+			return false, fmt.Errorf("unsupported %s filter %q (%d), argument %d", what, kind, n[1], argument)
 		}
-		if match {
+		if err != nil {
+			return false, err
+		}
+		if i = int(le.Uint16(n[6:])); match {
 			i = int(le.Uint16(n[4:]))
-		} else {
-			i = int(le.Uint16(n[6:]))
 		}
 	}
-	return false, errors.New("cyclic mach-register rules")
+	return false, fmt.Errorf("cyclic %s rules", what)
+}
+
+// nameHolds is whether the pattern at a place among the strings holds of a name, which is no
+// path and has none of a path's variables.
+func (c *classMap) nameHolds(at int, name string) (bool, error) {
+	pattern, ok := c.text(at)
+	if !ok || len(pattern) == 0 {
+		return false, errors.New("invalid name pattern")
+	}
+	return (&classMap{}).pattern(pattern, []byte(name), classAsk{})
 }

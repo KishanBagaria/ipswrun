@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 50 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 113 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 924 sites across 154 files |
-| Structured `// limit(...)` annotations | 513 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 925 sites across 155 files |
+| Structured `// limit(...)` annotations | 515 |
 | Source-comment epistemic caveats | 177 (79 source-only, 11 sip-off, 21 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 624 / 626 match macOS (2 known differences) |
 
@@ -193,6 +193,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 8 | unimplemented |
 | [`emulator/sandboxbulk.go`](emulator/sandboxbulk.go) | 5 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 16 | unimplemented |
+| [`emulator/sandboxparser.go`](emulator/sandboxparser.go) | 1 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
@@ -2023,6 +2024,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/sandboxparser.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.sandboxParserCheck` | `unimplemented` | sandbox check of entering a parser (%s of pid %d, argument %#x, flags %#x) |
+
+</details>
+
+<details>
 <summary><code>emulator/searchfs.go</code> (3)</summary>
 
 | Function | Kind | Message |
@@ -2864,6 +2874,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a generic token with the flag 4, taken by a process that has put a profile on, is EINVAL before nowhere for the number is looked at |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | a token issued with the flag 0x4000 (saidFlag) is held under the same number as one without it of the same file, as the flags but prefixMatch are taken not to tell held tokens apart; whether a Mac's kernel holds them apart was not measured |
 | `unmeasured` | [`emulator/sandboxext.go`](emulator/sandboxext.go) | kinds 4 to 6 are EPERM to a user's process with no entitlement, after the class, the name, the flags and the pid are looked at (macOS 27.3); which entitlement or user may have them is not known, so they stop |
+| `unmeasured` | [`emulator/sandboxparser.go`](emulator/sandboxparser.go) | a sandbox check of entering a parser (filter type 0xf3) is answered on every release whose kernel has rules for it by those rules and with macOS 27.3.1's errors, as measured of a user's process on macOS 27.3.1 alone; macOS 27.0's rules allow every parser |
+| `unmeasured` | [`emulator/sandboxparser.go`](emulator/sandboxparser.go) | a sandbox check of entering a parser stops on a kernel whose sandbox has no such operation (asr-parser-enter), where what a Mac says of the filter type was not measured |
 | `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |
 | `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
